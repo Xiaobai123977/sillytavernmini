@@ -54,13 +54,15 @@ class CoreModelContractTest {
         assertThrows(UnsupportedOperationException::class.java) { (state.characterBindings.getValue(CharacterId("c")) as MutableList).clear() }
 
         val bytes = byteArrayOf(1, 2)
-        val source = ByteArraySource(bytes)
+        val source = ByteArraySource.of(bytes)
         bytes[0] = 9
         val result = source.readAll()
         assertArrayEquals(byteArrayOf(1, 2), result)
         result[1] = 8
         assertArrayEquals(byteArrayOf(1, 2), source.readAll())
-        val sink = InMemoryByteSink()
+        assertEquals(ByteArraySource.of(byteArrayOf(1, 2)), source)
+        assertEquals(ByteArraySource.of(byteArrayOf(1, 2)).hashCode(), source.hashCode())
+        val sink = InMemoryByteSink.create()
         val sent = byteArrayOf(3)
         sink.write(sent)
         sent[0] = 4
