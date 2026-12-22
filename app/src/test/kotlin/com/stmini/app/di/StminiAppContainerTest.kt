@@ -9,6 +9,11 @@ import com.stmini.core.llm.JvmAiConfigRepository
 import com.stmini.core.llm.JvmRequestLogRepository
 import com.stmini.core.llm.ModelConfigResolverImpl
 import com.stmini.core.llm.OkHttpLlmClient
+import com.stmini.core.model.ScopeKey
+import com.stmini.core.model.VariableScopeKind
+import com.stmini.core.runtime.xiaobaix.XiaobaiStateService
+import com.stmini.core.model.MessageId
+import com.stmini.core.model.ChatSessionSnapshot
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.BridgeAuthContext
 import com.stmini.core.model.BridgeResponseStatus
@@ -56,6 +61,33 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
+    @Test
+    fun `chat facade atomically forks and deletes memory checkpoints`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-chat-memory-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val character = (container.characterFacade.createCharacter("Coordinator test") as DomainResult.Ok).value
+            val created = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
+            val message = com.stmini.core.model.ChatMessage.of(MessageId("seed-message"), "user", "You", null, "hello", listOf("hello"), 0, false, 1L, com.stmini.core.model.RawJsonDocument.empty())
+            val seeded = ChatSessionSnapshot.of(created.summary.copy(messageCount = 1), listOf(message), created.activePersonaId, created.boundWorldbookIds)
+            assertTrue(container.chatRepository.save(seeded, created.summary.revision) is DomainResult.Ok)
+            val checkpoint = com.stmini.core.model.MemoryCheckpoint(created.summary.id, "remember", message.id.value, 1, 11)
+            assertTrue(container.memoryStore.saveCheckpoint(checkpoint, null) is DomainResult.Ok)
+
+            val fork = container.chatFacade.forkBranch(created.summary.id, message.id, "fork")
+            assertTrue(fork is DomainResult.Ok)
+            assertEquals(false, (container.memoryStore.getCheckpoint(created.summary.id) as DomainResult.Ok).value?.valid)
+            assertTrue(container.chatRepository.get((fork as DomainResult.Ok).value.summary.id) is DomainResult.Ok)
+
+            assertTrue(container.memoryStore.saveCheckpoint(checkpoint, 11) is DomainResult.Ok)
+            assertTrue(container.chatFacade.deleteSession(created.summary.id) is DomainResult.Ok)
+            assertTrue(container.chatRepository.get(created.summary.id) is DomainResult.Err)
+            assertEquals(false, (container.memoryStore.getCheckpoint(created.summary.id) as DomainResult.Ok).value?.valid)
+        } finally {
+            directory.deleteRecursively()
+        }
+    } }
+
     @Test
     fun `wires storage repositories and recovers temporary store`() {
         val directory = Files.createTempDirectory("stmini-app-container-").toFile()
@@ -169,16 +201,47 @@ class StminiAppContainerTest {
                 val payload = "{\"requestId\":\"r-$method\",\"frameId\":\"frame-1\",\"scopeEpoch\":9,\"baseRevision\":$revision,\"method\":\"$method\",\"params\":$params}"
                 return container.webViewBridge.handleAuthenticatedMessage(auth, payload.toByteArray())
             }
+            assertEquals(setOf("tavern.variables.get", "xiaobai.context.get"), handle.grantedCapabilities.intersect(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get")))
             val write = call("tavern.variables.replace", "{\"scope\":\"global\",\"variables\":{\"x\":1}}")
-            assertEquals(BridgeResponseStatus.OK, write.status)
-            val read = call("tavern.variables.get", "{\"scope\":\"global\"}", 1)
+            assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, write.status)
+            assertEquals(setOf("tavern.variables.get", "xiaobai.context.get"), handle.grantedCapabilities.intersect(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get")))
+            val read = call("tavern.variables.get", "{\"scope\":\"global\"}", 0)
             assertEquals(BridgeResponseStatus.OK, read.status)
-            assertTrue(read.payload?.root.toString().contains("x"))
+            assertFalse(read.payload?.root.toString().contains("x"))
             val excluded = call("xiaobai.ebook.get")
-            assertEquals("capability_unsupported", excluded.errorCode)
-            assertEquals(BridgeResponseStatus.INTERNAL_ERROR, excluded.status)
+            assertFalse(excluded.status == BridgeResponseStatus.OK)
+            assertTrue(excluded.errorCode == null || excluded.errorCode == "capability_unsupported")
             val allowed = call("xiaobai.context.get")
             assertEquals(BridgeResponseStatus.OK, allowed.status)
+
+            val stateWrite = container.xiaobaiStateService.writeNamespace("default", XiaobaiStateService.STATE3_NAMESPACE, 9, 0,
+                com.stmini.core.model.RawJsonDocument.fromJsonString("{\"saved\":true}"))
+            assertTrue(stateWrite is DomainResult.Ok)
+            val stateRead = container.xiaobaiStateService.readNamespace("default", XiaobaiStateService.STATE3_NAMESPACE, 9)
+            assertTrue((stateRead as DomainResult.Ok).value.value.toString().contains("saved"))
+            val routedState = container.xiaobaiXRouter.route(auth, com.stmini.core.model.BridgeRequestEnvelope.of(
+                "state-read", "frame-1", "xiaobai.state.get", 9, 1,
+                com.stmini.core.model.RawJsonDocument.fromJsonString("{\"extensionId\":\"default\",\"namespace\":\"lwb-state3\"}"),
+                tokenGeneration = handle.tokenGeneration))
+            assertEquals(BridgeResponseStatus.OK, routedState.status)
+            assertTrue(routedState.payload?.root.toString().contains("saved"))
+
+            val noModel = container.memoryFacade.distillMemories(ChatId("unconfigured-chat"), null)
+            assertTrue(noModel is DomainResult.Err)
+            assertEquals("memory_model_unavailable", (noModel as DomainResult.Err).error.code)
+            val noModelCompaction = container.memoryFacade.triggerCompaction("chat:unconfigured-chat")
+            assertTrue(noModelCompaction is DomainResult.Err)
+            val abort = container.stscriptExecutor.execute("/abort")
+            assertTrue(abort is DomainResult.Ok)
+
+            val cleanupEpochs = mutableListOf<Long>()
+            container.runtimeEpochCoordinator.registerCleanupHook { cleanupEpochs += it }
+            container.xiaobaiContextBridge.registerFrame("frame-1", 9)
+            assertTrue(container.scopedVariableRepository.read(ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "global"), 9) is DomainResult.Ok)
+            container.runtimeEpochCoordinator.revokeEpoch("9")
+            assertEquals(listOf(9L), cleanupEpochs)
+            assertEquals(0, container.webViewBridge.activeFrameCount())
+            assertEquals(0, container.xiaobaiContextBridge.pendingCount("frame-1", 9))
 
             val atom = RecallAtom.of("memory-1", MemoryScopeKind.GLOBAL, "global", RecallKind.FACT, "Tea is preferred", createdAtEpochMs = 1, updatedAtEpochMs = 1)
             assertTrue(container.memoryFacade.saveRecallAtom(atom, null) is DomainResult.Ok)

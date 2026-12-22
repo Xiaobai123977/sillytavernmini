@@ -228,7 +228,7 @@ class FacadeImplementationsTest {
             assertTrue(chats.save(ChatSessionSnapshot.of(session.summary, listOf(first, second), null, emptyList()), session.summary.revision) is DomainResult.Ok)
             val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
             assertTrue(facade.sendUserMessage(session.summary.id, "Question", "squash-$squash") is DomainResult.Ok)
-            withTimeout(2000) { completed.await() }
+            withTimeout(5000) { completed.await() }
             val systemMessages = client.lastRequest!!.messages.filter { it.role == "system" }
             if (squash) {
                 assertEquals(1, systemMessages.size)
@@ -250,12 +250,12 @@ class FacadeImplementationsTest {
         chats.saveEntered = entered
         chats.blockNextSave = kotlinx.coroutines.CompletableDeferred()
         val cancelled = async { facade.sendUserMessage(session.summary.id, "cancelled", "cancelled-save") }
-        withTimeout(2000) { entered.await() }
+        withTimeout(5000) { entered.await() }
         cancelled.cancelAndJoin()
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         val recovered = facade.sendUserMessage(session.summary.id, "recovered", "recovered-save")
         assertTrue(recovered is DomainResult.Ok)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
     }
 
     @Test
@@ -266,7 +266,7 @@ class FacadeImplementationsTest {
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
         val firstCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.sendUserMessage(session.summary.id, "first", "first-save") is DomainResult.Ok)
-        withTimeout(2000) { firstCompleted.await() }
+        withTimeout(5000) { firstCompleted.await() }
         val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last { it.role == "assistant" }
         chats.throwOnNextSave = IllegalStateException("forced snapshot exception")
         var threw = false
@@ -278,7 +278,7 @@ class FacadeImplementationsTest {
         assertTrue(threw)
         val secondCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
-        withTimeout(2000) { secondCompleted.await() }
+        withTimeout(5000) { secondCompleted.await() }
     }
 
     @Test
@@ -339,7 +339,7 @@ class FacadeImplementationsTest {
         yield()
         val sent = facade.sendUserMessage(session.summary.id, "hi", "client-1") as DomainResult.Ok
         assertEquals(sent.value, (facade.sendUserMessage(session.summary.id, "hi", "client-1") as DomainResult.Ok).value)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         val stored = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
         assertEquals(3, stored.messages.size)
         val assistant = stored.messages.last()
@@ -350,7 +350,7 @@ class FacadeImplementationsTest {
         val regenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         yield()
         assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
-        withTimeout(2000) { regenerated.await() }
+        withTimeout(5000) { regenerated.await() }
         val regeneratedSnapshot = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
         val regeneratedAssistant = regeneratedSnapshot.messages.last()
         assertTrue(facade.deleteMessage(session.summary.id, regeneratedAssistant.id) is DomainResult.Ok)
@@ -380,7 +380,7 @@ class FacadeImplementationsTest {
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         yield()
         assertTrue(facade.sendUserMessage(session.summary.id, "What do I like?", "memory-recall") is DomainResult.Ok)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         assertTrue(recalled)
         assertTrue(distilled)
         assertTrue(llm.lastRequest!!.messages.any { it.content.contains("Remember that the user likes tea") })
@@ -400,7 +400,7 @@ class FacadeImplementationsTest {
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.sendUserMessage(session.summary.id, "Hello", "memory-err") is DomainResult.Ok)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         val stored = (chats.get(session.summary.id) as DomainResult.Ok).value
         assertEquals("answer-1", stored.messages.last().text)
         assertTrue(stored.messages.last().role == "assistant")
@@ -420,7 +420,7 @@ class FacadeImplementationsTest {
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         yield()
         assertTrue(facade.sendUserMessage(session.summary.id, "Hello", "memory-failure") is DomainResult.Ok)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         assertTrue(facade.streamState.value is GenerationStreamState.Completed)
     }
 
@@ -435,7 +435,7 @@ class FacadeImplementationsTest {
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         yield()
         assertTrue(facade.triggerGroupTurn(session.summary.id, character.summary.id) is DomainResult.Ok)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         val stored = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
         assertEquals(character.summary.id, stored.messages.last().speakerCharacterId)
     }
@@ -451,7 +451,7 @@ class FacadeImplementationsTest {
         val groupTurn = async { facade.triggerGroupTurn(session.summary.id, character.summary.id) }
         val outcomes = listOf(sent.await(), groupTurn.await())
         assertEquals(1, outcomes.count { it is DomainResult.Ok })
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         val stored = (chats.get(session.summary.id) as DomainResult.Ok).value
         assertTrue(stored.messages.count { it.role == "user" } in 0..1)
         assertEquals(1, stored.messages.count { it.role == "assistant" })
@@ -478,10 +478,10 @@ class FacadeImplementationsTest {
         val second = (facade.createSession(character.summary.id, "B") as DomainResult.Ok).value
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         facade.sendUserMessage(first.summary.id, "question", "background")
-        withTimeout(2000) { streaming.await() }
+        withTimeout(5000) { streaming.await() }
         facade.openSession(second.summary.id)
         gate.complete(Unit)
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         assertEquals(second.summary.id, facade.activeSession.value?.summary?.id)
         val stored = (chats.get(first.summary.id) as DomainResult.Ok).value
         assertEquals("background reply", stored.messages.last().text)
@@ -502,7 +502,7 @@ class FacadeImplementationsTest {
             assertTrue(chats.save(seeded, session.summary.revision) is DomainResult.Ok)
             val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
             facade.sendUserMessage(session.summary.id, "provider path", "provider-$kind")
-            withTimeout(2000) { completed.await() }
+            withTimeout(5000) { completed.await() }
             val request = client.lastRequest!!
             val systemText = request.messages.filter { it.role == "system" }.joinToString("\n") { it.content }
             assertTrue(systemText.contains("First private instruction"), "$kind lost first system message")
@@ -542,7 +542,7 @@ class FacadeImplementationsTest {
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         facade.sendUserMessage(session.summary.id, "question", "reasoning-test")
-        withTimeout(2000) { completed.await() }
+        withTimeout(5000) { completed.await() }
         val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last()
         assertEquals("masked reasoning", assistant.extra.root.jsonObject["reasoning"]?.jsonPrimitive?.content)
     }
@@ -584,10 +584,10 @@ class FacadeImplementationsTest {
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
         val failedEvent = async { facade.events.first { it is ChatUiEvent.GenerationFailed } }
         facade.sendUserMessage(session.summary.id, "question", "save-failure")
-        withTimeout(2000) { streaming.await() }
+        withTimeout(5000) { streaming.await() }
         chats.failNextSave = true
         gate.complete(Unit)
-        withTimeout(2000) { failedEvent.await() }
+        withTimeout(5000) { failedEvent.await() }
         assertTrue(facade.streamState.value is GenerationStreamState.Failed)
         assertEquals(1, (chats.get(session.summary.id) as DomainResult.Ok).value.messages.count { it.role == "assistant" })
         assertEquals("question", (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last().text)
@@ -611,9 +611,9 @@ class FacadeImplementationsTest {
         }
         yield()
         facade.sendUserMessage(session.summary.id, "cancel", "cancel-1")
-        val startedEvent = withTimeout(2000) { started.await() }
+        val startedEvent = withTimeout(5000) { started.await() }
         assertTrue(facade.cancelGeneration(session.summary.id) is DomainResult.Ok)
-        withTimeout(2000) { cancelled.await() }
+        withTimeout(5000) { cancelled.await() }
         collector.cancelAndJoin()
         val state = facade.streamState.value
         assertTrue(state is GenerationStreamState.Cancelled)

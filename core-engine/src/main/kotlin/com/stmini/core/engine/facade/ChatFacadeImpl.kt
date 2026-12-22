@@ -75,6 +75,7 @@ class ChatFacadeImpl(
     private val worldInfoEngine: WorldInfoEngine = WorldInfoEngine(random = kotlin.random.Random.Default::nextDouble),
     private val groupActivator: GroupChatActivator = GroupChatActivator(kotlin.random.Random.Default),
     private val memoryHook: ChatMemoryHook? = null,
+    private val chatMemoryCoordinator: ChatMemoryAtomicCoordinator? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -150,7 +151,7 @@ class ChatFacadeImpl(
     override suspend fun deleteSession(chatId: ChatId): DomainResult<Unit> {
         val result = chatMutex(chatId).withLock {
             cancelGenerationLocked(chatId)
-            val deleted = chats.delete(chatId)
+            val deleted = chatMemoryCoordinator?.deleteChatAndClearMemory(chatId) ?: chats.delete(chatId)
             if (deleted is DomainResult.Ok && _activeSession.value?.summary?.id == chatId) _activeSession.value = null
             deleted
         }
@@ -236,7 +237,7 @@ class ChatFacadeImpl(
             ChatSessionSummary(id, current.summary.characterId, current.summary.groupId, title?.takeIf(String::isNotBlank) ?: "${current.summary.title} (branch)", index + 1, 0L, clock.nowEpochMs()),
             current.messages.take(index + 1), current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata,
         )
-        return when (val saved = chats.save(fork, null)) { is DomainResult.Err -> saved; is DomainResult.Ok -> { _activeSession.value = saved.value; saved } }
+        return when (val saved = chatMemoryCoordinator?.forkChatAndInvalidateMemory(chatId, fork) ?: chats.save(fork, null)) { is DomainResult.Err -> saved; is DomainResult.Ok -> { _activeSession.value = saved.value; saved } }
     }
 
     override suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId?): DomainResult<Unit> = chatMutex(chatId).withLock {

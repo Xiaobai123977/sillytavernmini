@@ -1,76 +1,21 @@
 package com.stmini.app.di
 
-import com.stmini.core.llm.JvmAiConfigRepository
-import com.stmini.core.llm.JvmRequestLogRepository
-import com.stmini.core.llm.ModelConfigResolverImpl
-import com.stmini.core.llm.OkHttpLlmClient
-import com.stmini.core.engine.facade.AiGatewayFacadeImpl
-import com.stmini.core.engine.facade.CharacterFacadeImpl
-import com.stmini.core.engine.facade.ChatFacadeImpl
-import com.stmini.core.engine.facade.GroupFacadeImpl
-import com.stmini.core.engine.facade.ResourceFacadeImpl
+import com.stmini.core.engine.facade.*
 import com.stmini.core.engine.memory.MemoryFacadeImpl
+import com.stmini.core.engine.memory.MemoryGardener
 import com.stmini.core.engine.memory.RecallCoordinator
 import com.stmini.core.engine.stscript.StscriptExecutor
-import com.stmini.core.llm.OkHttpEmbeddingClient
-import com.stmini.core.model.EmbeddingClient
-import com.stmini.core.model.ExtensionFacade
-import com.stmini.core.model.MemoryFacade
-import com.stmini.core.model.ChatMemoryAtomicCoordinator
-import com.stmini.core.model.RawJsonDocument
-import com.stmini.core.model.DomainResult
-import com.stmini.core.model.DomainError
-import com.stmini.core.model.BridgeAuthContext
-import com.stmini.core.model.BridgeRequestEnvelope
-import com.stmini.core.runtime.ExtensionApprovalStoreImpl
-import com.stmini.core.runtime.ExtensionDocumentStoreImpl
-import com.stmini.core.runtime.ExtensionFacadeImpl
-import com.stmini.core.runtime.ScopedVariableRepositoryImpl
-import com.stmini.core.runtime.WebViewBridgeImpl
-import com.stmini.core.runtime.tavernhelper.TavernHelperRouter
-import com.stmini.core.runtime.tavernhelper.TavernVariableService
-import com.stmini.core.runtime.xiaobaix.XiaobaiXRouter
-import com.stmini.core.storage.memory.JvmChatMemoryAtomicCoordinator
-import com.stmini.core.storage.memory.JvmDerivedVectorIndex
-import com.stmini.core.storage.memory.JvmMemoryStore
-import com.stmini.core.model.CapabilityUnsupportedError
-import com.stmini.core.model.BridgeResponseStatus
-import com.stmini.core.storage.repository.JvmAssetTransactionRunner
-import com.stmini.core.model.AiConfigRepository
-import com.stmini.core.model.AiGatewayFacade
-import com.stmini.core.model.CharacterFacade
-import com.stmini.core.model.Clock
-import com.stmini.core.model.ChatFacade
-import com.stmini.core.model.IdGenerator
-import com.stmini.core.model.LlmClient
-import com.stmini.core.model.ModelConfigResolver
-import com.stmini.core.model.RequestLogRepository
-import com.stmini.core.model.SecretStore
-import com.stmini.core.model.CharacterRepository
-import com.stmini.core.model.ChatRepository
-import com.stmini.core.model.GroupFacade
-import com.stmini.core.model.GroupRepository
-import com.stmini.core.model.PersonaRepository
-import com.stmini.core.model.PresetRepository
-import com.stmini.core.model.QuickReplyRepository
-import com.stmini.core.model.RegexRepository
-import com.stmini.core.model.ResourceFacade
-import com.stmini.core.model.SettingsRepository
-import com.stmini.core.model.WorldbookRepository
-import com.stmini.core.llm.PrivateRequestFilter
-
-import com.stmini.core.storage.repository.JvmCharacterRepository
-import com.stmini.core.storage.repository.JvmGroupRepository
-import com.stmini.core.storage.repository.JvmChatRepository
-import com.stmini.core.storage.repository.JvmPersonaRepository
-import com.stmini.core.storage.repository.JvmPresetRepository
-import com.stmini.core.storage.repository.JvmQuickReplyRepository
-import com.stmini.core.storage.repository.JvmRegexRepository
-import com.stmini.core.storage.repository.JvmSettingsRepository
-import com.stmini.core.storage.repository.JvmWorldbookRepository
+import com.stmini.core.llm.*
+import com.stmini.core.model.*
+import com.stmini.core.runtime.*
+import com.stmini.core.runtime.tavernhelper.*
+import com.stmini.core.runtime.xiaobaix.*
+import com.stmini.core.storage.memory.*
+import com.stmini.core.storage.repository.*
 import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.util.UUID
+import kotlinx.serialization.json.*
 
 /** Explicit application composition root. Android-specific bindings can be added here later. */
 class StminiAppContainer(filesDirectory: File) {
@@ -78,7 +23,6 @@ class StminiAppContainer(filesDirectory: File) {
     private val ids = UuidIdGenerator
     val blobStore = RecoverableBlobStore(File(filesDirectory, "storage"), clock)
     val assetTransactionRunner = JvmAssetTransactionRunner()
-
     val characterRepository: CharacterRepository = JvmCharacterRepository(blobStore, clock, ids, transactionRunner = assetTransactionRunner)
     val worldbookRepository: WorldbookRepository = JvmWorldbookRepository(blobStore, clock, ids, assetTransactionRunner)
     val presetRepository: PresetRepository = JvmPresetRepository(blobStore, clock, ids, assetTransactionRunner)
@@ -88,7 +32,6 @@ class StminiAppContainer(filesDirectory: File) {
     val groupRepository: GroupRepository = JvmGroupRepository(blobStore, clock, ids, assetTransactionRunner)
     val chatRepository: ChatRepository = JvmChatRepository(blobStore, clock, ids, assetTransactionRunner)
     val settingsRepository: SettingsRepository = JvmSettingsRepository(blobStore, assetTransactionRunner)
-
     val secretStore: SecretStore = InMemorySecretStore()
     val aiConfigRepository: AiConfigRepository = JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
@@ -97,61 +40,122 @@ class StminiAppContainer(filesDirectory: File) {
     val llmClient: LlmClient = OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter)
 
     val characterFacade: CharacterFacade = CharacterFacadeImpl(characterRepository, settingsRepository, assetTransactionRunner)
-    val resourceFacade: ResourceFacade = ResourceFacadeImpl(
-        worldbookRepository, presetRepository, regexRepository, quickReplyRepository, personaRepository,
-        settingsRepository, assetTransactionRunner,
-    )
+    val resourceFacade: ResourceFacade = ResourceFacadeImpl(worldbookRepository, presetRepository, regexRepository, quickReplyRepository, personaRepository, settingsRepository, assetTransactionRunner)
     val groupFacade: GroupFacade = GroupFacadeImpl(groupRepository)
     val aiGatewayFacade: AiGatewayFacade = AiGatewayFacadeImpl(aiConfigRepository, requestLogRepository, modelConfigResolver, llmClient)
     val memoryStore = JvmMemoryStore(blobStore, assetTransactionRunner, clock)
     val vectorIndex = JvmDerivedVectorIndex(File(filesDirectory, "memory/vectors.json"))
     val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock, privateRequestFilter = privateRequestFilter)
-    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex)
-    val memoryFacade: MemoryFacade = MemoryFacadeImpl(memoryStore, recallCoordinator, clock, ids)
+    val memoryGardener = MemoryGardener(ids, clock)
+    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex, gardener = memoryGardener)
+    val memoryDistiller = AppMemoryDistiller(llmClient, modelConfigResolver, memoryGardener, recallCoordinator, memoryStore, chatRepository, clock, ids)
+    val memoryFacade: MemoryFacade = MemoryFacadeImpl(memoryStore, recallCoordinator, clock, ids,
+        compactor = memoryDistiller::compact,
+        distiller = { chatId, through -> memoryDistiller.distill(chatId, through) },
+        turnDistiller = { snapshot -> when (val result = memoryDistiller.distill(snapshot.summary.id)) { is DomainResult.Err -> result; is DomainResult.Ok -> DomainResult.Ok(Unit) } })
     val chatMemoryAtomicCoordinator: ChatMemoryAtomicCoordinator = JvmChatMemoryAtomicCoordinator(chatRepository, memoryStore, assetTransactionRunner)
-
-    val chatFacade: ChatFacade = ChatFacadeImpl(
-        characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
+    val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
-    )
+        chatMemoryCoordinator = chatMemoryAtomicCoordinator)
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
     val scopedVariableRepository = ScopedVariableRepositoryImpl()
     val extensionDocumentStore = ExtensionDocumentStoreImpl()
     val tavernVariableService = TavernVariableService(scopedVariableRepository, chatRepository)
-    val tavernHelperRouter = TavernHelperRouter(variables = tavernVariableService)
+    private val runtimeChatId: ChatId get() = chatFacade.activeSession.value?.summary?.id ?: ChatId("chat-default")
+    val tavernChatMessageService get() = TavernChatMessageService(chatRepository, runtimeChatId)
+    val tavernWorldbookService = TavernWorldbookService(worldbookRepository, settingsRepository)
+    val scriptTreeRepository = ScriptTreeRepository(extensionDocumentStore)
+    val mvuService get() = MvuService(tavernChatMessageService)
+    val tavernHelperRouter get() = TavernHelperRouter(
+        variables = tavernVariableService,
+        messages = TavernChatMessageService(chatRepository, runtimeChatId),
+        worldbook = tavernWorldbookService,
+        scripts = scriptTreeRepository,
+        mvu = MvuService(TavernChatMessageService(chatRepository, runtimeChatId)),
+        generateDelegate = generateDelegate@{ _, request ->
+            val session = chatFacade.activeSession.value?.summary?.id
+                ?: return@generateDelegate DomainResult.Err(DomainError.Validation("chat_unavailable", "No active chat is available for generation"))
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val text = params["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            chatFacade.sendUserMessage(session, text, "bridge-${request.requestId}").mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("messageId", it.value) }) }
+        })
+    val xiaobaiStateService = XiaobaiStateService(extensionDocumentStore, scopedVariableRepository)
+    val xiaobaiWorldbookBridge = XiaobaiWorldbookBridge(worldbookRepository)
+    val xiaobaiVarResolver = XiaobaiVarResolver(scopedVariableRepository)
+    private var activeEpoch = 0L
+    val xiaobaiCallGenerateBridge = XiaobaiCallGenerateBridge({ activeEpoch }) { _, request ->
+        val chatId = chatFacade.activeSession.value?.summary?.id ?: throw IllegalStateException("No active chat")
+        val prompt = (request as? JsonObject)?.get("prompt")?.jsonPrimitive?.contentOrNull.orEmpty()
+        when (val sent = chatFacade.sendUserMessage(chatId, prompt, "xiaobai-${ids.nextId("request")}")) {
+            is DomainResult.Err -> throw IllegalStateException(sent.error.message)
+            is DomainResult.Ok -> JsonObject(mapOf("messageId" to JsonPrimitive(sent.value.value)))
+        }
+    }
+    val xiaobaiContextBridge = XiaobaiContextBridge { _, _ -> }
+    val vareventEngine = VareventEngine()
     val xiaobaiXRouter = XiaobaiXRouter(mapOf(
-        "xiaobai.context.get" to { DomainResult.Ok(RawJsonDocument.empty()) },
-        "xiaobai.state.get" to { DomainResult.Ok(RawJsonDocument.empty()) },
+        "xiaobai.state.get" to { request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
+            xiaobaiStateService.readNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId, namespace, request.scopeEpoch)
+                .mapDocument { RawJsonDocument.of(it.value ?: JsonNull) }
+        },
+        "xiaobai.state.set" to { request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
+            xiaobaiStateService.writeNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId, namespace, request.scopeEpoch,
+                request.baseRevision, RawJsonDocument.of(params["value"] ?: JsonNull)).mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("revision", (it as? VariableCommitResult.Committed)?.snapshot?.revision ?: request.baseRevision) }) }
+        },
+        "xiaobai.worldbook.get" to { request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val id = params["worldbookId"]?.jsonPrimitive?.contentOrNull ?: params["worldbook_id"]?.jsonPrimitive?.contentOrNull
+            if (id == null) DomainResult.Err(DomainError.Validation("missing_worldbook_id", "worldbookId is required"))
+            else worldbookRepository.exportJson(WorldbookId(id)).mapDocument(RawJsonDocument::fromJsonString)
+        },
+        "xiaobai.generate" to { request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            activeEpoch = request.scopeEpoch
+            xiaobaiCallGenerateBridge.callGenerate(request.scopeEpoch, params).mapDocument(RawJsonDocument::of)
+        },
+        "xiaobai.context.get" to { request -> DomainResult.Ok(RawJsonDocument.fromJsonObject(buildJsonObject { put("frameId", request.frameId); put("scopeEpoch", request.scopeEpoch); put("events", JsonArray(XiaobaiContextBridge.EVENT_NAMES.sorted().map(::JsonPrimitive))) })) },
+        "xiaobai.context.ready" to { request ->
+            val count = xiaobaiContextBridge.markReady(request.frameId, request.scopeEpoch)
+            DomainResult.Ok(RawJsonDocument.fromJsonObject(buildJsonObject { put("drained", count) }))
+        },
+        "xiaobai.varevent.parse" to { request ->
+            val source = (request.params.root as? JsonObject)?.get("source")?.jsonPrimitive?.contentOrNull.orEmpty()
+            DomainResult.Ok(RawJsonDocument.of(JsonArray(vareventEngine.parse(source).map { JsonPrimitive(it.id) })))
+        },
     ))
-    val webViewBridge = WebViewBridgeImpl(
-        extensionApprovalStore,
-        grantedCapabilities = { setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get") },
-        handler = { auth: BridgeAuthContext, request: BridgeRequestEnvelope ->
+    val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
         if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
-        else {
-            val response = xiaobaiXRouter.route(auth, request)
-            val payload = response.payload
-            if (response.status == BridgeResponseStatus.OK && payload != null) DomainResult.Ok(payload)
-            else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
+        else when (val response = xiaobaiXRouter.route(auth, request)) {
+            else -> if (response.status == BridgeResponseStatus.OK) response.payload?.let { DomainResult.Ok(it) }
+                ?: DomainResult.Err(DomainError.IntegrityFailed("empty_bridge_payload", "Bridge returned an empty success payload"))
+                else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
         }
     })
     val extensionFacade: ExtensionFacade = ExtensionFacadeImpl(webViewBridge, extensionApprovalStore)
-    val stscriptExecutor = StscriptExecutor(scopedVariableRepository)
+    val appStscriptHostBridge = AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade)
+    val stscriptExecutor = StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge)
+    val runtimeEpochCoordinator = RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge)
 
     fun recoverOnStartup() = blobStore.recoverOnStartup()
 
-    private object SystemClock : Clock {
-        override fun nowEpochMs(): Long = System.currentTimeMillis()
-    }
-
+    private object SystemClock : Clock { override fun nowEpochMs(): Long = System.currentTimeMillis() }
     private object UuidIdGenerator : IdGenerator {
         override fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"
-        override fun nextToken(bytes: Int): String {
-            require(bytes > 0)
-            return ByteArray(bytes).also(java.security.SecureRandom()::nextBytes)
-                .joinToString("") { "%02x".format(it) }
-        }
+        override fun nextToken(bytes: Int): String { require(bytes > 0); return ByteArray(bytes).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) } }
     }
+
+    companion object {
+        val SAFE_READ_ONLY_CAPABILITIES = setOf("tavern.variables.get", "tavern.messages.get", "tavern.worldbook.get", "tavern.scripts.get", "xiaobai.context.get", "xiaobai.state.get", "xiaobai.worldbook.get")
+    }
+}
+
+private fun <A, B> DomainResult<A>.mapDocument(transform: (A) -> B): DomainResult<B> = when (this) {
+    is DomainResult.Err -> this
+    is DomainResult.Ok -> DomainResult.Ok(transform(value))
 }
