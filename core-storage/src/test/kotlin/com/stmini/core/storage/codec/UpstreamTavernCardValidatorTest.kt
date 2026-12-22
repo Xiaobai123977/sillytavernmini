@@ -2,7 +2,6 @@ package com.stmini.core.storage.codec
 
 import com.stmini.core.model.CardSpecVersion
 import com.stmini.core.model.RawJsonDocument
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -20,11 +19,12 @@ import java.util.stream.Stream
 class UpstreamTavernCardValidatorTest {
     @ParameterizedTest(name = "validate {0}")
     @MethodSource("validateCases")
-    fun `validate cases`(name: String, json: String, expected: CardSpecVersion?, error: String?) {
+    fun `validate cases`(name: String, json: String, expected: CardSpecVersion?, error: String?, lastError: String?) {
         val result = CardValidator.validate(document(json))
         assertEquals(expected, result.version)
         assertEquals(expected != null, result.valid)
         assertEquals(error, result.error)
+        assertEquals(lastError, CardValidator.lastValidationError)
     }
 
     @ParameterizedTest(name = "V1 missing {0}")
@@ -32,12 +32,14 @@ class UpstreamTavernCardValidatorTest {
     fun `V1 rejects each missing required field`(field: String) {
         val root = makeV1().toMutableMap()
         root.remove(field)
-        val result = CardValidator.validate(RawJsonDocument.of(JsonObject(root)))
-        assertInvalid(result, "spec")
+        val valid = CardValidator.validateV1(JsonObject(root))
+        assertFalse(valid)
+        assertEquals(field, CardValidator.lastValidationError)
     }
 
     @Test fun `V1 accepts all required fields`() {
-        assertEquals(CardSpecVersion.V1, CardValidator.validate(document(makeV1().toString())).version)
+        assertTrue(CardValidator.validateV1(makeV1()))
+        assertNull(CardValidator.lastValidationError)
     }
 
     @ParameterizedTest(name = "V2 missing {0}")
@@ -45,16 +47,18 @@ class UpstreamTavernCardValidatorTest {
     fun `V2 rejects each missing data field`(field: String) {
         val data = makeV2().getValue("data").jsonObject.toMutableMap()
         data.remove(field)
-        val result = CardValidator.validate(RawJsonDocument.of(JsonObject(makeV2().toMutableMap().also { it["data"] = JsonObject(data) })))
-        assertInvalid(result, "spec")
+        val root = JsonObject(makeV2().toMutableMap().also { it["data"] = JsonObject(data) })
+        val valid = CardValidator.validateV2(root)
+        assertFalse(valid)
+        assertEquals("data.$field", CardValidator.lastValidationError)
     }
 
     @ParameterizedTest(name = "V2 {0}")
     @MethodSource("v2Cases")
     fun `V2 structural cases`(name: String, root: JsonObject, valid: Boolean, error: String?) {
-        val result = CardValidator.validate(RawJsonDocument.of(root))
-        assertEquals(valid, result.valid)
-        assertEquals(error, result.error)
+        val actualValid = CardValidator.validateV2(root)
+        assertEquals(valid, actualValid)
+        assertEquals(error, CardValidator.lastValidationError)
     }
 
     @ParameterizedTest(name = "V3 {0}")
@@ -64,20 +68,26 @@ class UpstreamTavernCardValidatorTest {
         assertEquals(valid, result.valid)
         assertEquals(expected, result.version)
         assertEquals(error, result.error)
+        val actualValid = CardValidator.validateV3(document(json))
+        assertEquals(valid, actualValid)
+        assertEquals(error, CardValidator.lastValidationError)
     }
 
     @Test fun `lastValidationError resets after success`() {
         val invalid = CardValidator.validate(document("{}"))
         assertInvalid(invalid, "spec")
+        assertEquals("spec", CardValidator.lastValidationError)
         val valid = CardValidator.validate(document(makeV1().toString()))
         assertTrue(valid.valid)
         assertNull(valid.error)
+        assertNull(CardValidator.lastValidationError)
     }
 
     @Test fun `lastValidationError is null for a successful validation`() {
         val result = CardValidator.validate(document(makeV1().toString()))
         assertTrue(result.valid)
         assertNull(result.error)
+        assertNull(CardValidator.lastValidationError)
     }
 
     private fun assertInvalid(result: CardValidationResult, expectedError: String) {
@@ -119,11 +129,11 @@ class UpstreamTavernCardValidatorTest {
         }
 
         @JvmStatic fun validateCases(): Stream<Arguments> = Stream.of(
-            Arguments.of("valid V1", makeV1().toString(), CardSpecVersion.V1, null),
-            Arguments.of("valid V2", makeV2().toString(), CardSpecVersion.V2, null),
-            Arguments.of("valid V3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", CardSpecVersion.V3, null),
-            Arguments.of("empty object", "{}", null, "spec"),
-            Arguments.of("V1 takes precedence", "${makeV1().toString().dropLast(1)},\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":${makeV2().getValue("data")}}", CardSpecVersion.V1, null),
+            Arguments.of("valid V1", makeV1().toString(), CardSpecVersion.V1, null, null),
+            Arguments.of("valid V2", makeV2().toString(), CardSpecVersion.V2, null, "name"),
+            Arguments.of("valid V3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", CardSpecVersion.V3, null, "spec"),
+            Arguments.of("empty object", "{}", null, "spec", "spec"),
+            Arguments.of("V1 takes precedence", "${makeV1().toString().dropLast(1)},\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":${makeV2().getValue("data")}}", CardSpecVersion.V1, null, null),
         )
 
         @JvmStatic fun v2Cases(): Stream<Arguments> {
@@ -138,17 +148,17 @@ class UpstreamTavernCardValidatorTest {
             return Stream.of(
                 Arguments.of("valid", base, true, null),
                 Arguments.of("wrong spec", mutate("spec" to JsonPrimitive("chara_card_v1")), false, "spec"),
-                Arguments.of("wrong version", mutate("spec_version" to JsonPrimitive("1.0")), false, "spec"),
-                Arguments.of("missing data", JsonObject(base.toMutableMap().also { it.remove("data") }), false, "spec"),
-                Arguments.of("alternate_greetings type", withData("alternate_greetings" to JsonPrimitive("not an array")), false, "spec"),
-                Arguments.of("tags type", withData("tags" to JsonPrimitive("not an array")), false, "spec"),
-                Arguments.of("extensions type", withData("extensions" to JsonPrimitive("not an object")), false, "spec"),
+                Arguments.of("wrong version", mutate("spec_version" to JsonPrimitive("1.0")), false, "spec_version"),
+                Arguments.of("missing data", JsonObject(base.toMutableMap().also { it.remove("data") }), false, "No tavern card data found"),
+                Arguments.of("alternate_greetings type", withData("alternate_greetings" to JsonPrimitive("not an array")), false, null),
+                Arguments.of("tags type", withData("tags" to JsonPrimitive("not an array")), false, null),
+                Arguments.of("extensions type", withData("extensions" to JsonPrimitive("not an object")), false, null),
                 Arguments.of("optional character book", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), true, null),
                 Arguments.of("null character book is absent", withData("character_book" to kotlinx.serialization.json.JsonNull), true, null),
-                Arguments.of("book missing entries", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}) }), false, "spec"),
-                Arguments.of("book missing extensions", withData("character_book" to buildJsonObject { put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "spec"),
-                Arguments.of("book entries type", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", "not array") }), false, "spec"),
-                Arguments.of("book extensions type", withData("character_book" to buildJsonObject { put("extensions", "not object"); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "spec"),
+                Arguments.of("book missing entries", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}) }), false, "data.character_book.entries"),
+                Arguments.of("book missing extensions", withData("character_book" to buildJsonObject { put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "data.character_book.extensions"),
+                Arguments.of("book entries type", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", "not array") }), false, "data.character_book.entries"),
+                Arguments.of("book extensions type", withData("character_book" to buildJsonObject { put("extensions", "not object"); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "data.character_book.extensions"),
             )
         }
 
