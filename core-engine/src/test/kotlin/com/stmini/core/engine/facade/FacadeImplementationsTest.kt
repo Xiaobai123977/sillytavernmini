@@ -18,6 +18,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -83,12 +85,12 @@ private class TestCharacterRepository(private var detail: CharacterDetail) : Cha
     override suspend fun delete(id: CharacterId): DomainResult<Unit> { deleted = true; return DomainResult.Ok(Unit) }
 }
 
-private class TestWorldbookRepository : WorldbookRepository {
+private class TestWorldbookRepository(private val detail: WorldbookDetail? = null) : WorldbookRepository {
     var deleted = false
-    private val _worldbooks = MutableStateFlow<List<WorldbookSummary>>(emptyList())
+    private val _worldbooks = MutableStateFlow<List<WorldbookSummary>>(detail?.let { listOf(it.summary) }.orEmpty())
     override val worldbooks: StateFlow<List<WorldbookSummary>> = _worldbooks.asStateFlow()
-    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<WorldbookSummary>(), null, 0))
-    override suspend fun get(id: WorldbookId) = DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(_worldbooks.value, null, _worldbooks.value.size))
+    override suspend fun get(id: WorldbookId) = detail?.takeIf { it.summary.id == id }?.let { DomainResult.Ok(it) } ?: DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
     override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun importJson(rawJson: String, nameHint: String?) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun exportJson(id: WorldbookId) = DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
@@ -102,7 +104,12 @@ private class TestChatRepository : ChatRepository {
     override val sessions: StateFlow<List<ChatSessionSummary>> = _sessions.asStateFlow()
     override suspend fun listPage(page: PageRequest, characterId: CharacterId?, groupId: GroupId?) = DomainResult.Ok(PageResult.of(records.values.map { it.summary }, null, records.size))
     override suspend fun get(id: ChatId) = records[id]?.let { DomainResult.Ok(it) } ?: DomainResult.Err(DomainError.NotFound("chat", id.value, "missing"))
+    var failNextSave = false
     override suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?, forceOverwrite: Boolean): DomainResult<ChatSessionSnapshot> {
+        if (failNextSave) {
+            failNextSave = false
+            return DomainResult.Err(DomainError.IntegrityFailed("save_failed", "forced save failure"))
+        }
         val old = records[snapshot.summary.id]
         if (old == null && expectedRevision != null) return DomainResult.Err(DomainError.NotFound("chat", snapshot.summary.id.value, "missing"))
         if (old != null && (expectedRevision == null || expectedRevision != old.summary.revision)) return DomainResult.Err(DomainError.Conflict.of("chat", snapshot.summary.id.value, setOf("revision"), "conflict"))
@@ -339,8 +346,90 @@ class FacadeImplementationsTest {
             val systemText = request.messages.filter { it.role == "system" }.joinToString("\n") { it.content }
             assertTrue(systemText.contains("First private instruction"), "$kind lost first system message")
             assertTrue(systemText.contains("Second private instruction"), "$kind lost mid-prompt system message")
-            assertTrue(request.messages.count { it.role == "system" } == 1, "$kind did not combine system messages into one request message")
+            assertTrue(request.messages.count { it.role == "system" } >= 2, "$kind lost ordered system messages")
         }
+    }
+
+    @Test
+    fun `world info draft is newest for scan depth`() = runBlocking {
+        val base = character()
+        val card = CharacterDetail.of(base.summary, base.description, base.personality, base.scenario, base.firstMessage, base.alternateGreetings, base.systemPrompt, base.postHistoryInstructions, base.creatorNotes, base.linkedWorldbookName,
+            RawJsonDocument.fromJsonString("""{"entries":{"draft-only":{"key":["luminous-phrase"],"content":"Draft World Info Activated","scan_depth":2}}}"""))
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(card), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(card.summary.id) as DomainResult.Ok).value
+        val old = listOf("one", "two", "three", "four").mapIndexed { index, text ->
+            ChatMessage.of(MessageId("old-$index"), if (index % 2 == 0) "user" else "assistant", "", null, text, listOf(text), 0, false, TestClock.nowEpochMs(), RawJsonDocument.empty())
+        }
+        assertTrue(chats.save(ChatSessionSnapshot.of(session.summary, old, null, emptyList()), session.summary.revision) is DomainResult.Ok)
+        val preview = (facade.previewPrompt(session.summary.id, "luminous-phrase") as DomainResult.Ok).value
+        assertTrue(preview.systemMessages.any { it.content.contains("Draft World Info Activated") })
+    }
+
+    @Test
+    fun `reasoning regex transforms persisted assistant reasoning`() = runBlocking {
+        val character = character()
+        val script = RegexScriptDetail(RegexScriptSummary(RegexScriptId("reasoning-script"), "Mask thought", false, 0, 0), RawJsonDocument.fromJsonString("""{"regex":[{"findRegex":"secret","replaceString":"masked","placement":[6]}]}"""))
+        val regex = TestRegexRepository(script)
+        val client = object : LlmClient {
+            override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = flowOf(LlmStreamEvent.TextDelta("<think>secret reasoning</think>visible"), LlmStreamEvent.Completed(ProviderId("provider"), PoolEntryId("pool"), "model", "stop", null))
+            override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+            override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+        }
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), regex, TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), client, TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        facade.sendUserMessage(session.summary.id, "question", "reasoning-test")
+        withTimeout(2000) { completed.await() }
+        val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last()
+        assertEquals("masked reasoning", assistant.extra.root.jsonObject["reasoning"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `forced group speaker must be enabled member`() = runBlocking {
+        val character = character()
+        val member = character.summary.id
+        val nonMember = CharacterId("stranger")
+        val group = GroupDetail.of(GroupSummary.of(GroupId("validated-group"), "Group", listOf(member), GroupActivationStrategy.LIST, 0, 0), setOf(CharacterId("disabled")), false, RawJsonDocument.empty())
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(group), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createGroupSession(group.summary.id) as DomainResult.Ok).value
+        val nonMemberResult = facade.triggerGroupTurn(session.summary.id, nonMember)
+        assertTrue(nonMemberResult is DomainResult.Err && nonMemberResult.error is DomainError.Validation && nonMemberResult.error.code == "invalid_group_speaker")
+        val disabledGroup = GroupDetail.of(group.summary, setOf(member), false, RawJsonDocument.empty())
+        val disabledFacade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(disabledGroup), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val disabledResult = disabledFacade.triggerGroupTurn(session.summary.id, member)
+        assertTrue(disabledResult is DomainResult.Err && disabledResult.error is DomainError.Validation && disabledResult.error.code == "invalid_group_speaker")
+    }
+
+    @Test
+    fun `completion save failure emits failed lifecycle and retains no assistant response`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        val streaming = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val client = object : LlmClient {
+            override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = kotlinx.coroutines.flow.flow {
+                streaming.complete(Unit)
+                gate.await()
+                emit(LlmStreamEvent.TextDelta("answer"))
+                emit(LlmStreamEvent.Completed(ProviderId("provider"), PoolEntryId("pool"), "model", "stop", null))
+            }
+            override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+            override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+        }
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), client, TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val failedEvent = async { facade.events.first { it is ChatUiEvent.GenerationFailed } }
+        facade.sendUserMessage(session.summary.id, "question", "save-failure")
+        withTimeout(2000) { streaming.await() }
+        chats.failNextSave = true
+        gate.complete(Unit)
+        withTimeout(2000) { failedEvent.await() }
+        assertTrue(facade.streamState.value is GenerationStreamState.Failed)
+        assertEquals(1, (chats.get(session.summary.id) as DomainResult.Ok).value.messages.count { it.role == "assistant" })
+        assertEquals("question", (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last().text)
     }
 
     @Test
@@ -384,10 +473,10 @@ private class TestPresetRepository : PresetRepository {
     override suspend fun patch(id: PresetId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
     override suspend fun delete(id: PresetId) = DomainResult.Ok(Unit)
 }
-private class TestRegexRepository : RegexRepository {
-    override val globalScripts = MutableStateFlow<List<RegexScriptSummary>>(emptyList())
-    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<RegexScriptSummary>(), null, 0))
-    override suspend fun get(id: RegexScriptId) = DomainResult.Err(DomainError.NotFound("regex", id.value, "missing"))
+private class TestRegexRepository(private val detail: RegexScriptDetail? = null) : RegexRepository {
+    override val globalScripts = MutableStateFlow<List<RegexScriptSummary>>(detail?.let { listOf(it.summary) }.orEmpty())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(globalScripts.value, null, globalScripts.value.size))
+    override suspend fun get(id: RegexScriptId) = detail?.takeIf { it.summary.id == id }?.let { DomainResult.Ok(it) } ?: DomainResult.Err(DomainError.NotFound("regex", id.value, "missing"))
     override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun patch(id: RegexScriptId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("regex", id.value, "missing"))
     override suspend fun delete(id: RegexScriptId) = DomainResult.Ok(Unit)

@@ -16,7 +16,6 @@ import com.stmini.core.engine.prompt.OpenAiPromptOrderEntry
 import com.stmini.core.engine.prompt.PromptInputs
 import com.stmini.core.engine.prompt.PromptManager
 import com.stmini.core.engine.prompt.PromptMessage
-import com.stmini.core.engine.prompt.PromptConverters
 import com.stmini.core.engine.reasoning.ReasoningParser
 import com.stmini.core.engine.regex.RegexApplyOptions
 import com.stmini.core.engine.regex.RegexPlacement
@@ -46,11 +45,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicReference
 
@@ -86,7 +85,7 @@ class ChatFacadeImpl(
 
     private enum class TerminalState { COMPLETED, FAILED, CANCELLED }
     private data class ActiveGeneration(val requestId: String, val terminal: AtomicReference<TerminalState?> = AtomicReference(null), var job: Job? = null)
-    private data class PromptBuild(val assembled: AssembledPrompt, val worldbookIds: List<WorldbookId>, val character: CharacterDetail?, val speaker: CharacterDetail?, val squashSystemMessages: Boolean)
+    private data class PromptBuild(val assembled: AssembledPrompt, val worldbookIds: List<WorldbookId>, val character: CharacterDetail?, val speaker: CharacterDetail?)
 
     private fun chatMutex(chatId: ChatId): Mutex = chatMutexes.computeIfAbsent(chatId) { Mutex() }
     private suspend fun reserveGeneration(chatId: ChatId): ActiveGeneration? = activeMutex.withLock {
@@ -142,11 +141,15 @@ class ChatFacadeImpl(
         is DomainResult.Ok -> { _activeSession.value = result.value; result }
     }
 
-    override suspend fun deleteSession(chatId: ChatId): DomainResult<Unit> = chatMutex(chatId).withLock {
-        cancelGenerationLocked(chatId)
-        val result = chats.delete(chatId)
-        if (result is DomainResult.Ok && _activeSession.value?.summary?.id == chatId) _activeSession.value = null
-        result
+    override suspend fun deleteSession(chatId: ChatId): DomainResult<Unit> {
+        val result = chatMutex(chatId).withLock {
+            cancelGenerationLocked(chatId)
+            val deleted = chats.delete(chatId)
+            if (deleted is DomainResult.Ok && _activeSession.value?.summary?.id == chatId) _activeSession.value = null
+            deleted
+        }
+        if (result is DomainResult.Ok && !hasActiveGeneration(chatId)) chatMutexes.remove(chatId)
+        return result
     }
 
     override suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String): DomainResult<MessageId> = chatMutex(chatId).withLock {
@@ -222,6 +225,9 @@ class ChatFacadeImpl(
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val groupId = current.summary.groupId ?: return@withLock DomainResult.Err(DomainError.Validation("not_group_session", "Session is not a group session"))
         val group = when (val result = groups.get(groupId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        if (forcedSpeakerId != null && (forcedSpeakerId !in group.summary.memberIds || forcedSpeakerId in group.disabledMemberIds)) {
+            return@withLock DomainResult.Err(DomainError.Validation("invalid_group_speaker", "Forced speaker must be an enabled group member"))
+        }
         val members = group.summary.memberIds.mapNotNull { id ->
             val character = (characters.get(id) as? DomainResult.Ok)?.value ?: return@mapNotNull null
             GroupMember(id.value, character.summary.name, enabled = id !in group.disabledMemberIds)
@@ -291,29 +297,8 @@ class ChatFacadeImpl(
             val raw = StringBuilder()
             val thinking = StringBuilder()
             var lastPublish = 0L
-            val requestedMessages = built.assembled.messages
-            val providerKind = plan.targets.firstOrNull()?.providerKind ?: ProviderKind.OPENAI_COMPATIBLE
-            val requestMessages = when (providerKind) {
-                ProviderKind.ANTHROPIC -> {
-                    val converted = PromptConverters.convertClaudeMessages(requestedMessages, useSystemPrompt = true)
-                    val systemText = converted.systemPrompt.joinToString("\n\n") { it["text"]?.jsonPrimitive?.content.orEmpty() }
-                    listOfNotNull(systemText.takeIf(String::isNotEmpty)?.let { LlmMessage("system", it) }) + converted.messages.map { it.toLlmMessage() }
-                }
-                ProviderKind.GEMINI -> {
-                    val converted = PromptConverters.convertGooglePrompt(requestedMessages, plan.targets.first().modelId, useSystemPrompt = true)
-                    val systemText = converted.systemInstruction["parts"]?.let { it as? JsonArray }?.joinToString("\n\n") { (it as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty() }.orEmpty()
-                    listOfNotNull(systemText.takeIf(String::isNotEmpty)?.let { LlmMessage("system", it) }) + converted.contents.map { item ->
-                        val role = if (item["role"]?.jsonPrimitive?.content == "model") "assistant" else "user"
-                        val content = (item["parts"] as? JsonArray)?.joinToString("\n\n") { part -> (part as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: part.toString() }.orEmpty()
-                        LlmMessage(role, content)
-                    }
-                }
-                ProviderKind.OPENAI_COMPATIBLE -> {
-                    val ordered = if (built.squashSystemMessages) PromptConverters.squashSystemMessages(requestedMessages) else requestedMessages
-                    ordered.map { it.toLlmMessage() }
-                }
-            }
-            llm.stream(plan, LlmRequest.of(chatId.value, requestMessages, SamplingConfig.of(), true)).collect { event ->
+            val requestedMessages = built.assembled.messages.map { it.toLlmMessage() }
+            llm.stream(plan, LlmRequest.of(chatId.value, requestedMessages, SamplingConfig.of(), true)).collect { event ->
                 when (event) {
                     is LlmStreamEvent.TextDelta -> raw.append(event.text)
                     is LlmStreamEvent.ThinkingDelta -> thinking.append(event.text)
@@ -330,19 +315,20 @@ class ChatFacadeImpl(
             }
             val finalParsed = ReasoningParser.parseStreaming(raw.toString(), strict = false)
             val text = applyRegex(finalParsed.content, built.character, RegexPlacement.AI_OUTPUT)
+            val reasoning = applyRegex(thinking.toString().ifBlank { finalParsed.reasoning }, built.character, RegexPlacement.REASONING)
             val speaker = built.speaker ?: built.character
             val assistant = ChatMessage.of(
                 MessageId(ids.nextId("message")), "assistant", speaker?.summary?.name ?: "Assistant", speaker?.summary?.id,
-                text, listOf(text), 0, false, clock.nowEpochMs(), RawJsonDocument.fromJsonObject(buildJsonObject { put("thinking", JsonPrimitive(thinking.toString().ifBlank { finalParsed.reasoning })) }),
+                text, listOf(text), 0, false, clock.nowEpochMs(), RawJsonDocument.fromJsonObject(buildJsonObject {
+                    put("thinking", JsonPrimitive(reasoning))
+                    put("reasoning", JsonPrimitive(reasoning))
+                }),
             )
             chatMutex(chatId).withLock {
-                if (generation.terminal.compareAndSet(null, TerminalState.COMPLETED)) {
+                if (generation.terminal.get() != TerminalState.CANCELLED) {
                     when (val saved = saveSnapshot(snapshot, snapshot.messages + assistant)) {
-                        is DomainResult.Err -> {
-                            generation.terminal.set(null)
-                            finishFailure(generation, chatId, saved.error)
-                        }
-                        is DomainResult.Ok -> {
+                        is DomainResult.Err -> finishFailure(generation, chatId, saved.error)
+                        is DomainResult.Ok -> if (generation.terminal.compareAndSet(null, TerminalState.COMPLETED)) {
                             updateActiveSession(chatId, saved.value)
                             _streamState.value = GenerationStreamState.Completed(generation.requestId, chatId, assistant.id)
                             _events.emit(ChatUiEvent.GenerationCompleted(generation.requestId, chatId, assistant.id))
@@ -399,10 +385,10 @@ class ChatFacadeImpl(
                 is DomainResult.Ok -> entries += WorldInfoParser.parse(result.value.rawDocument, "worldbook:${id.value}")
             }
         }
-        val scanChat = snapshot.messages.map { message ->
-            val visible = visibleTextWithoutReasoning(message.text, character, macro)
+        val scanChat = (snapshot.messages.map { message ->
+            val visible = visibleTextWithoutReasoning(message.text)
             applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro)
-        }.reversed() + listOf(applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro))
+        } + listOf(applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro))).reversed()
         val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro)) }
         val wi = worldInfoEngine.activate(WorldInfoActivationRequest(
             entries = scanEntries, chat = scanChat, turn = snapshot.messages.count { it.role.equals("user", true) },
@@ -417,29 +403,26 @@ class ChatFacadeImpl(
             "char" to (speaker?.summary?.name ?: character?.summary?.name.orEmpty()), "user" to "You",
         )
         val history = snapshot.messages.map { message ->
-            val body = applyRegex(macro(visibleTextWithoutReasoning(message.text, character, macro)), character, if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT, macro)
+            val body = applyRegex(macro(visibleTextWithoutReasoning(message.text)), character, if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT, macro)
             PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank))
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "")
         val assembled = promptManager.assemble(preset, inputs)
-        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true))
+        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker))
     }
 
     private fun presetWithMacros(preset: OpenAiPreset, macro: (String) -> String): OpenAiPreset = preset.copy(
         prompts = preset.prompts.map { it.copy(content = macro(it.content)) },
     )
 
-    private suspend fun visibleTextWithoutReasoning(text: String, character: CharacterDetail?, macro: (String) -> String): String {
+    private fun visibleTextWithoutReasoning(text: String): String {
         var visible = text
-        val extracted = mutableListOf<String>()
         while (true) {
             val parsed = ReasoningParser.parseStreaming(visible, strict = false)
             if (!parsed.matched) break
-            extracted += parsed.reasoning
             visible = parsed.content
         }
-        extracted.forEach { applyRegex(it, character, RegexPlacement.REASONING, macro) }
         return visible
     }
 
@@ -486,7 +469,12 @@ private fun GroupActivationStrategy.toEngineStrategy(): EngineGroupActivationStr
     GroupActivationStrategy.POOLED -> EngineGroupActivationStrategy.POOLED
     GroupActivationStrategy.MANUAL -> EngineGroupActivationStrategy.MANUAL
 }
-private fun PromptMessage.toLlmMessage(): LlmMessage = LlmMessage(role, if (content is JsonPrimitive) content.content else content.toString(), name)
+private fun PromptMessage.toLlmMessage(): LlmMessage = LlmMessage(role, content.textContent(), name)
+private fun JsonElement.textContent(): String = when (this) {
+    is JsonPrimitive -> content
+    is JsonObject -> this["text"]?.let { if (it is JsonPrimitive) it.content else "" }.orEmpty()
+    is JsonArray -> joinToString("\n\n") { it.textContent() }
+}
 private inline fun <T> DomainResult<T>.mapUnit(block: (T) -> Unit): DomainResult<Unit> = when (this) {
     is DomainResult.Err -> this
     is DomainResult.Ok -> { block(value); DomainResult.Ok(Unit) }

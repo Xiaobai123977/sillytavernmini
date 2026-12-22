@@ -3,6 +3,10 @@ package com.stmini.core.llm
 import com.stmini.core.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
@@ -164,6 +168,43 @@ class OkHttpLlmClientTest {
             assertTrue(events.contains(LlmStreamEvent.TextDelta("ok")))
             assertEquals(2, first.requestCount + second.requestCount)
         } finally { first.shutdown() }
+    }
+
+    @Test fun failoverReformatsAllSystemMessagesForEachActualProvider() = runBlocking {
+        val anthropic = MockWebServer().also { it.start() }
+        try {
+            val gemini = server
+            anthropic.enqueue(MockResponse().setResponseCode(429).setBody("rate limited"))
+            gemini.enqueue(MockResponse().setBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"))
+            val first = provider("anthropic", anthropic.url("").toString(), ProviderKind.ANTHROPIC)
+            val second = provider("gemini", gemini.url("").toString(), ProviderKind.GEMINI)
+            store.values[first.secretRef] = SecretMaterial.of("anthropic-key")
+            store.values[second.secretRef] = SecretMaterial.of("gemini-key")
+            val repo = JvmAiConfigRepository(store, listOf(first, second), listOf(pool("a", first.id.value), pool("b", second.id.value)))
+            val targets = listOf(
+                ResolvedExecutionTarget.of(PoolEntryId("a"), first.id, first.kind, first.baseUrl, null, "claude-model", emptyMap(), emptySet(), store.values[first.secretRef]!!, SamplingConfig.of()),
+                ResolvedExecutionTarget.of(PoolEntryId("b"), second.id, second.kind, second.baseUrl, null, "gemini-2.0-flash", emptyMap(), emptySet(), store.values[second.secretRef]!!, SamplingConfig.of()),
+            )
+            val cleanMessages = listOf(
+                LlmMessage("system", "First system"), LlmMessage("user", "Question one"),
+                LlmMessage("system", "Second system"), LlmMessage("system", "Third system"),
+                LlmMessage("user", "Question two"), LlmMessage("assistant", "Prior answer"),
+            )
+            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+                .stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), LlmRequest.of("session", cleanMessages, SamplingConfig.of(), true)).toList()
+            assertTrue(events.contains(LlmStreamEvent.TextDelta("ok")))
+            val anthropicBody = Json.parseToJsonElement(anthropic.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("First system\n\nSecond system\n\nThird system", anthropicBody["system"]?.jsonPrimitive?.content)
+            val anthropicTurns = anthropicBody["messages"]!!.jsonArray
+            assertEquals(listOf("user", "assistant"), anthropicTurns.map { it.jsonObject["role"]!!.jsonPrimitive.content })
+            assertTrue(anthropicTurns.first().jsonObject["content"]!!.jsonPrimitive.content.contains("Question one\n\nQuestion two"))
+            val geminiBody = Json.parseToJsonElement(gemini.takeRequest().body.readUtf8()).jsonObject
+            val systemText = geminiBody["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray.joinToString { it.jsonObject["text"]!!.jsonPrimitive.content }
+            assertEquals("First system\n\nSecond system\n\nThird system", systemText)
+            val geminiTurns = geminiBody["contents"]!!.jsonArray
+            assertEquals(listOf("user", "model"), geminiTurns.map { it.jsonObject["role"]!!.jsonPrimitive.content })
+            assertTrue(geminiTurns.first().jsonObject["parts"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content.contains("Question one\n\nQuestion two"))
+        } finally { anthropic.shutdown() }
     }
 
     @Test fun failoverIsBlockedAfterFirstDelta() = runBlocking {

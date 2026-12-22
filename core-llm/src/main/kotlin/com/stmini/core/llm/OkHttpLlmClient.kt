@@ -378,18 +378,49 @@ class OkHttpLlmClient(
         samplingJson(target.sampling).forEach { (key, value) -> put(key.replace("max_tokens", "max_output_tokens"), value) }
     }.toString().toRequestBody(JSON)
 
-    private fun anthropicBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody = buildJsonObject {
-        put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
-        put("messages", buildJsonArray { request.messages.filter { it.role != "system" }.forEach { add(buildJsonObject { put("role", if (it.role == "assistant") "assistant" else "user"); put("content", it.content) }) } })
-        request.messages.firstOrNull { it.role == "system" }?.let { put("system", it.content) }
-        target.sampling.temperature?.let { put("temperature", it) }
-    }.toString().toRequestBody(JSON)
+    private fun anthropicBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
+        val systems = request.messages.filter { it.role == "system" }.map { it.content }
+        val turns = mutableListOf<Pair<String, String>>()
+        request.messages.filterNot { it.role == "system" }.forEach { message ->
+            val role = if (message.role == "assistant") "assistant" else "user"
+            val previous = turns.lastOrNull()
+            if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}"
+            else turns += role to message.content
+        }
+        if (turns.isEmpty()) turns += "user" to "\u200b"
+        else if (turns.first().first == "assistant") turns.add(0, "user" to "\u200b")
+        return buildJsonObject {
+            put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
+            put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content.ifEmpty { "\u200b" }) }) } })
+            if (systems.isNotEmpty()) put("system", systems.joinToString("\n\n"))
+            target.sampling.temperature?.let { put("temperature", it) }
+        }.toString().toRequestBody(JSON)
+    }
 
-    private fun geminiBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody = buildJsonObject {
-        put("contents", buildJsonArray { request.messages.filter { it.role != "system" }.forEach { add(buildJsonObject { put("role", if (it.role == "assistant") "model" else "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", it.content) }) }) }) } })
-        request.messages.firstOrNull { it.role == "system" }?.let { put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", it.content) }) }) }) }
-        put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
-    }.toString().toRequestBody(JSON)
+    private fun geminiBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
+        val systems = request.messages.filter { it.role == "system" }.map { it.content }
+        val turns = mutableListOf<Pair<String, String>>()
+        request.messages.filterNot { it.role == "system" }.forEach { message ->
+            val role = if (message.role == "assistant") "model" else "user"
+            val previous = turns.lastOrNull()
+            if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}"
+            else turns += role to message.content
+        }
+        if (turns.isEmpty()) turns += "user" to "\u200b"
+        else if (turns.first().first == "model") turns.add(0, "user" to "\u200b")
+        val modelHasNoAssistantPrefill = Regex("gemini-3\\.[67]-flash|gemini-3\\.5-flash-lite").containsMatchIn(target.modelId)
+        if (modelHasNoAssistantPrefill && turns.lastOrNull()?.first == "model") {
+            val (_, content) = turns.removeAt(turns.lastIndex)
+            val previous = turns.lastOrNull()
+            if (previous?.first == "user") turns[turns.lastIndex] = "user" to "${previous.second}\n\n$content"
+            else turns += "user" to content
+        }
+        return buildJsonObject {
+            put("contents", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("parts", buildJsonArray { add(buildJsonObject { put("text", content) }) }) }) } })
+            if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systems.joinToString("\n\n")) }) }) })
+            put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
+        }.toString().toRequestBody(JSON)
+    }
 
     private fun samplingJson(sampling: SamplingConfig): Map<String, JsonElement> = buildMap {
         sampling.temperature?.let { put("temperature", JsonPrimitive(it)) }; sampling.topP?.let { put("top_p", JsonPrimitive(it)) }; sampling.maxOutputTokens?.let { put("max_tokens", JsonPrimitive(it)) }; sampling.presencePenalty?.let { put("presence_penalty", JsonPrimitive(it)) }; sampling.frequencyPenalty?.let { put("frequency_penalty", JsonPrimitive(it)) }
