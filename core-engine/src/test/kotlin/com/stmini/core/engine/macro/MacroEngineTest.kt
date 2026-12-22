@@ -20,6 +20,40 @@ class MacroEngineTest {
         assertTrue(result.text.startsWith("A/U/hey/hey/0/2024-02-05/Monday/\nx/4/"), result.text)
     }
 
+    @Test fun pickIsStableByChatContentAndMacroOffset() {
+        val engine = MacroEngine()
+        val context = MacroContext(chatSeed = "chat-a", macroOffset = 0, random = Random(99))
+        val first = engine.evaluate("{{pick::red::blue::green}}", context).text
+        repeat(5) { assertEquals(first, engine.evaluate("{{pick::red::blue::green}}", context.copy(random = Random(it))).text) }
+
+        val choices = (0..32).map { offset ->
+            engine.evaluate("{{pick::red::blue::green}}", context.copy(macroOffset = offset)).text
+        }.toSet()
+        assertTrue(choices.size > 1, "different macro offsets should have independent stable choices")
+        val chatChoices = (0..32).map { seed ->
+            engine.evaluate("{{pick::red::blue::green}}", context.copy(chatSeed = "chat-$seed")).text
+        }.toSet()
+        assertTrue(chatChoices.size > 1, "different chat seeds should have independent stable choices")
+        val contentChoices = listOf("x{{pick::red::blue::green}}", "y{{pick::red::blue::green}}")
+            .map { engine.evaluate(it, context).text.last().toString() }.toSet()
+        assertTrue(contentChoices.size > 1, "raw source content should affect the stable choice")
+    }
+
+    @Test fun pickAndRandomSupportLegacyCommaListsAndEscapedCommas() {
+        val engine = MacroEngine()
+        val context = MacroContext(chatSeed = "legacy", macroOffset = 4)
+        val picked = engine.evaluate("{{pick::a,b\\,c,d}}", context).text
+        assertTrue(picked in setOf("a", "b,c", "d"))
+
+        val observed = (0..32).map { seed ->
+            engine.evaluate("{{pick::a,b\\,c,d}}", context.copy(chatSeed = "legacy-$seed")).text
+        }.toSet()
+        assertTrue("b,c" in observed, "escaped comma must stay inside one list item")
+
+        val random = engine.evaluate("{{random::a,b\\,c,d}}", context.copy(random = Random(1))).text
+        assertTrue(random in setOf("a", "b,c", "d"))
+    }
+
     @Test fun emptyMissingVariablesAndComments() {
         val result = MacroEngine().evaluate("x{{getvar::missing}}{{// ignored}}y")
         assertEquals("xy", result.text)

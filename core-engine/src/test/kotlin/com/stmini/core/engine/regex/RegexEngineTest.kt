@@ -28,6 +28,21 @@ class RegexEngineTest {
         assertTrue(RegexEngine.compile("/a.b/is")!!.containsMatchIn("A\nb"))
     }
 
+    @Test fun escapedMacroSubstitutionOnlyEscapesMacroValues() {
+        val script = RegexScript(
+            findRegex = "/^\\d+{{user}}-(.*?)-{{char}}$/",
+            replaceString = "matched",
+            substituteRegex = RegexSubstitution.ESCAPED.value,
+        )
+        val substitute = { value: String ->
+            when (value) {
+                "{{user}}" -> "a.b"
+                "{{char}}" -> "x+y"
+                else -> value
+            }
+        }
+        assertEquals("matched", RegexEngine.run(script, "123a.b-middle-x+y", substitute))
+    }
     @Test fun trimAndModeDepthFiltering() {
         val script = RegexScript(findRegex = "/(x)/g", replaceString = "[$1]", trimStrings = listOf("x"), placement = setOf(2), promptOnly = true, minDepth = 2)
         assertEquals("[]", RegexEngine.apply(listOf(script), "x", RegexApplyOptions(RegexPlacement.AI_OUTPUT, isPrompt = true, depth = 2)))

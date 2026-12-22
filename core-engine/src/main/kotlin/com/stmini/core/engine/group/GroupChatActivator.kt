@@ -42,7 +42,11 @@ class GroupChatActivator(private val random: Random = Random.Default) {
     }
 
     private fun natural(members: List<GroupMember>, messages: List<GroupMessage>, input: String, settings: GroupSettings): List<String> {
-        val previous = messages.lastOrNull { !it.isUser && !it.isSystem && !it.isNarrator }?.memberId
+        val previous = if (input.isEmpty()) {
+            messages.lastOrNull()?.takeUnless { it.isUser || it.isSystem || it.isNarrator }?.memberId
+        } else {
+            null
+        }
         val eligible = members.filter { settings.allowSelfResponses || it.id != previous }
         if (eligible.isEmpty()) return listOf(members[random.nextInt(members.size)].id)
         val activated = mutableListOf<String>()

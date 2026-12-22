@@ -64,7 +64,7 @@ object RegexEngine {
         val regexSource = when (script.substituteRegex) {
             RegexSubstitution.NONE.value -> script.findRegex
             RegexSubstitution.RAW.value -> macroSubstitution(script.findRegex)
-            RegexSubstitution.ESCAPED.value -> macroSubstitution(script.findRegex).escapeRegexChars()
+            RegexSubstitution.ESCAPED.value -> substituteEscapedMacros(script.findRegex, macroSubstitution)
             else -> script.findRegex
         }
         val parsed = parseLiteral(regexSource) ?: ParsedRegex(regexSource, "")
@@ -101,13 +101,22 @@ object RegexEngine {
         return result
     }
 
-    /** Returns a safely displayable partial stream while withholding the suffix of an incomplete match. */
-    fun partialOutput(script: RegexScript, accumulated: String): String {
-        val regex = compile(script.findRegex) ?: return accumulated
-        val parsed = parseLiteral(script.findRegex) ?: ParsedRegex(script.findRegex, "")
-        val match = regex.findAll(accumulated).lastOrNull() ?: return accumulated
-        return if ('g' in parsed.flags || match.range.last < accumulated.lastIndex) accumulated else accumulated.substring(0, match.range.first)
-    }
+    private fun substituteEscapedMacros(source: String, macroSubstitution: (String) -> String): String =
+        Regex("\\{\\{.*?}}")
+            .replace(source) { match -> sanitizeRegexMacro(macroSubstitution(match.value)) }
+
+    private fun sanitizeRegexMacro(value: String): String = Regex("[\\n\\r\\t\\u000B\\u000C\\u0000.^$*+?{}\\[\\]\\\\/|()]")
+        .replace(value) { match ->
+            when (match.value) {
+                "\\n" -> "\\n"
+                "\\r" -> "\\r"
+                "\\t" -> "\\t"
+                "\u000B" -> "\\v"
+                "\u000C" -> "\\f"
+                "\u0000" -> "\\0"
+                else -> "\\${match.value}"
+            }
+        }
 
     private data class ParsedRegex(val pattern: String, val flags: String)
     private fun parseLiteral(text: String): ParsedRegex? {
@@ -136,5 +145,4 @@ object RegexEngine {
         val actual = if (characterOverride != null) trim.replace("{{char}}", characterOverride) else trim
         text.replace(actual, "")
     }
-    private fun String.escapeRegexChars(): String = replace(Regex("([\\\\.^$*+?{}\\[\\]|()])"), "\\\\$1")
 }

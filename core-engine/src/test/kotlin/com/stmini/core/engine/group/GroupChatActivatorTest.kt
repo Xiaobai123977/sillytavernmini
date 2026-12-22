@@ -20,6 +20,19 @@ class GroupChatActivatorTest {
         assertTrue(allowed.isNotEmpty())
     }
 
+    @Test fun naturalKeepsPreviousSpeakerEligibleAfterUserInput() {
+        val history = listOf(
+            GroupMessage("a", "hello"),
+            GroupMessage(isUser = true, text = "Alice, please continue"),
+        )
+        val selected = GroupChatActivator(Random(1)).select(
+            members,
+            history,
+            input = "Alice, please continue",
+            settings = GroupSettings(defaultTalkativeness = 0.0),
+        )
+        assertEquals(listOf("a"), selected)
+    }
     @Test fun pooledDepletesAndResetsAndHonorsDisabledMembers() {
         val activator = GroupChatActivator(Random(4))
         val settings = GroupSettings(activationStrategy = GroupActivationStrategy.POOLED, disabledMemberIds = setOf("c"))
