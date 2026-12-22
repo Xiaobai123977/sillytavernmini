@@ -31,16 +31,19 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         val byId = preset.prompts.associateBy { it.identifier }
         val order = if (preset.promptOrder.isNotEmpty()) preset.promptOrder else preset.prompts.map { OpenAiPromptOrderEntry(it.identifier, it.enabled) }
         val ordered = order.mapNotNull { entry -> byId[entry.identifier]?.takeIf { entry.enabled } }
-        val beforeSystem = mutableListOf<String>()
-        val afterSystem = mutableListOf<String>()
+        val beforeSystem = mutableListOf<PromptMessage>()
+        val afterSystem = mutableListOf<PromptMessage>()
         val beforeMessages = mutableListOf<PromptMessage>()
         val afterMessages = mutableListOf<PromptMessage>()
         val injections = mutableListOf<OpenAiPrompt>()
         var afterChatHistory = false
         var chatMarkerPresent = false
 
-        fun addSystem(body: String) {
-            if (body.isNotEmpty()) (if (afterChatHistory) afterSystem else beforeSystem) += body
+        fun addSystem(body: String, identifier: String? = null) {
+            if (body.isNotEmpty()) {
+                val message = PromptMessage("system", JsonPrimitive(body), extra = if (identifier != null) kotlinx.serialization.json.buildJsonObject { put("identifier", JsonPrimitive(identifier)) } else kotlinx.serialization.json.JsonObject(emptyMap()))
+                (if (afterChatHistory) afterSystem else beforeSystem) += message
+            }
         }
         fun addMessage(message: PromptMessage) {
             (if (afterChatHistory) afterMessages else beforeMessages) += message
@@ -52,7 +55,7 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
             }
             val body = inputs.values[prompt.identifier] ?: prompt.content
             if (!prompt.marker && body.isNotEmpty()) {
-                if (prompt.systemPrompt && prompt.role == "system") addSystem(body)
+                if (prompt.systemPrompt && prompt.role == "system") addSystem(body, prompt.identifier.takeIf { it in setOf("newMainChat", "newChat", "groupNudge") })
                 else addMessage(PromptMessage(prompt.role, JsonPrimitive(body)))
             }
             when (prompt.identifier) {
@@ -68,13 +71,13 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
                 if (inputs.authorNotePosition == 0) addSystem(inputs.authorNote)
                 if (inputs.authorNotePosition == 2) {
                     val list = if (afterChatHistory) afterSystem else beforeSystem
-                    list.add((list.size - 1).coerceAtLeast(0), inputs.authorNote)
+                    list.add((list.size - 1).coerceAtLeast(0), PromptMessage("system", JsonPrimitive(inputs.authorNote)))
                 }
             }
         }
         if (inputs.authorNote.isNotEmpty() && inputs.authorNotePosition in 0..2 && ordered.none { it.identifier == "scenario" }) {
             if (inputs.authorNotePosition == 0) addSystem(inputs.authorNote)
-            else if (inputs.authorNotePosition == 2) beforeSystem.add(0, inputs.authorNote)
+            else if (inputs.authorNotePosition == 2) beforeSystem.add(0, PromptMessage("system", JsonPrimitive(inputs.authorNote)))
         }
         if (inputs.authorNote.isNotEmpty() && inputs.authorNotePosition == 1) {
             injections += OpenAiPrompt("authorsNote", "Author's Note", inputs.authorNoteRole, inputs.authorNote, true, false, 1, inputs.authorNoteDepth, 100, false, true, kotlinx.serialization.json.JsonObject(emptyMap()))
@@ -85,12 +88,16 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         var inserted = 0
         for ((depth, items) in grouped.toSortedMap()) {
             val index = (history.size - depth + inserted).coerceIn(0, history.size)
-            items.forEachIndexed { offset, injection -> history.add(index + offset, PromptMessage(injection.role, JsonPrimitive(injection.content))) }
+            items.forEachIndexed { offset, injection ->
+                val identifier = injection.identifier.takeIf { it in setOf("newMainChat", "newChat", "groupNudge") }
+                val extra = if (identifier != null) kotlinx.serialization.json.buildJsonObject { put("identifier", JsonPrimitive(identifier)) } else kotlinx.serialization.json.JsonObject(emptyMap())
+                history.add(index + offset, PromptMessage(injection.role, JsonPrimitive(injection.content), extra = extra))
+            }
             inserted += items.size
         }
-        val beforeSystemText = beforeSystem.joinToString("\n\n")
-        val afterSystemText = afterSystem.joinToString("\n\n")
-        val pinnedText = (beforeSystem + afterSystem).joinToString("\n\n") + (beforeMessages + afterMessages).joinToString("\n") { it.content.toString() }
+        val beforeSystemText = beforeSystem.joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
+        val afterSystemText = afterSystem.joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
+        val pinnedText = (beforeSystem + afterSystem).joinToString("\n\n") { if (it.content is JsonPrimitive && it.content.isString) it.content.content else it.content.toString() } + (beforeMessages + afterMessages).joinToString("\n") { if (it.content is JsonPrimitive && it.content.isString) it.content.content else it.content.toString() }
         var keptHistory = history.toMutableList()
         fun renderedTokens(): Int = tokenCounter.count(pinnedText + keptHistory.joinToString("\n") { it.content.toString() })
         while (keptHistory.any { it in inputs.chatHistory } && renderedTokens() > budget) {
@@ -99,13 +106,13 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
             keptHistory.removeAt(oldest)
         }
         val messages = mutableListOf<PromptMessage>()
-        if (beforeSystemText.isNotEmpty()) messages += PromptMessage("system", JsonPrimitive(beforeSystemText))
+        if (beforeSystem.isNotEmpty()) messages += beforeSystem
         messages += beforeMessages
         if (chatMarkerPresent) messages += keptHistory
-        if (afterSystemText.isNotEmpty()) messages += PromptMessage("system", JsonPrimitive(afterSystemText))
+        if (afterSystem.isNotEmpty()) messages += afterSystem
         messages += afterMessages
         if (!chatMarkerPresent) messages += keptHistory
-        val systemText = listOf(beforeSystemText, afterSystemText).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val systemText = (beforeSystem + afterSystem).joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
         val finalTokens = tokenCounter.count(messages.joinToString("\n") { if (it.content is JsonPrimitive) it.content.content else it.content.toString() })
         return AssembledPrompt(messages, systemText, finalTokens, inputs.chatHistory.size - keptHistory.count { it in inputs.chatHistory })
     }
