@@ -11,7 +11,15 @@ import com.stmini.core.model.RawJsonDocument
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
+
+/** Metadata for an embedded asset resolved from a container archive. */
+data class DecodedAsset(
+    val type: String,
+    val name: String,
+    val ext: String,
+    val zipPath: String,
+    val order: Int,
+)
 
 /** A decoded card together with its original JSON and container metadata. */
 data class DecodedCard(
@@ -22,9 +30,13 @@ data class DecodedCard(
     val fileName: String? = null,
     val warnings: List<ImportWarning> = emptyList(),
     val originalContainer: ByteArray? = null,
-    val byafPrimaryCharacterPath: String? = null
+    val byafPrimaryCharacterPath: String? = null,
+    val resolvedAssets: List<DecodedAsset> = emptyList(),
+    val mainAssetPath: String? = null,
 ) {
     val rawJsonDocument: RawJsonDocument get() = rawJson
+    /** Alias retained for callers that use the CharX terminology. */
+    val charxAssets: List<DecodedAsset> get() = resolvedAssets
     fun withDocument(document: RawJsonDocument): DecodedCard = copy(rawJson = document, rawJsonBytes = document.root.toString().toByteArray(Charsets.UTF_8))
 }
 
@@ -41,7 +53,7 @@ class CardCodecFacade(
     private val png: PngCardCodec = PngCardCodec(),
     private val charx: CharxCardCodec = CharxCardCodec(),
     private val byaf: ByafCardCodec = ByafCardCodec(),
-    private val json: JsonCardCodec = JsonCardCodec()
+    private val json: JsonCardCodec = JsonCardCodec(),
 ) {
     fun decode(bytes: ByteArray, fileName: String? = null): DomainResult<DecodedCard> {
         val lower = fileName.orEmpty().lowercase()
@@ -63,12 +75,11 @@ class CardCodecFacade(
         CardContainerFormat.BYAF -> byaf.encode(card, options)
         CardContainerFormat.JSON -> json.encode(card, options)
     }
-    suspend fun encode(card: DecodedCard, format: CardContainerFormat, sink: ByteSink, options: CardEncodeOptions = CardEncodeOptions()): DomainResult<Unit> {
-        return when (val result = encode(card, format, options)) {
+    suspend fun encode(card: DecodedCard, format: CardContainerFormat, sink: ByteSink, options: CardEncodeOptions = CardEncodeOptions()): DomainResult<Unit> =
+        when (val result = encode(card, format, options)) {
             is DomainResult.Err -> result
             is DomainResult.Ok -> { sink.write(result.value); DomainResult.Ok(Unit) }
         }
-    }
 }
 
 internal fun validationError(code: String, message: String = code): DomainResult.Err = DomainResult.Err(DomainError.Validation(code, message))

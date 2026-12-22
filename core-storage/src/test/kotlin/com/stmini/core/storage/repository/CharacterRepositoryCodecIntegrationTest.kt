@@ -54,6 +54,34 @@ class CharacterRepositoryCodecIntegrationTest {
         }
     }
 
+    @Test fun `projects V2 and V3 data fields before and after disk reload`() = runBlocking {
+        val cards = listOf(
+            """{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"V2 Name","creator":"V2 Creator","tags":["alpha","beta"],"description":"V2 Description","personality":"V2 Personality","scenario":"V2 Scenario","first_mes":"V2 First","alternate_greetings":["V2 Alt"],"mes_example":"","system_prompt":"V2 System","post_history_instructions":"V2 Post","creator_notes":"V2 Notes","character_book":null,"extensions":{"world":"V2 World"},"character_version":"1"}}""",
+            """{"spec":"chara_card_v3","spec_version":"3.1","data":{"name":"V3 Name","creator":"V3 Creator","tags":["gamma"],"description":"V3 Description","personality":"V3 Personality","scenario":"V3 Scenario","first_mes":"V3 First","alternate_greetings":["V3 Alt"],"system_prompt":"V3 System","post_history_instructions":"V3 Post","creator_notes":"V3 Notes","character_book":{"name":"V3 Book"},"extensions":{"world":"V3 World"}}}""",
+        )
+        cards.forEachIndexed { index, json ->
+            val directory = Files.createTempDirectory("character-projection-$index").toFile()
+            val repository = JvmCharacterRepository(RecoverableBlobStore(directory, TestClock()), TestClock(), TestIds())
+            val imported = repository.importBytes(json.toByteArray(), "projection-$index.json") as DomainResult.Ok
+            val initial = imported.value.character
+            assertEquals(if (index == 0) "V2 Name" else "V3 Name", initial.summary.name)
+            assertEquals(if (index == 0) "V2 Creator" else "V3 Creator", initial.summary.creator)
+            assertEquals(if (index == 0) listOf("alpha", "beta") else listOf("gamma"), initial.summary.tags)
+            assertEquals(if (index == 0) "V2 Description" else "V3 Description", initial.description)
+            assertEquals(if (index == 0) "V2 First" else "V3 First", initial.firstMessage)
+            val revision = initial.summary.revision
+            val expected = JsonPrimitive(initial.summary.name)
+            val patched = repository.patch(initial.summary.id, FieldPatch.of(revision, listOf(FieldPatchOp.of(listOf("data", "name"), PatchExpected.Present.of(expected), PatchValue.Set.of(JsonPrimitive("Patched $index")))))) as DomainResult.Ok
+            assertEquals("Patched $index", patched.value.summary.name)
+            assertEquals(if (index == 0) "V2 First" else "V3 First", patched.value.firstMessage)
+            val reloaded = JvmCharacterRepository(RecoverableBlobStore(directory, TestClock()), TestClock(), TestIds())
+            val afterReload = reloaded.get(initial.summary.id) as DomainResult.Ok
+            assertEquals("Patched $index", afterReload.value.summary.name)
+            assertEquals(initial.description, afterReload.value.description)
+            assertEquals(initial.firstMessage, afterReload.value.firstMessage)
+            assertEquals(initial.summary.tags, afterReload.value.summary.tags)
+        }
+    }
     private fun pngWithCard(card: ByteArray): ByteArray {
         val unknownType = "tEXt".toByteArray(Charsets.ISO_8859_1)
         val unknownData = "keep\u0000unrelated".toByteArray(Charsets.ISO_8859_1)

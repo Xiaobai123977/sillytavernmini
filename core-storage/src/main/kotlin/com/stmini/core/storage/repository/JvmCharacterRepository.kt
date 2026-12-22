@@ -144,13 +144,17 @@ class JvmCharacterRepository(
                 val document = decoded.value.document
                 val root = document.root as? JsonObject
                     ?: return@synchronized DomainResult.Err(DomainError.Validation("invalid_character_card", "Character card must contain an object"))
-                val requestedName = root["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val data = projectedData(document, decoded.value.specVersion)
+                val requestedName = data.string("name").trim()
                 val fallback = fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.', fileName).trim()
                 val name = requestedName.ifEmpty { fallback.ifEmpty { "Imported character" } }
                 val id = CharacterId(ids.nextId("character"))
                 if (id in records) return@synchronized DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
-                val namedDocument = if (requestedName.isEmpty()) document.patchAt(listOf("name"), PatchValue.Set.of(JsonPrimitive(name))).let {
-                    (it as? DomainResult.Ok)?.value ?: document
+                val namedDocument = if (requestedName.isEmpty()) {
+                    val patchPath = if (decoded.value.specVersion == CardSpecVersion.V1) listOf("name") else listOf("data", "name")
+                    document.patchAt(patchPath, PatchValue.Set.of(JsonPrimitive(name))).let {
+                        (it as? DomainResult.Ok)?.value ?: document
+                    }
                 } else document
                 val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, decoded.value.specVersion, decoded.value.originalContainer?.copyOf(), decoded.value.byafPrimaryCharacterPath)
                 saveRecord(id, record)?.let { return@synchronized it }
@@ -264,34 +268,56 @@ class JvmCharacterRepository(
     }
 
     private fun summary(id: CharacterId, record: Record): CharacterSummary {
-        val root = record.document.root as? JsonObject ?: JsonObject(emptyMap())
-        val tags = (root["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val data = projectedData(record.document, record.specVersion)
+        val tags = data.stringList("tags")
+        val book = data["character_book"]
+        val extensions = data["extensions"] as? JsonObject
+        val hasWorldbook = (book != null && book !is JsonNull) || (data["worldbook"] != null && data["worldbook"] !is JsonNull) || (extensions?.get("world") != null && extensions["world"] !is JsonNull)
         return CharacterSummary.of(
             id,
-            root.string("name").ifEmpty { id.value },
-            root.string("creator"),
+            data.string("name").ifEmpty { id.value },
+            data.string("creator"),
             tags,
             record.containerFormat,
             record.specVersion,
-            root["character_book"] != null || root["worldbook"] != null,
-            root["avatar"]?.jsonPrimitive?.contentOrNull?.isNotEmpty() == true,
+            hasWorldbook,
+            data.string("avatar").isNotEmpty(),
             record.revision,
             record.updatedAtEpochMs,
         )
     }
 
     private fun detail(id: CharacterId, record: Record): CharacterDetail {
-        val root = record.document.root as? JsonObject ?: JsonObject(emptyMap())
+        val data = projectedData(record.document, record.specVersion)
+        val book = data["character_book"] as? JsonObject
+        val extensions = data["extensions"] as? JsonObject
+        val linkedWorldbook = book?.get("name")?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?: extensions?.get("world")?.let { (it as? JsonPrimitive)?.contentOrNull }
         return CharacterDetail.of(
-            summary(id, record), root.string("description"), root.string("personality"), root.string("scenario"),
-            root.string("first_mes"), root.stringList("alternate_greetings"), root.string("system_prompt"),
-            root.string("post_history_instructions"), root.string("creator_notes"),
-            root["character_book"]?.let { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }, record.document,
+            summary(id, record),
+            data.string("description"),
+            data.string("personality"),
+            data.string("scenario"),
+            data.string("first_mes"),
+            data.stringList("alternate_greetings"),
+            data.string("system_prompt"),
+            data.string("post_history_instructions"),
+            data.string("creator_notes"),
+            linkedWorldbook,
+            record.document,
         )
     }
 
-    private fun JsonObject.string(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
-    private fun JsonObject.stringList(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+    private fun projectedData(document: RawJsonDocument, version: CardSpecVersion): JsonObject {
+        val root = document.root as? JsonObject ?: return JsonObject(emptyMap())
+        return when (version) {
+            CardSpecVersion.V1 -> root
+            CardSpecVersion.V2, CardSpecVersion.V3 -> root["data"] as? JsonObject ?: JsonObject(emptyMap())
+        }
+    }
+
+    private fun JsonObject.string(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    private fun JsonObject.stringList(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
 
     private data class Snapshot(
         val records: Map<CharacterId, Record>,
