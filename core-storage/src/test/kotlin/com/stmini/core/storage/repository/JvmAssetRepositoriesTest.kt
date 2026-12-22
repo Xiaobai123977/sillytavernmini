@@ -67,9 +67,65 @@ class JvmAssetRepositoriesTest {
             FieldPatchOp.of(listOf("name"), PatchExpected.Present.of(JsonPrimitive("World")), PatchValue.Set.of(JsonPrimitive("Changed"))),
         )))
         assertTrue(failed is DomainResult.Err)
-        assertEquals("World", repository.get(created.value.summary.id).let { (it as DomainResult.Ok).value.summary.name })
+        val restored = repository.get(created.value.summary.id)
+        println("failed=$failed restored=$restored")
+        assertEquals("World", (restored as DomainResult.Ok).value.summary.name)
         val reloaded = JvmWorldbookRepository(RecoverableBlobStore(directory, clock), clock, TestIds())
         assertEquals("World", reloaded.get(created.value.summary.id).let { (it as DomainResult.Ok).value.summary.name })
+        directory.deleteRecursively()
+        Unit
+    }
+    @Test fun `cross repository batch crash is all or nothing after fresh reload`() = runBlocking {
+        val directory = Files.createTempDirectory("asset-cross-batch-crash").toFile()
+        val clock = TestClock()
+        val injected = AtomicBoolean()
+        val armed = AtomicBoolean()
+        val store = RecoverableBlobStore(directory, clock, BlobFaultInjector { point ->
+            if (armed.get() && point == "afterIndexReplace" && injected.compareAndSet(false, true)) error("simulated crash")
+        })
+        val runner = JvmAssetTransactionRunner()
+        val ids = TestIds()
+        val worldbooks = JvmWorldbookRepository(store, clock, ids, runner)
+        val settings = JvmSettingsRepository(store, runner)
+        val created = worldbooks.create("World") as DomainResult.Ok
+        assertTrue(settings.setGlobalWorldbookEnabled(created.value.summary.id, true, 0) is DomainResult.Ok)
+        armed.set(true)
+
+        val result = runner.inTransaction {
+            val deleted = worldbooks.delete(created.value.summary.id)
+            val cleaned = settings.removeWorldbookReferences(created.value.summary.id)
+            if (deleted is DomainResult.Err) deleted else if (cleaned is DomainResult.Err) cleaned else DomainResult.Ok(Unit)
+        }
+        assertTrue(result is DomainResult.Err)
+        val reloadedWorldbooks = JvmWorldbookRepository(RecoverableBlobStore(directory, clock), clock, ids)
+        val reloadedSettings = JvmSettingsRepository(RecoverableBlobStore(directory, clock), clock)
+        assertEquals(1, reloadedWorldbooks.worldbooks.value.size)
+        assertTrue(created.value.summary.id in reloadedSettings.activeWorldbookState.value.globalEnabledIds)
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun `cross repository batch commit publishes only after durable commit`() = runBlocking {
+        val directory = Files.createTempDirectory("asset-cross-batch-success").toFile()
+        val clock = TestClock()
+        val store = RecoverableBlobStore(directory, clock)
+        val runner = JvmAssetTransactionRunner()
+        val ids = TestIds()
+        val worldbooks = JvmWorldbookRepository(store, clock, ids, runner)
+        val settings = JvmSettingsRepository(store, runner)
+        val created = worldbooks.create("World") as DomainResult.Ok
+        assertTrue(settings.setGlobalWorldbookEnabled(created.value.summary.id, true, 0) is DomainResult.Ok)
+        val beforeFlow = worldbooks.worldbooks.value.size
+        val result = runner.inTransaction {
+            worldbooks.delete(created.value.summary.id)
+            settings.removeWorldbookReferences(created.value.summary.id)
+            DomainResult.Ok(Unit)
+        }
+        assertTrue(result is DomainResult.Ok)
+        assertEquals(beforeFlow - 1, worldbooks.worldbooks.value.size)
+        assertTrue(created.value.summary.id !in settings.activeWorldbookState.value.globalEnabledIds)
+        val reloadedSettings = JvmSettingsRepository(RecoverableBlobStore(directory, clock), clock)
+        assertTrue(created.value.summary.id !in reloadedSettings.activeWorldbookState.value.globalEnabledIds)
         directory.deleteRecursively()
         Unit
     }
