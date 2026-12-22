@@ -82,6 +82,29 @@ class PromptManagerTest {
         assertTrue(result.messages.any { it.content.jsonPrimitive.content == "MAIN" })
         assertTrue(result.messages.any { it.content.jsonPrimitive.content == "newest" })
     }
+    @Test fun `protected prompt identifiers survive squashing while adjacent unnamed systems merge`() {
+        val raw = """{"prompts":[
+            {"identifier":"unnamedA","content":"A","role":"system","system_prompt":true},
+            {"identifier":"unnamedB","content":"B","role":"system","system_prompt":true},
+            {"identifier":"newMainChat","content":"MAIN","role":"system","system_prompt":true},
+            {"identifier":"newChat","content":"CHAT","role":"system","system_prompt":true},
+            {"identifier":"unnamedC","content":"C","role":"system","system_prompt":true},
+            {"identifier":"groupNudge","content":"NUDGE","role":"system","system_prompt":true},
+            {"identifier":"unnamedD","content":"D","role":"system","system_prompt":true}
+        ],"prompt_order":[{"character_id":100001,"order":[
+            {"identifier":"unnamedA","enabled":true},{"identifier":"unnamedB","enabled":true},{"identifier":"newMainChat","enabled":true},
+            {"identifier":"newChat","enabled":true},{"identifier":"unnamedC","enabled":true},{"identifier":"groupNudge","enabled":true},{"identifier":"unnamedD","enabled":true}
+        ]}]}"""
+        val assembled = PromptManager().assemble(OpenAiPresetParser.parse(RawJsonDocument.fromJsonString(raw)))
+        val squashed = PromptConverters.squashSystemMessages(assembled.messages)
+        assertEquals(setOf("newMainChat", "newChat", "groupNudge"), squashed.mapNotNull { it.extra["identifier"]?.jsonPrimitive?.content }.toSet())
+        assertTrue(squashed.any { it.content.jsonPrimitive.content.contains("A") })
+        assertTrue(squashed.any { it.content.jsonPrimitive.content.contains("B") })
+        assertTrue(squashed.any { it.content.jsonPrimitive.content == "C" })
+        assertTrue(squashed.any { it.content.jsonPrimitive.content == "D" })
+        assertTrue(squashed.any { it.content.jsonPrimitive.content.contains("A\nB") })
+    }
+
     @Test fun `preserves pinned system and ignores omitted markers`() {
         val raw = """{"prompts":[{"identifier":"pinned","content":"KEEP","role":"system","system_prompt":true,"forbid_overrides":true},{"identifier":"chatHistory","marker":true,"system_prompt":true}],"prompt_order":[{"character_id":100001,"order":[{"identifier":"pinned","enabled":true},{"identifier":"chatHistory","enabled":false}]}]}"""
         val result = PromptManager(TokenCounter { 100 }).assemble(OpenAiPresetParser.parse(RawJsonDocument.fromJsonString(raw)), PromptInputs(chatHistory = listOf(PromptMessage("user", JsonPrimitive("history")))), maxContext = 1)
