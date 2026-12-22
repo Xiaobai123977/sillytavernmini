@@ -11,6 +11,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -63,6 +64,8 @@ class RecoverableBlobStore(
     private val lock = Any()
     private val journal = File(directory, "journal.tsv")
     private val index = File(directory, "index.tsv")
+    private val processLockFile = File(directory, ".store.lock")
+    private val processLockDepth = ThreadLocal.withInitial { 0 }
 
     init {
         directory.mkdirs()
@@ -70,8 +73,8 @@ class RecoverableBlobStore(
     }
 
     /** A single durable transaction record covers every operation in [ops]. */
-    fun commitBatch(ops: List<BlobBatchOperation>): List<BlobOperationRecord> = synchronized(lock) {
-        if (ops.isEmpty()) return@synchronized emptyList()
+    fun commitBatch(ops: List<BlobBatchOperation>): List<BlobOperationRecord> = synchronized(lock) { withProcessLock {
+        if (ops.isEmpty()) return@withProcessLock emptyList()
         val duplicate = ops.groupBy { it.key }.filterValues { it.size > 1 }.keys
         if (duplicate.isNotEmpty()) integrity("Duplicate batch keys: ${duplicate.joinToString()}")
 
@@ -130,14 +133,14 @@ class RecoverableBlobStore(
         } catch (failure: Throwable) {
             throw failure
         }
-    }
+    }}
 
     fun put(key: String, bytes: ByteArray): BlobOperationRecord =
         commitBatch(listOf(BlobBatchOperation.put(key, bytes))).single()
 
-    fun remove(key: String) = synchronized(lock) {
+    fun remove(key: String) = synchronized(lock) { withProcessLock {
         val current = readIndex()
-        if (current[key] == null) return@synchronized
+        if (current[key] == null) return@withProcessLock
         val old = current.getValue(key)
         val txId = UUID.randomUUID().toString()
         val plan = PlannedOperation(key, "", "", old.second + 1L, old.first)
@@ -154,12 +157,12 @@ class RecoverableBlobStore(
         faultInjector.hit("beforeOldBlobCleanup")
         faultInjector.hit(BlobCrashPoint.BEFORE_OLD_BLOB_CLEANUP.name)
         File(directory, old.first).delete()
-    }
+    }}
 
-    fun read(key: String): ByteArray? = synchronized(lock) {
-        val pointer = readIndex()[key] ?: return@synchronized null
-        val records = readJournal().asSequence().filter { it.payload != null }
-            .map { decodePlan(it.payload!!) }
+    fun read(key: String): ByteArray? = synchronized(lock) { withProcessLock {
+        val pointer = readIndex()[key] ?: return@withProcessLock null
+        val records = readJournal().asSequence()
+            .map { decodePlan(it.payload) }
             .flatten()
         val matching = records.lastOrNull { it.key == key && it.fileName == pointer.first }
             ?: integrity("Index pointer has no journal record for $key")
@@ -168,19 +171,62 @@ class RecoverableBlobStore(
         val bytes = blob.readBytes()
         if (sha256(bytes) != matching.sha256) integrity("Blob SHA-256 integrity failure for $key")
         bytes
-    }
+    }}
 
     /** Captures logical store contents for a transaction rollback. */
-    fun snapshotContents(): Map<String, ByteArray> = synchronized(lock) {
+    fun snapshotContents(): Map<String, ByteArray> = synchronized(lock) { withProcessLock {
         readIndex().keys.associateWith { key -> read(key) ?: error("Missing blob for $key") }
-    }
+    }}
+
+    fun snapshotContents(keys: Set<String>): Map<String, ByteArray> = synchronized(lock) { withProcessLock {
+        readIndex().keys.filter { it in keys }.associateWith { key -> read(key) ?: error("Missing blob for $key") }
+    }}
+
+    fun listKeys(): Set<String> = synchronized(lock) { withProcessLock { readIndex().keys.toSet() } }
 
     /** Restores logical contents using one durable batch. */
-    fun restoreContents(snapshot: Map<String, ByteArray>) = synchronized(lock) {
+    fun restoreContents(snapshot: Map<String, ByteArray>) = synchronized(lock) { withProcessLock {
+        restoreContentsUnlocked(snapshot, null)
+    }}
+
+    fun restoreContents(snapshot: Map<String, ByteArray>, managedKeys: Set<String>) = synchronized(lock) { withProcessLock {
+        restoreContentsUnlocked(snapshot, managedKeys)
+    }}
+
+    private fun <T> withProcessLock(block: () -> T): T {
+        if (processLockDepth.get() > 0) return block()
+        try {
+            FileChannel.open(
+                processLockFile.toPath(),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+            ).use { channel ->
+                val fileLock = try {
+                    channel.lock()
+                } catch (_: OverlappingFileLockException) {
+                    integrity("Store directory is already owned by another store operation")
+                }
+                processLockDepth.set(1)
+                try { return block() } finally {
+                    processLockDepth.set(0)
+                    fileLock.release()
+                }
+            }
+        } catch (failure: BlobStoreIntegrityException) {
+            throw failure
+        } catch (failure: IOException) {
+            integrity("Could not acquire store lock: ${failure.message}")
+        }
+    }
+
+    private fun restoreContentsUnlocked(snapshot: Map<String, ByteArray>, managedKeys: Set<String>?) {
         val current = readIndex()
         val operations = ArrayList<BlobBatchOperation>()
-        current.keys.filterNot(snapshot::containsKey).forEach { operations += BlobBatchOperation.delete(it) }
-        snapshot.forEach { (key, bytes) -> operations += BlobBatchOperation.put(key, bytes) }
+        val scope = managedKeys ?: current.keys
+        current.keys.filter { it in scope && it !in snapshot }.forEach { operations += BlobBatchOperation.delete(it) }
+        snapshot.forEach { (key, bytes) ->
+            if (managedKeys == null || key in managedKeys) operations += BlobBatchOperation.put(key, bytes)
+        }
         if (operations.isNotEmpty()) commitBatchUnlocked(operations)
     }
 
@@ -198,18 +244,22 @@ class RecoverableBlobStore(
      * Otherwise its newly written blobs are discarded. No unverified blob is
      * treated as an orphan, and index or journal corruption fails closed.
      */
-    fun recoverOnStartup(): RecoverySummary = synchronized(lock) {
+    fun recoverOnStartup(): RecoverySummary = synchronized(lock) { withProcessLock {
         directory.listFiles { file -> file.name.startsWith(".tmp.") }?.forEach {
             Files.deleteIfExists(it.toPath())
         }
         val pointers = readIndex()
         val records = readJournal()
+        if ((!index.exists() || index.length() == 0L) && records.any { it.state == JournalState.COMMITTED_TX || it.state == JournalState.COMMITTED_DELETE }) {
+            integrity("Index is missing or empty while the journal contains committed records")
+        }
+        validateRecoveryState(pointers, records)
         var committed = 0
         var orphaned = 0
         var pending = 0
         records.groupBy { it.txId }.values.forEach { history ->
             val latest = history.last()
-            val plan = decodePlan(latest.payload ?: integrity("Journal transaction payload is missing"))
+            val plan = decodePlan(latest.payload)
             val expected = applyPlan(pointers, plan)
             when (latest.state) {
                 JournalState.PENDING_TX, JournalState.PENDING_DELETE -> {
@@ -218,29 +268,24 @@ class RecoverableBlobStore(
                         cleanupOldFiles(plan, pointers)
                         committed++
                     } else {
-                        plan.filter { it.fileName.isNotEmpty() }.forEach { Files.deleteIfExists(File(directory, it.fileName).toPath()) }
+                        plan.filter { it.fileName.isNotEmpty() && pointers.values.none { pointer -> pointer.first == it.fileName } }
+                            .forEach { Files.deleteIfExists(File(directory, it.fileName).toPath()) }
                         appendJournal(latest.copy(state = JournalState.ORPHANED))
                         pending++
                     }
                 }
                 JournalState.COMMITTED_TX, JournalState.COMMITTED_DELETE -> {
-                    val relevant = plan.filter { item ->
-                        if (item.fileName.isEmpty()) pointers[item.key] == null
-                        else pointers[item.key] == (item.fileName to item.version)
-                    }
-                    if (relevant.isNotEmpty()) {
-                        if (!validateCommittedPlan(pointers, relevant)) {
-                            integrity("Committed transaction ${latest.txId} is inconsistent")
-                        }
-                        committed++
-                    }
+                    if (plan.all { item ->
+                            if (item.fileName.isEmpty()) pointers[item.key] == null
+                            else pointers[item.key] == (item.fileName to item.version)
+                        }) committed++
                     cleanupOldFiles(plan, pointers)
                 }
                 JournalState.ORPHANED -> orphaned++
             }
         }
         RecoverySummary(committed, orphaned, pending)
-    }
+    }}
 
     private fun commitBatchUnlocked(ops: List<BlobBatchOperation>): List<BlobOperationRecord> {
         return commitBatch(ops)
@@ -255,6 +300,31 @@ class RecoverableBlobStore(
         return result
     }
 
+    private fun validateRecoveryState(
+        pointers: Map<String, Pair<String, Long>>,
+        records: List<JournalRecord>,
+    ) {
+        val plans = records.map { it to decodePlan(it.payload) }
+        pointers.forEach { (key, pointer) ->
+            val reference = plans.asSequence().flatMap { (_, plan) -> plan.asSequence() }
+                .firstOrNull { it.key == key && it.fileName == pointer.first && it.version == pointer.second }
+                ?: integrity("Index pointer has no journal record for $key")
+            if (!validatePlanBlobs(listOf(reference))) integrity("Indexed blob is corrupted for $key")
+        }
+        val latestActive = LinkedHashMap<String, Pair<JournalRecord, PlannedOperation>>()
+        records.filter { it.state != JournalState.ORPHANED }
+            .forEach { record -> decodePlan(record.payload).forEach { item -> latestActive[item.key] = record to item } }
+        latestActive.values.forEach { (record, item) ->
+            val actual = pointers[item.key]
+            val expected = if (item.fileName.isEmpty()) null else item.fileName to item.version
+            if (record.state == JournalState.COMMITTED_TX || record.state == JournalState.COMMITTED_DELETE) {
+                if (actual != expected) integrity("Committed transaction ${record.txId} is missing from the index")
+                if (!validatePlanBlobs(listOf(item))) integrity("Committed blob is corrupted for ${item.key}")
+            } else if (actual == expected && !validatePlanBlobs(listOf(item))) {
+                integrity("Pending indexed blob is corrupted for ${item.key}")
+            }
+        }
+    }
     private fun validatePlanBlobs(plan: List<PlannedOperation>): Boolean = plan.all { item ->
         item.fileName.isEmpty() || runCatching {
             val file = File(directory, item.fileName)
@@ -294,13 +364,15 @@ class RecoverableBlobStore(
             val key = decode(fields[1])
             val file = decode(fields[2])
             val version = fields[3].toLongOrNull() ?: integrity("Invalid index version")
+            if (key == EMPTY_INDEX_MARKER && file.isEmpty() && version == 0L) return@forEach
             if (result.put(key, file to version) != null) integrity("Duplicate index key $key")
         }
         return result
     }
 
     private fun writeIndexEntries(entries: Map<String, Pair<String, Long>>) {
-        val text = entries.entries.joinToString(separator = "", postfix = "") { (key, value) ->
+        val effective = if (entries.isEmpty()) mapOf(EMPTY_INDEX_MARKER to ("" to 0L)) else entries
+        val text = effective.entries.joinToString(separator = "", postfix = "") { (key, value) ->
             val payload = listOf("I1", encode(key), encode(value.first), value.second.toString()).joinToString("|")
             "$payload|${sha256(payload.toByteArray())}\n"
         }
@@ -393,6 +465,10 @@ class RecoverableBlobStore(
 
     private fun integrity(message: String): Nothing {
         throw BlobStoreIntegrityException(DomainError.IntegrityFailed("storage_integrity", message))
+    }
+
+    private companion object {
+        const val EMPTY_INDEX_MARKER = "__recoverable_blob_store_empty_index__"
     }
 
     private data class PlannedOperation(

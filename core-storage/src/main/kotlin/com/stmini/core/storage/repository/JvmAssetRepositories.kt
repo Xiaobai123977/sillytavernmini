@@ -43,12 +43,12 @@ private class JvmJsonAssetRepository<S, D>(
 
     init {
         transactionRunner?.register(object : JvmAssetTransactionRunner.Participant {
-            override fun snapshot(): Any = RepositorySnapshot(assets.toList(), _items.value.toList(), store.snapshotContents())
+            override fun snapshot(): Any = RepositorySnapshot(assets.toList(), _items.value.toList(), store.snapshotContents(setOf(key)))
 
             override fun restore(snapshot: Any) {
                 @Suppress("UNCHECKED_CAST")
                 val saved = snapshot as RepositorySnapshot<S>
-                store.restoreContents(saved.storeContents)
+                store.restoreContents(saved.storeContents, setOf(key))
                 assets = saved.assets
                 _items.value = saved.items
             }
@@ -141,20 +141,20 @@ private class JvmJsonAssetRepository<S, D>(
         }
     }
 
-    private fun persistAndPublish(next: List<StoredAsset>) {
+    private suspend fun persistAndPublish(next: List<StoredAsset>) {
         val normalized = next.sortedWith(compareByDescending<StoredAsset> { it.updatedAtEpochMs }.thenBy { it.id })
         val encoded = encodeAssets(normalized).toByteArray(StandardCharsets.UTF_8)
         if (transactionRunner?.stage(store, key, encoded) == true) {
             assets = normalized
             return
         }
-        val previous = store.snapshotContents()
+        val previous = store.snapshotContents(setOf(key))
         try {
             store.put(key, encoded)
             assets = normalized
             _items.value = normalized.map(summaryOf)
         } catch (failure: Throwable) {
-            store.restoreContents(previous)
+            store.restoreContents(previous, setOf(key))
             throw failure
         }
     }

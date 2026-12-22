@@ -2,12 +2,15 @@ package com.stmini.core.storage.repository
 
 import com.stmini.core.model.*
 import com.stmini.core.storage.codec.CardCodecFacade
+import com.stmini.core.storage.codec.DecodedAsset
 import com.stmini.core.storage.codec.DecodedCard
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
 import java.nio.charset.StandardCharsets
@@ -20,6 +23,8 @@ data class DecodedCharacterCard(
     val warnings: List<ImportWarning> = emptyList(),
     val originalContainer: ByteArray? = null,
     val byafPrimaryCharacterPath: String? = null,
+    val resolvedAssets: List<DecodedAsset> = emptyList(),
+    val mainAssetPath: String? = null,
 )
 
 /** Adapters can supply formats such as PNG, CHARX, and BYAF without changing the repository. */
@@ -53,7 +58,10 @@ class FacadeCharacterCardCodec(private val facade: CardCodecFacade = CardCodecFa
     override fun decode(bytes: ByteArray, fileName: String): DomainResult<DecodedCharacterCard> = when (val result = facade.decode(bytes, fileName)) {
         is DomainResult.Err -> result
         is DomainResult.Ok -> result.value.let { card ->
-            DomainResult.Ok(DecodedCharacterCard(card.rawJson, card.format, card.specVersion, card.warnings, card.originalContainer, card.byafPrimaryCharacterPath))
+            DomainResult.Ok(DecodedCharacterCard(
+                card.rawJson, card.format, card.specVersion, card.warnings, card.originalContainer,
+                card.byafPrimaryCharacterPath, card.resolvedAssets, card.mainAssetPath,
+            ))
         }
     }
 
@@ -62,8 +70,10 @@ class FacadeCharacterCardCodec(private val facade: CardCodecFacade = CardCodecFa
 
     fun encode(card: DecodedCharacterCard, document: RawJsonDocument, format: CardContainerFormat): DomainResult<ByteArray> = facade.encode(
         DecodedCard(document, document.root.toString().toByteArray(StandardCharsets.UTF_8), card.containerFormat, card.specVersion,
-            originalContainer = card.originalContainer, byafPrimaryCharacterPath = card.byafPrimaryCharacterPath), format)
-}
+            originalContainer = card.originalContainer,
+            byafPrimaryCharacterPath = card.byafPrimaryCharacterPath,
+            resolvedAssets = card.resolvedAssets,
+            mainAssetPath = card.mainAssetPath), format)}
 
 /** JVM character storage with optimistic field patches and a durable repository snapshot. */
 class JvmCharacterRepository(
@@ -71,7 +81,7 @@ class JvmCharacterRepository(
     private val clock: Clock,
     private val ids: IdGenerator,
     private val codec: CharacterCardCodecPort = FacadeCharacterCardCodec(),
-    transactionRunner: JvmAssetTransactionRunner? = null,
+    private val transactionRunner: JvmAssetTransactionRunner? = null,
 ) : CharacterRepository {
     private data class Record(
         val document: RawJsonDocument,
@@ -81,9 +91,12 @@ class JvmCharacterRepository(
         val specVersion: CardSpecVersion,
         val originalContainer: ByteArray? = null,
         val byafPrimaryCharacterPath: String? = null,
+        val resolvedAssets: List<DecodedAsset> = emptyList(),
+        val mainAssetPath: String? = null,
     )
 
     private val lock = Any()
+    private val mutex = Mutex()
     private val records = linkedMapOf<CharacterId, Record>()
     private val mutableCharacters = MutableStateFlow<List<CharacterSummary>>(emptyList())
     private val changes = MutableStateFlow(0L)
@@ -95,12 +108,12 @@ class JvmCharacterRepository(
         publish()
         transactionRunner?.register(object : JvmAssetTransactionRunner.Participant {
             override fun snapshot(): Any = synchronized(lock) {
-                Snapshot(records.toMap(), mutableCharacters.value, blobs.snapshotContents())
+                Snapshot(records.toMap(), mutableCharacters.value, blobs.snapshotContents(setOf(STORAGE_KEY)))
             }
 
             override fun restore(snapshot: Any) = synchronized(lock) {
                 val saved = snapshot as Snapshot
-                blobs.restoreContents(saved.blobContents)
+                blobs.restoreContents(saved.blobContents, setOf(STORAGE_KEY))
                 records.clear()
                 records.putAll(saved.records)
                 mutableCharacters.value = saved.characters
@@ -114,50 +127,57 @@ class JvmCharacterRepository(
         synchronized(lock) { records[id]?.let { record -> detail(id, record) } }
     }
 
-    override suspend fun listPage(page: PageRequest, query: String?): DomainResult<PageResult<CharacterSummary>> = synchronized(lock) {
+    override suspend fun listPage(page: PageRequest, query: String?): DomainResult<PageResult<CharacterSummary>> = mutex.withLock {
         val normalized = query?.trim()?.takeIf(String::isNotEmpty)?.lowercase()
         val items = records.map { (id, record) -> summary(id, record) }
             .filter { normalized == null || it.name.lowercase().contains(normalized) || it.creator.lowercase().contains(normalized) || it.tags.any { tag -> tag.lowercase().contains(normalized) } }
         paginate(items, page) { PageKey(it.updatedAtEpochMs, it.id.value) }
     }
 
-    override suspend fun get(id: CharacterId): DomainResult<CharacterDetail> = synchronized(lock) {
+    override suspend fun get(id: CharacterId): DomainResult<CharacterDetail> = mutex.withLock {
         records[id]?.let { DomainResult.Ok(detail(id, it)) } ?: notFound("character", id.value)
     }
 
-    override suspend fun create(name: String, initialFields: Map<String, JsonElement>): DomainResult<CharacterDetail> = synchronized(lock) {
+    override suspend fun create(name: String, initialFields: Map<String, JsonElement>): DomainResult<CharacterDetail> = mutex.withLock {
         val cleanName = name.trim()
-        if (cleanName.isEmpty()) return@synchronized DomainResult.Err(DomainError.Validation("invalid_name", "Character name cannot be blank"))
+        if (cleanName.isEmpty()) return@withLock DomainResult.Err(DomainError.Validation("invalid_name", "Character name cannot be blank"))
         val id = CharacterId(ids.nextId("character"))
-        if (id in records) return@synchronized DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
+        if (id in records) return@withLock DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
         val fields = linkedMapOf<String, JsonElement>("name" to JsonPrimitive(cleanName))
         initialFields.forEach { (key, value) -> fields[key] = value }
-        val record = Record(RawJsonDocument.fromJsonObject(JsonObject(fields)), 0, clock.nowEpochMs(), CardContainerFormat.JSON, CardSpecVersion.V3)
-        saveRecord(id, record)?.let { return@synchronized it }
+        val data = JsonObject(fields)
+        val document = RawJsonDocument.fromJsonObject(buildJsonObject {
+            put("spec", "chara_card_v3")
+            put("spec_version", "3.0")
+            put("data", data)
+        })
+        val record = Record(document, 0, clock.nowEpochMs(), CardContainerFormat.JSON, CardSpecVersion.V3)
+        saveRecord(id, record)?.let { return@withLock it }
         DomainResult.Ok(detail(id, record))
     }
 
-    override suspend fun importBytes(bytes: ByteArray, fileName: String): DomainResult<CardImportResult> = synchronized(lock) {
+    override suspend fun importBytes(bytes: ByteArray, fileName: String): DomainResult<CardImportResult> = mutex.withLock {
         when (val decoded = codec.decode(bytes.copyOf(), fileName)) {
             is DomainResult.Err -> decoded
             is DomainResult.Ok -> {
                 val document = decoded.value.document
                 val root = document.root as? JsonObject
-                    ?: return@synchronized DomainResult.Err(DomainError.Validation("invalid_character_card", "Character card must contain an object"))
-                val data = projectedData(document, decoded.value.specVersion)
+                    ?: return@withLock DomainResult.Err(DomainError.Validation("invalid_character_card", "Character card must contain an object"))
+                val version = effectiveSpecVersion(document, decoded.value.specVersion)
+                val data = projectedData(document, version)
                 val requestedName = data.string("name").trim()
                 val fallback = fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.', fileName).trim()
                 val name = requestedName.ifEmpty { fallback.ifEmpty { "Imported character" } }
                 val id = CharacterId(ids.nextId("character"))
-                if (id in records) return@synchronized DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
+                if (id in records) return@withLock DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
                 val namedDocument = if (requestedName.isEmpty()) {
-                    val patchPath = if (decoded.value.specVersion == CardSpecVersion.V1) listOf("name") else listOf("data", "name")
+                    val patchPath = if (version == CardSpecVersion.V1) listOf("name") else listOf("data", "name")
                     document.patchAt(patchPath, PatchValue.Set.of(JsonPrimitive(name))).let {
                         (it as? DomainResult.Ok)?.value ?: document
                     }
                 } else document
-                val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, decoded.value.specVersion, decoded.value.originalContainer?.copyOf(), decoded.value.byafPrimaryCharacterPath)
-                saveRecord(id, record)?.let { return@synchronized it }
+                val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, version, decoded.value.originalContainer?.copyOf(), decoded.value.byafPrimaryCharacterPath, decoded.value.resolvedAssets, decoded.value.mainAssetPath)
+                saveRecord(id, record)?.let { return@withLock it }
                 DomainResult.Ok(CardImportResult.of(detail(id, record), decoded.value.warnings))
             }
         }
@@ -166,9 +186,9 @@ class JvmCharacterRepository(
     override suspend fun importBytes(source: ByteSource, fileName: String): DomainResult<CardImportResult> =
         importBytes(source.readAll(), fileName)
 
-    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat): DomainResult<ByteArray> = synchronized(lock) {
-        val record = records[id] ?: return@synchronized notFound("character", id.value)
-        if (codec is FacadeCharacterCardCodec) codec.encode(DecodedCharacterCard(record.document, record.containerFormat, record.specVersion, originalContainer = record.originalContainer, byafPrimaryCharacterPath = record.byafPrimaryCharacterPath), record.document, format)
+    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat): DomainResult<ByteArray> = mutex.withLock {
+        val record = records[id] ?: return@withLock notFound("character", id.value)
+        if (codec is FacadeCharacterCardCodec) codec.encode(DecodedCharacterCard(record.document, record.containerFormat, record.specVersion, originalContainer = record.originalContainer, byafPrimaryCharacterPath = record.byafPrimaryCharacterPath, resolvedAssets = record.resolvedAssets, mainAssetPath = record.mainAssetPath), record.document, format)
         else codec.encode(record.document, format)
     }
 
@@ -183,20 +203,20 @@ class JvmCharacterRepository(
             }
         }
 
-    override suspend fun patch(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail> = synchronized(lock) {
-        val current = records[id] ?: return@synchronized notFound("character", id.value)
+    override suspend fun patch(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail> = mutex.withLock {
+        val current = records[id] ?: return@withLock notFound("character", id.value)
         when (val result = patch.applyTo(RevisionedDocument(current.revision, current.document), "character", id.value)) {
             is DomainResult.Err -> result
             is DomainResult.Ok -> {
                 val updated = current.copy(document = result.value.document, revision = result.value.revision, updatedAtEpochMs = clock.nowEpochMs())
-                saveRecord(id, updated)?.let { return@synchronized it }
+                saveRecord(id, updated)?.let { return@withLock it }
                 DomainResult.Ok(detail(id, updated))
             }
         }
     }
 
-    override suspend fun delete(id: CharacterId): DomainResult<Unit> = synchronized(lock) {
-        if (id !in records) return@synchronized notFound("character", id.value)
+    override suspend fun delete(id: CharacterId): DomainResult<Unit> = mutex.withLock {
+        if (id !in records) return@withLock notFound("character", id.value)
         val previous = records.remove(id)!!
         try {
             persist()
@@ -208,7 +228,7 @@ class JvmCharacterRepository(
         }
     }
 
-    private fun saveRecord(id: CharacterId, record: Record): DomainResult.Err? {
+    private suspend fun saveRecord(id: CharacterId, record: Record): DomainResult.Err? {
         val previous = records.put(id, record)
         return try {
             persist()
@@ -220,17 +240,17 @@ class JvmCharacterRepository(
         }
     }
 
-    private fun persist() {
-        val previous = blobs.snapshotContents()
+    private suspend fun persist() {
+        val previous = blobs.snapshotContents(setOf(STORAGE_KEY))
         try {
             persistSnapshot()
         } catch (failure: Throwable) {
-            blobs.restoreContents(previous)
+            blobs.restoreContents(previous, setOf(STORAGE_KEY))
             throw failure
         }
     }
 
-    private fun persistSnapshot() {
+    private suspend fun persistSnapshot() {
         val entries = records.map { (id, record) ->
             id.value to buildJsonObject {
                 put("document", record.document.root)
@@ -240,9 +260,12 @@ class JvmCharacterRepository(
                 put("specVersion", record.specVersion.name)
                 record.originalContainer?.let { put("originalContainer", java.util.Base64.getEncoder().encodeToString(it)) }
                 record.byafPrimaryCharacterPath?.let { put("byafPrimaryCharacterPath", it) }
+                if (record.resolvedAssets.isNotEmpty()) putJsonArray("resolvedAssets") { record.resolvedAssets.forEach { add(it.zipPath) } }
+                record.mainAssetPath?.let { put("mainAssetPath", it) }
             }
         }
-        blobs.put(STORAGE_KEY, JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8))
+        val bytes = JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8)
+        if (transactionRunner?.stage(blobs, STORAGE_KEY, bytes) != true) blobs.put(STORAGE_KEY, bytes)
     }
 
     private fun restore(bytes: ByteArray) = synchronized(lock) {
@@ -257,6 +280,8 @@ class JvmCharacterRepository(
                 CardSpecVersion.valueOf(item["specVersion"]?.jsonPrimitive?.content ?: CardSpecVersion.V3.name),
                 item["originalContainer"]?.jsonPrimitive?.content?.let { java.util.Base64.getDecoder().decode(it) },
                 item["byafPrimaryCharacterPath"]?.jsonPrimitive?.contentOrNull,
+                emptyList(),
+                item["mainAssetPath"]?.jsonPrimitive?.contentOrNull,
             )
         }
     }
@@ -281,7 +306,7 @@ class JvmCharacterRepository(
             record.containerFormat,
             record.specVersion,
             hasWorldbook,
-            data.string("avatar").isNotEmpty(),
+            record.mainAssetPath != null || record.resolvedAssets.isNotEmpty() || data.string("avatar").isNotEmpty(),
             record.revision,
             record.updatedAtEpochMs,
         )
@@ -310,9 +335,18 @@ class JvmCharacterRepository(
 
     private fun projectedData(document: RawJsonDocument, version: CardSpecVersion): JsonObject {
         val root = document.root as? JsonObject ?: return JsonObject(emptyMap())
-        return when (version) {
+        return when (effectiveSpecVersion(document, version)) {
             CardSpecVersion.V1 -> root
             CardSpecVersion.V2, CardSpecVersion.V3 -> root["data"] as? JsonObject ?: JsonObject(emptyMap())
+        }
+    }
+
+    private fun effectiveSpecVersion(document: RawJsonDocument, fallback: CardSpecVersion): CardSpecVersion {
+        val root = document.root as? JsonObject ?: return fallback
+        return when ((root["spec"] as? JsonPrimitive)?.contentOrNull) {
+            "chara_card_v2" -> CardSpecVersion.V2
+            "chara_card_v3" -> CardSpecVersion.V3
+            else -> fallback
         }
     }
 

@@ -75,21 +75,40 @@ class RecoverableBlobStoreTest {
         dir.deleteRecursively()
     }
 
-    @Test fun `remove uses pending delete and completes after index crash`() {
+    @Test fun `remove index truncation fails closed and keeps the old blob`() {
         val dir = Files.createTempDirectory("blob-remove-crash").toFile()
         RecoverableBlobStore(dir, clock).put("asset", "old".toByteArray())
-        val once = AtomicBoolean()
-        assertThrows<IllegalStateException> {
-            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
-                if (point == "afterDeleteIndexReplace" && once.compareAndSet(false, true)) error("crash")
-            }).remove("asset")
-        }
-        val reopened = RecoverableBlobStore(dir, clock)
-        reopened.recoverOnStartup()
-        assertNull(reopened.read("asset"))
+        val blob = dir.listFiles { file -> file.extension == "blob" }!!.single()
+        dir.resolve("index.tsv").writeBytes(ByteArray(0))
+        assertThrows<IllegalStateException> { RecoverableBlobStore(dir, clock).recoverOnStartup() }
+        assertTrue(blob.exists())
         dir.deleteRecursively()
     }
 
+    @Test fun `zero byte index with committed journal fails closed`() {
+        val dir = Files.createTempDirectory("blob-empty-index-committed").toFile()
+        RecoverableBlobStore(dir, clock).put("asset", "payload".toByteArray())
+        val blobs = dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet()
+        dir.resolve("index.tsv").writeBytes(ByteArray(0))
+        assertThrows<IllegalStateException> { RecoverableBlobStore(dir, clock).recoverOnStartup() }
+        assertEquals(blobs, dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet())
+        dir.deleteRecursively()
+    }
+
+    @Test fun `indexed pending batch corruption halts before deleting its valid sibling`() {
+        val dir = Files.createTempDirectory("blob-pending-corrupt-sibling").toFile()
+        val once = AtomicBoolean()
+        assertThrows<IllegalStateException> {
+            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (point == "afterIndexReplace" && once.compareAndSet(false, true)) error("crash")
+            }).commitBatch(listOf(BlobBatchOperation.put("first", "one".toByteArray()), BlobBatchOperation.put("second", "two".toByteArray())))
+        }
+        val firstBlob = dir.listFiles { file -> file.extension == "blob" }!!.first { it.readBytes().contentEquals("one".toByteArray()) }
+        dir.listFiles { file -> file.extension == "blob" }!!.first { it.readBytes().contentEquals("two".toByteArray()) }.writeBytes("corrupt".toByteArray())
+        assertThrows<IllegalStateException> { RecoverableBlobStore(dir, clock).recoverOnStartup() }
+        assertArrayEquals("one".toByteArray(), firstBlob.readBytes())
+        dir.deleteRecursively()
+    }
     @Test fun `corrupted index fails closed without deleting valid blobs`() {
         val dir = Files.createTempDirectory("blob-corrupt-index").toFile()
         val store = RecoverableBlobStore(dir, clock)
