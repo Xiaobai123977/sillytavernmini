@@ -47,6 +47,7 @@ fun FieldPatch.applyTo(current: RevisionedDocument, kind: String = "document", i
             node = child
         }
         val parent = node as? JsonObject
+        if (parent == null && !parentMissing) invalidAncestor = true
         val actual = parent?.get(op.path.last())
         val conflict = when (val expected = op.expected) {
             is PatchExpected.Absent -> invalidAncestor || (parentMissing && expected.parentMustExist) || (parent != null && actual != null)
