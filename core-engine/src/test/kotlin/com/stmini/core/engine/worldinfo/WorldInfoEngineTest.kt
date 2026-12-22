@@ -1,5 +1,10 @@
 package com.stmini.core.engine.worldinfo
 
+import com.stmini.core.engine.reasoning.ReasoningParser
+import com.stmini.core.engine.regex.RegexApplyOptions
+import com.stmini.core.engine.regex.RegexEngine
+import com.stmini.core.engine.regex.RegexPlacement
+import com.stmini.core.engine.regex.RegexScript
 import com.stmini.core.model.RawJsonDocument
 import java.nio.file.Files
 import java.nio.file.Path
@@ -15,6 +20,18 @@ class WorldInfoEngineTest {
             extras.forEach { (k, v) -> put(k, v) }
         }))))), "test"
     ).single()
+
+    @Test fun `reasoning text is stripped before world info matching and placements run`() {
+        val reasoningScript = RegexScript(findRegex = "secret", replaceString = "masked", placement = setOf(RegexPlacement.REASONING.value))
+        val worldInfoScript = RegexScript(findRegex = "alias", replaceString = "dragon", placement = setOf(RegexPlacement.WORLD_INFO.value))
+        val source = "<think>secret and alias</think> hello alias"
+        val parsed = ReasoningParser.parseStreaming(source, strict = false)
+        val scanned = RegexEngine.apply(listOf(worldInfoScript), parsed.content, RegexApplyOptions(RegexPlacement.WORLD_INFO))
+        val reasoning = RegexEngine.apply(listOf(reasoningScript), parsed.reasoning, RegexApplyOptions(RegexPlacement.REASONING))
+        assertFalse(WorldInfoEngine().activate(listOf(entry("secret", "secret")), listOf(scanned)).activated.isNotEmpty())
+        assertEquals("masked and alias", reasoning)
+        assertTrue(WorldInfoEngine().activate(listOf(entry("dragon", "dragon")), listOf(scanned)).activated.isNotEmpty())
+    }
 
     @Test fun parsesStandaloneAliasesAndRetainsUnknownFields() {
         val doc = RawJsonDocument.fromJsonString("""{"entries":{"17":{"keys":["alpha"],"secondary_keys":["beta"],"name":"memo","content":"body","insertion_order":9,"position":"at_depth","depth":7,"role":"user","enabled":false,"probability":45,"useProbability":false,"extensions":{"prevent_recursion":true,"outlet_name":"x","future_field":{"v":1}},"mystery":23}}}""")

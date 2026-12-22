@@ -54,7 +54,7 @@ data class WorldInfoActivationRequest(
 
 /** Deterministic core of the SillyTavern World Info scan. */
 class WorldInfoEngine(
-    private val random: () -> Double = { kotlin.random.Random.nextDouble() },
+    private val random: () -> Double = kotlin.random.Random.Default::nextDouble,
     private val tokenCounter: TokenCounter = TokenCounter { it.trim().split(Regex("\\s+")).count { token -> token.isNotEmpty() } },
 ) {
     fun activate(request: WorldInfoActivationRequest): WorldInfoResult = activate(

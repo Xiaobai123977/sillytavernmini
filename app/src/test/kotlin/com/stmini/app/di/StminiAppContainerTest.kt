@@ -10,6 +10,13 @@ import com.stmini.core.llm.JvmRequestLogRepository
 import com.stmini.core.llm.ModelConfigResolverImpl
 import com.stmini.core.llm.OkHttpLlmClient
 import com.stmini.core.model.DomainResult
+import com.stmini.core.model.CharacterId
+import com.stmini.core.model.Clock
+import com.stmini.core.model.IdGenerator
+import com.stmini.core.model.WorldbookId
+import com.stmini.core.model.PresetKind
+import com.stmini.core.storage.store.BlobFaultInjector
+import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.core.model.PlanResolveRequest
 import com.stmini.core.model.PlanStatus
 import com.stmini.core.model.ProviderId
@@ -32,6 +39,8 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
     @Test
@@ -77,6 +86,55 @@ class StminiAppContainerTest {
             assertNotNull(container.recoverOnStartup())
         } finally {
             directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `real asset deletion rollback preserves asset and settings references after reload`() = runBlocking {
+        for (assetKind in listOf("worldbook", "character")) {
+            val directory = Files.createTempDirectory("stmini-real-rollback-$assetKind-").toFile()
+            try {
+                val failCommit = AtomicBoolean(false)
+                val clock = object : Clock { override fun nowEpochMs() = 1234L }
+                val ids = object : IdGenerator {
+                    private var next = 0
+                    override fun nextId(prefix: String) = "$prefix-${++next}"
+                    override fun nextToken(bytes: Int) = "token"
+                }
+                val runner = JvmAssetTransactionRunner()
+                val store = RecoverableBlobStore(directory, clock, BlobFaultInjector { point ->
+                    if (point == "beforeIndexCommit" && failCommit.compareAndSet(true, false)) error("injected durable commit failure")
+                })
+                val worldbooks = JvmWorldbookRepository(store, clock, ids, runner)
+                val characters = JvmCharacterRepository(store, clock, ids, transactionRunner = runner)
+                val settings = JvmSettingsRepository(store, runner)
+                val characterId: CharacterId
+                val worldbookId: WorldbookId
+                if (assetKind == "worldbook") {
+                    worldbookId = (worldbooks.create("Referenced book") as DomainResult.Ok).value.summary.id
+                    characterId = (characters.create("Reference owner", emptyMap()) as DomainResult.Ok).value.summary.id
+                    settings.setGlobalWorldbookEnabled(worldbookId, true, settings.activeWorldbookState.value.revision)
+                } else {
+                    worldbookId = (worldbooks.create("Character reference") as DomainResult.Ok).value.summary.id
+                    characterId = (characters.create("Referenced character", emptyMap()) as DomainResult.Ok).value.summary.id
+                    settings.setCharacterWorldbookBindings(characterId, listOf(worldbookId), settings.activeWorldbookState.value.revision)
+                }
+                val characterFacade = CharacterFacadeImpl(characters, settings, runner)
+                val resourceFacade = ResourceFacadeImpl(worldbooks, JvmPresetRepository(store, clock, ids, runner), JvmRegexRepository(store, clock, ids, runner), JvmQuickReplyRepository(store, clock, ids, runner), JvmPersonaRepository(store, clock, ids, runner), settings, runner)
+                failCommit.set(true)
+                val failed = if (assetKind == "worldbook") resourceFacade.deleteWorldbook(worldbookId) else characterFacade.deleteCharacter(characterId)
+                assertTrue(failed is DomainResult.Err)
+                assertTrue(if (assetKind == "worldbook") worldbooks.get(worldbookId) is DomainResult.Ok else characters.get(characterId) is DomainResult.Ok, "asset missing after rollback for $assetKind")
+                assertTrue(if (assetKind == "worldbook") worldbookId in settings.activeWorldbookState.value.globalEnabledIds else worldbookId in settings.activeWorldbookState.value.characterBindings[characterId].orEmpty())
+
+                val reloadedStore = RecoverableBlobStore(directory, clock)
+                reloadedStore.recoverOnStartup()
+                val reloadedWorldbooks = JvmWorldbookRepository(reloadedStore, clock, ids)
+                val reloadedCharacters = JvmCharacterRepository(reloadedStore, clock, ids)
+                val reloadedSettings = JvmSettingsRepository(reloadedStore)
+                assertTrue(if (assetKind == "worldbook") reloadedWorldbooks.get(worldbookId) is DomainResult.Ok else reloadedCharacters.get(characterId) is DomainResult.Ok)
+                assertTrue(if (assetKind == "worldbook") worldbookId in reloadedSettings.activeWorldbookState.value.globalEnabledIds else worldbookId in reloadedSettings.activeWorldbookState.value.characterBindings[characterId].orEmpty())
+            } finally { directory.deleteRecursively() }
         }
     }
 }

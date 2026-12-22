@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -125,13 +127,13 @@ private class TestGroupRepository(private val detail: GroupDetail? = null) : Gro
     override suspend fun delete(id: GroupId) = DomainResult.Ok(Unit)
 }
 
-private class TestResolver : ModelConfigResolver {
+private class TestResolver(private val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE, private val model: String = "model") : ModelConfigResolver {
     val provider = ProviderId("provider")
     val pool = PoolEntryId("pool")
     override suspend fun resolvePlan(request: PlanResolveRequest): DomainResult<GenerationPlan> = DomainResult.Ok(
         GenerationPlan.of(
             PlanStatus.READY,
-            listOf(ResolvedExecutionTarget.of(pool, provider, ProviderKind.OPENAI_COMPATIBLE, "https://example.com", OpenAiWireMode.CHAT_COMPLETIONS, "model", emptyMap(), emptySet(), SecretMaterial.of("must-not-leak"), SamplingConfig.of())),
+            listOf(ResolvedExecutionTarget.of(pool, provider, kind, "https://example.com", if (kind == ProviderKind.OPENAI_COMPATIBLE) OpenAiWireMode.CHAT_COMPLETIONS else null, model, emptyMap(), emptySet(), SecretMaterial.of("must-not-leak"), SamplingConfig.of())),
             AiRoutingConfig(),
         ),
     )
@@ -139,13 +141,14 @@ private class TestResolver : ModelConfigResolver {
 
 private class TestLlmClient(private val blockUntilCancelled: Boolean = false) : LlmClient {
     private val count = AtomicInteger()
-    override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = if (blockUntilCancelled) kotlinx.coroutines.flow.flow {
+    @Volatile var lastRequest: LlmRequest? = null
+    override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> { lastRequest = request; return if (blockUntilCancelled) kotlinx.coroutines.flow.flow {
         emit(LlmStreamEvent.TextDelta("partial"))
         awaitCancellation()
     } else flowOf(
         LlmStreamEvent.TextDelta("answer-${count.incrementAndGet()}"),
         LlmStreamEvent.Completed(ProviderId("provider"), PoolEntryId("pool"), "model", "stop", null),
-    )
+    ) }
     override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
     override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
 }
@@ -269,19 +272,105 @@ class FacadeImplementationsTest {
         assertEquals(character.summary.id, stored.messages.last().speakerCharacterId)
     }
     @Test
+    fun `concurrent user send and group turn reserve exactly one generation`() = runBlocking {
+        val character = character()
+        val group = GroupDetail.of(GroupSummary.of(GroupId("group-race"), "Group", listOf(character.summary.id), GroupActivationStrategy.LIST, 0, 0), emptySet(), false, RawJsonDocument.empty())
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(group), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createGroupSession(group.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val sent = async { facade.sendUserMessage(session.summary.id, "hello", "race-send") }
+        val groupTurn = async { facade.triggerGroupTurn(session.summary.id, character.summary.id) }
+        val outcomes = listOf(sent.await(), groupTurn.await())
+        assertEquals(1, outcomes.count { it is DomainResult.Ok })
+        withTimeout(2000) { completed.await() }
+        val stored = (chats.get(session.summary.id) as DomainResult.Ok).value
+        assertTrue(stored.messages.count { it.role == "user" } in 0..1)
+        assertEquals(1, stored.messages.count { it.role == "assistant" })
+    }
+
+    @Test
+    fun `background completion persists without replacing the opened session`() = runBlocking {
+        val character = character()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val streaming = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val client = object : LlmClient {
+            override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = kotlinx.coroutines.flow.flow {
+                streaming.complete(Unit)
+                gate.await()
+                emit(LlmStreamEvent.TextDelta("background reply"))
+                emit(LlmStreamEvent.Completed(ProviderId("provider"), PoolEntryId("pool"), "model", "stop", null))
+            }
+            override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+            override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+        }
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), client, TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val first = (facade.createSession(character.summary.id, "A") as DomainResult.Ok).value
+        val second = (facade.createSession(character.summary.id, "B") as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        facade.sendUserMessage(first.summary.id, "question", "background")
+        withTimeout(2000) { streaming.await() }
+        facade.openSession(second.summary.id)
+        gate.complete(Unit)
+        withTimeout(2000) { completed.await() }
+        assertEquals(second.summary.id, facade.activeSession.value?.summary?.id)
+        val stored = (chats.get(first.summary.id) as DomainResult.Ok).value
+        assertEquals("background reply", stored.messages.last().text)
+    }
+
+    @Test
+    fun `provider request conversion is applied on the generation path`() = runBlocking {
+        for (kind in listOf(ProviderKind.ANTHROPIC, ProviderKind.GEMINI)) {
+            val character = character()
+            val client = TestLlmClient()
+            val chats = TestChatRepository()
+            val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(kind, "gemini-2.0-flash"), client, TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+            val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+            val systemOne = ChatMessage.of(MessageId("system-one-$kind"), "system", "", null, "First private instruction", listOf("First private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
+            val userTurn = ChatMessage.of(MessageId("user-turn-$kind"), "user", "You", null, "Question", listOf("Question"), 0, false, TestClock.nowEpochMs(), RawJsonDocument.empty())
+            val systemTwo = ChatMessage.of(MessageId("system-two-$kind"), "system", "", null, "Second private instruction", listOf("Second private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
+            val seeded = ChatSessionSnapshot.of(session.summary, listOf(systemOne, userTurn, systemTwo), session.activePersonaId, session.boundWorldbookIds, session.integritySlug, session.chatMetadata)
+            assertTrue(chats.save(seeded, session.summary.revision) is DomainResult.Ok)
+            val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+            facade.sendUserMessage(session.summary.id, "provider path", "provider-$kind")
+            withTimeout(2000) { completed.await() }
+            val request = client.lastRequest!!
+            val systemText = request.messages.filter { it.role == "system" }.joinToString("\n") { it.content }
+            assertTrue(systemText.contains("First private instruction"), "$kind lost first system message")
+            assertTrue(systemText.contains("Second private instruction"), "$kind lost mid-prompt system message")
+            assertTrue(request.messages.count { it.role == "system" } == 1, "$kind did not combine system messages into one request message")
+        }
+    }
+
+    @Test
     fun `cancel generation immediately publishes cancelled lifecycle`() = runBlocking {
         val character = character()
         val chatRepository = TestChatRepository()
         val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chatRepository, TestSettings(), TestResolver(), TestLlmClient(true), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
-        val started = async { facade.events.first { it is ChatUiEvent.GenerationStarted } }
+        val started = kotlinx.coroutines.CompletableDeferred<ChatUiEvent.GenerationStarted>()
+        val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val completedCount = AtomicInteger()
+        val collector = launch {
+            facade.events.collect { event ->
+                if (event is ChatUiEvent.GenerationStarted) started.complete(event)
+                if (event is ChatUiEvent.GenerationCompleted) completedCount.incrementAndGet()
+                if (event is ChatUiEvent.GenerationCancelled) cancelled.complete(Unit)
+            }
+        }
         yield()
         facade.sendUserMessage(session.summary.id, "cancel", "cancel-1")
-        val startedEvent = withTimeout(2000) { started.await() } as ChatUiEvent.GenerationStarted
+        val startedEvent = withTimeout(2000) { started.await() }
         assertTrue(facade.cancelGeneration(session.summary.id) is DomainResult.Ok)
+        withTimeout(2000) { cancelled.await() }
+        collector.cancelAndJoin()
         val state = facade.streamState.value
         assertTrue(state is GenerationStreamState.Cancelled)
         assertEquals(startedEvent.requestId, (state as GenerationStreamState.Cancelled).requestId)
+        assertEquals(0, completedCount.get())
+        val stored = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
+        assertEquals(1, stored.messages.count { it.role.equals("assistant", true) })
     }
 }
 

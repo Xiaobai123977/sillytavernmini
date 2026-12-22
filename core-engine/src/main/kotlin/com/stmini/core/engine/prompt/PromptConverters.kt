@@ -113,16 +113,19 @@ object PromptConverters {
         val messages = input.toMutableList()
         val system = mutableListOf<JsonObject>()
         if (useSystemPrompt) {
-            var index = 0
-            while (index < messages.size && messages[index].role == "system") {
-                val m = messages[index]
+            val nonSystemMessages = mutableListOf<PromptMessage>()
+            for (m in messages) {
+                if (m.role != "system") {
+                    nonSystemMessages += m
+                    continue
+                }
                 var body = text(m.content)
                 if (m.name == "example_user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
                 if (m.name == "example_assistant" && names.charName.isNotEmpty() && !names.startsWithGroupName(body)) body = prefixed(body, names.charName)
                 system += buildJsonObject { put("type", "text"); put("text", body) }
-                index++
             }
-            repeat(index) { messages.removeAt(0) }
+            messages.clear()
+            messages += nonSystemMessages
             if (messages.isEmpty()) messages += PromptMessage("user", JsonPrimitive(PLACEHOLDER))
         }
         val converted = messages.map { m ->
@@ -185,11 +188,20 @@ object PromptConverters {
     /** Gemini contents conversion for ChatML messages, including tool calls and data URL media. */
     fun convertGooglePrompt(input: List<PromptMessage>, model: String, useSystemPrompt: Boolean = false, names: PromptNames = PromptNames()): GooglePrompt {
         val messages = input.toMutableList(); val system = mutableListOf<JsonElement>()
-        if (useSystemPrompt) while (messages.size > 1 && messages.first().role == "system") {
-            val m = messages.removeAt(0); var body = text(m.content)
-            if (m.name == "example_user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
-            if (m.name == "example_assistant" && names.charName.isNotEmpty() && !names.startsWithGroupName(body)) body = prefixed(body, names.charName)
-            system += JsonPrimitive(body)
+        if (useSystemPrompt) {
+            val nonSystemMessages = mutableListOf<PromptMessage>()
+            for (m in messages) {
+                if (m.role != "system") {
+                    nonSystemMessages += m
+                    continue
+                }
+                var body = text(m.content)
+                if (m.name == "example_user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
+                if (m.name == "example_assistant" && names.charName.isNotEmpty() && !names.startsWithGroupName(body)) body = prefixed(body, names.charName)
+                system += JsonPrimitive(body)
+            }
+            messages.clear()
+            messages += nonSystemMessages
         }
         val toolNames = mutableMapOf<String, String>()
         val contents = mutableListOf<JsonObject>()
