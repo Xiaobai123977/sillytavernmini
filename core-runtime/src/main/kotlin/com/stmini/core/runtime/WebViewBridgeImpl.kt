@@ -19,11 +19,13 @@ class WebViewBridgeImpl(
     private val handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Err(DomainError.Validation("unknown_method", "No bridge handler is installed")) },
 ) : WebViewBridgePort {
     private data class Frame(val spec: FrameRegistration, var handle: FrameHandle, var proxyId: String? = null, var closed: Boolean = false)
+    private data class FrameSnapshot(val spec: FrameRegistration, val handle: FrameHandle, val proxyId: String?, val closed: Boolean)
+    private data class JobKey(val scopeEpoch: Long, val frameId: String)
     private val stateLock = Any()
     private val frames = mutableMapOf<String, Frame>()
     private val activeEpochs = mutableSetOf<Long>()
     private val revokedEpochs = mutableSetOf<Long>()
-    private val jobs = mutableMapOf<Long, MutableSet<Job>>()
+    private val jobs = mutableMapOf<JobKey, MutableSet<Job>>()
     private val frameCountState = MutableStateFlow(0)
     private val frameCountListeners = linkedSetOf<(Int) -> Unit>()
     val activeFrameCountState: StateFlow<Int> = frameCountState.asStateFlow()
@@ -72,11 +74,14 @@ class WebViewBridgeImpl(
     }
 
     override suspend fun unregisterFrame(frameId: String): DomainResult<Unit> {
-        synchronized(stateLock) {
+        val jobsToCancel = synchronized(stateLock) {
             val frame = frames.remove(frameId) ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
             frame.closed = true
+            val running = jobs.remove(JobKey(frame.spec.scopeEpoch, frameId))?.toList().orEmpty()
             updateFrameCountLocked()
+            running
         }
+        jobsToCancel.forEach { it.cancel(CancellationException("Frame unregistered")) }
         return DomainResult.Ok(Unit)
     }
 
@@ -93,7 +98,8 @@ class WebViewBridgeImpl(
         val jobsToCancel = synchronized(stateLock) {
             revokedEpochs += scopeEpoch
             activeEpochs.remove(scopeEpoch)
-            val running = jobs.remove(scopeEpoch)?.toList().orEmpty()
+            val runningKeys = jobs.keys.filter { it.scopeEpoch == scopeEpoch }
+            val running = runningKeys.flatMap { jobs.remove(it).orEmpty() }
             frames.entries.removeIf { (_, frame) -> if (frame.spec.scopeEpoch == scopeEpoch) { frame.closed = true; true } else false }
             updateFrameCountLocked()
             running
@@ -111,42 +117,59 @@ class WebViewBridgeImpl(
             ?: return response("", BridgeResponseStatus.PROTOCOL_ERROR, "Message must be a JSON object")
         val requestId = (parsed["requestId"] as? JsonPrimitive)?.contentOrNull ?: ""
         val frameId = (parsed["frameId"] as? JsonPrimitive)?.contentOrNull ?: ""
-        val frame = synchronized(stateLock) { frames[auth.frameId] } ?: return response(requestId, BridgeResponseStatus.DENIED, "Frame is not registered")
-        if (frame.closed || frame.proxyId != auth.windowProxyId) return response(requestId, BridgeResponseStatus.DENIED, "Window proxy mismatch or closed")
-        if (auth.runtimeId != frame.spec.runtimeId || auth.frameId != frame.spec.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Runtime or frame mismatch")
-        if (auth.authMode != frame.spec.authMode || normalizeOriginSafe(auth.sourceOrigin) != frame.spec.expectedOrigin) return response(requestId, BridgeResponseStatus.DENIED, "Origin authentication failed")
-        if (auth.tokenGeneration != frame.handle.tokenGeneration || frame.spec.scopeEpoch != frame.handle.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token generation expired")
-        if (auth.frameToken != frame.handle.frameToken) return response(requestId, BridgeResponseStatus.DENIED, "Frame token mismatch")
-        if (synchronized(stateLock) { frame.spec.scopeEpoch !in activeEpochs || frame.spec.scopeEpoch in revokedEpochs }) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
+        val snapshot = synchronized(stateLock) {
+            frames[auth.frameId]?.let { FrameSnapshot(it.spec, it.handle, it.proxyId, it.closed) }
+        } ?: return response(requestId, BridgeResponseStatus.DENIED, "Frame is not registered")
+        if (snapshot.closed || snapshot.proxyId != auth.windowProxyId) return response(requestId, BridgeResponseStatus.DENIED, "Window proxy mismatch or closed")
+        if (auth.runtimeId != snapshot.spec.runtimeId || auth.frameId != snapshot.spec.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Runtime or frame mismatch")
+        if (auth.authMode != snapshot.spec.authMode || normalizeOriginSafe(auth.sourceOrigin) != snapshot.spec.expectedOrigin) return response(requestId, BridgeResponseStatus.DENIED, "Origin authentication failed")
+        if (auth.tokenGeneration != snapshot.handle.tokenGeneration || snapshot.spec.scopeEpoch != snapshot.handle.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token generation expired")
+        if (auth.frameToken != snapshot.handle.frameToken) return response(requestId, BridgeResponseStatus.DENIED, "Frame token mismatch")
+        if (synchronized(stateLock) { snapshot.spec.scopeEpoch !in activeEpochs || snapshot.spec.scopeEpoch in revokedEpochs }) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         if (frameId != auth.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Envelope frame mismatch")
-        if (number(parsed, "scopeEpoch", frame.spec.scopeEpoch) != frame.spec.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
+        if (number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch) != snapshot.spec.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         val method = (parsed["method"] as? JsonPrimitive)?.contentOrNull ?: return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing method")
         val capability = (parsed["capability"] as? JsonPrimitive)?.contentOrNull ?: method
-        if (capability !in frame.handle.grantedCapabilities) {
+        if (capability !in snapshot.handle.grantedCapabilities) {
             val persisted = approvals.listPersisted()
             if (persisted is DomainResult.Ok && persisted.value.any { it.frameId == frameId && it.capability == capability }) {
                 // Durable grants are authorization inputs even if the initial handle predates them.
             } else {
-                val request = ExtensionApprovalRequest.createPending(idGenerator.nextId("approval"), frameId, capability, "Capability requested by $method", System.currentTimeMillis(), frame.spec.scopeEpoch)
+                val request = ExtensionApprovalRequest.createPending(idGenerator.nextId("approval"), frameId, capability, "Capability requested by $method", System.currentTimeMillis(), snapshot.spec.scopeEpoch)
                 val created = approvals.create(request)
+                if (synchronized(stateLock) { snapshot.spec.scopeEpoch in revokedEpochs }) {
+                    approvals.revokeEpoch(snapshot.spec.scopeEpoch, System.currentTimeMillis())
+                    return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
+                }
                 val id = (created as? DomainResult.Ok)?.value?.requestId
-                return BridgeResponseEnvelope(requestId, BridgeResponseStatus.APPROVAL_REQUIRED, approvalRequestId = id)
+                return if (created is DomainResult.Ok) BridgeResponseEnvelope(requestId, BridgeResponseStatus.APPROVAL_REQUIRED, approvalRequestId = id)
+                    else response(requestId, BridgeResponseStatus.INTERNAL_ERROR, "Approval request could not be created")
             }
         }
-        val req = try { BridgeRequestEnvelope.of(requestId, frameId, method, number(parsed, "scopeEpoch", frame.spec.scopeEpoch), number(parsed, "baseRevision", 0), RawJsonDocument.of(parsed["params"] ?: JsonObject(emptyMap())), runtimeId = auth.runtimeId, tokenGeneration = auth.tokenGeneration) }
+        val req = try { BridgeRequestEnvelope.of(requestId, frameId, method, number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch), number(parsed, "baseRevision", 0), RawJsonDocument.of(parsed["params"] ?: JsonObject(emptyMap())), runtimeId = auth.runtimeId, tokenGeneration = auth.tokenGeneration) }
             catch (e: IllegalArgumentException) { return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, e.message ?: "Invalid request") }
         val timeout = securityPolicy.requestTimeoutMs
-        return dispatch(auth, req, timeout)
+        return dispatch(auth, req, snapshot, timeout)
     }
 
-    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, timeoutMs: Long): BridgeResponseEnvelope = supervisorScope {
+    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, snapshot: FrameSnapshot, timeoutMs: Long): BridgeResponseEnvelope = supervisorScope {
         val epoch = request.scopeEpoch
+        val key = JobKey(epoch, auth.frameId)
         val work = async(start = CoroutineStart.LAZY) { handler(auth, request) }
-        val accepted = synchronized(stateLock) {
-            if (epoch in revokedEpochs || epoch !in activeEpochs) false
-            else { jobs.getOrPut(epoch) { linkedSetOf() }.add(work); true }
+        val admission = synchronized(stateLock) {
+            val current = frames[auth.frameId]
+            when {
+                epoch in revokedEpochs || epoch !in activeEpochs -> BridgeResponseStatus.EXPIRED_EPOCH
+                current == null || current.closed || current.spec.scopeEpoch != snapshot.spec.scopeEpoch -> BridgeResponseStatus.DENIED
+                current.handle.tokenGeneration != auth.tokenGeneration -> BridgeResponseStatus.EXPIRED_EPOCH
+                current.proxyId != auth.windowProxyId || current.handle.frameToken != auth.frameToken -> BridgeResponseStatus.DENIED
+                else -> { jobs.getOrPut(key) { linkedSetOf() }.add(work); null }
+            }
         }
-        if (!accepted) { work.cancel(); return@supervisorScope response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired") }
+        if (admission != null) {
+            work.cancel()
+            return@supervisorScope response(request.requestId, admission, "Frame or scope authorization expired before dispatch")
+        }
         try {
             work.start()
             val outcome = withTimeoutOrNull(timeoutMs) { work.await() }
@@ -161,10 +184,16 @@ class WebViewBridgeImpl(
         } catch (cancel: CancellationException) {
             work.cancel(cancel)
             if (!currentCoroutineContext().isActive) throw cancel
-            if (synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs }) response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") else throw cancel
+            synchronized(stateLock) {
+                when {
+                    epoch in revokedEpochs || epoch !in activeEpochs -> response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked")
+                    frames[auth.frameId]?.let { !it.closed && it.proxyId == auth.windowProxyId && it.handle.frameToken == auth.frameToken } != true -> response(request.requestId, BridgeResponseStatus.DENIED, "Frame was unregistered or rotated")
+                    else -> throw cancel
+                }
+            }
         } finally {
             work.cancel()
-            synchronized(stateLock) { jobs[epoch]?.let { it.remove(work); if (it.isEmpty()) jobs.remove(epoch) } }
+            synchronized(stateLock) { jobs[key]?.let { it.remove(work); if (it.isEmpty()) jobs.remove(key) } }
         }
     }
 

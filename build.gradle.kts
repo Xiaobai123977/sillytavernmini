@@ -16,6 +16,7 @@ subprojects {
         if (project.name != "app") options.release.set(17)
     }
     tasks.withType<Test>().configureEach {
+        systemProperty("junit.jupiter.execution.timeout.default", "30s")
         useJUnitPlatform()
     }
 }

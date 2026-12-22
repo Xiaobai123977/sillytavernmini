@@ -26,7 +26,7 @@ object StscriptCommandNames {
     )
 
     val browserUi: Set<String> = setOf("echo", "panels", "bg", "input", "setinput", "popup", "buttons", "pick-icon", "is-mobile", "clipboard-get", "clipboard-set", "beep")
-    val facade: Set<String> = upstream100 - browserUi - setOf("pass", "delay", "fuzzy", "trimtokens", "trimstart", "trimend", "upper", "lower", "substr", "replace", "test", "match", "array-wrap", "array-unwrap", "prompt-post-processing", "?", "abort")
+    val facade: Set<String> = upstream100 - browserUi - setOf("pass", "delay", "fuzzy", "trimtokens", "trimstart", "trimend", "upper", "lower", "substr", "replace", "test", "match", "array-wrap", "array-unwrap", "prompt-post-processing", "?")
     val internal: Set<String> = setOf(
         "let", "var", "return", "break", "if", "times", "while", "setvar", "getvar", "addvar", "incvar", "decvar", "flushvar",
         "getglobalvar", "setglobalvar", "addglobalvar", "incglobalvar", "decglobalvar", "flushglobalvar", "len", "trim", "split", "join",

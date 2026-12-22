@@ -98,7 +98,13 @@ class StscriptExecutor(
             "var" -> return Outcome(scope.varValue(args.firstOrNull() ?: throw IllegalArgumentException("/var requires a name")) ?: "")
             "return" -> return Outcome(args.lastOrNull() ?: input ?: "", stop = true, returned = true)
             "break" -> return Outcome(args.lastOrNull() ?: input, stop = true, broke = true)
-            "abort" -> { abortController.abort(args.joinToString(" ").ifBlank { "Aborted by /abort" }); abortController.check() }
+            "abort" -> {
+                val bridge = hostBridge ?: return unsupportedResult(name)
+                return when (val result = bridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
+                    is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
+                    is DomainResult.Err -> throw StscriptDomainException(result.error)
+                }
+            }
             "if" -> {
                 val condition = args.firstOrNull()?.let(::truthy) ?: false
                 val chosen = if (condition) call.namedArguments["then"] else call.namedArguments["else"]

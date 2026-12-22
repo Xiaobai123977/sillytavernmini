@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runBlocking as runBlockingUnbounded
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
@@ -194,6 +195,8 @@ private class TestLogs : RequestLogRepository {
     override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<RedactedRequestLog>(), null, 0))
     override suspend fun clear() = DomainResult.Ok(Unit)
 }
+
+private fun runBlocking(block: suspend CoroutineScope.() -> Unit) = runBlockingUnbounded { withTimeout(10_000) { block() } }
 
 class FacadeImplementationsTest {
     private fun character(): CharacterDetail {

@@ -2,6 +2,7 @@ package com.stmini.core.llm
 
 import com.stmini.core.model.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.runBlocking as runBlockingUnbounded
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+private fun runBlocking(block: suspend CoroutineScope.() -> Unit) = runBlockingUnbounded { withTimeout(10_000) { block() } }
 
 class OkHttpLlmClientTest {
     private lateinit var server: MockWebServer

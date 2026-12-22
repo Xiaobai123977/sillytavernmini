@@ -4,7 +4,8 @@ import com.stmini.core.model.*
 import com.stmini.core.storage.store.BlobFaultInjector
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runBlocking as runBlockingUnbounded
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -12,6 +13,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+private fun runBlocking(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) = runBlockingUnbounded { withTimeout(10_000) { block() } }
 
 class JvmAssetRepositoriesTest {
     private class TestClock : Clock { private var value = 5L; override fun nowEpochMs() = value++ }

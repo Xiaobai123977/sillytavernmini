@@ -10,11 +10,13 @@ import kotlinx.coroutines.sync.withLock
 class ExtensionApprovalStoreImpl : ExtensionApprovalStore {
     private val mutex = Mutex()
     private val items = linkedMapOf<String, ExtensionApprovalRequest>()
+    private val revokedEpochs = mutableSetOf<Long>()
     private val mutableApprovals = MutableStateFlow<List<ExtensionApprovalRequest>>(emptyList())
     override val approvals: StateFlow<List<ExtensionApprovalRequest>> = mutableApprovals.asStateFlow()
 
     private fun publish() { mutableApprovals.value = items.values.toList() }
     override suspend fun create(request: ExtensionApprovalRequest): DomainResult<ExtensionApprovalRequest> = mutex.withLock {
+        if (request.scopeEpoch in revokedEpochs) return@withLock DomainResult.Err(DomainError.Conflict.of("bridge_epoch", request.scopeEpoch.toString(), setOf("scopeEpoch"), "Scope epoch was revoked"))
         if (items.containsKey(request.requestId)) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_approval", request.requestId, setOf("requestId"), "Request ID already exists"))
         items[request.requestId] = request
         publish()
@@ -32,6 +34,7 @@ class ExtensionApprovalStoreImpl : ExtensionApprovalStore {
         result
     }
     override suspend fun revokeEpoch(scopeEpoch: Long, revokedAtEpochMs: Long): DomainResult<Int> = mutex.withLock {
+        revokedEpochs += scopeEpoch
         var changed = 0
         items.toMap().forEach { (id, current) ->
             if (current.scopeEpoch == scopeEpoch && (current.status == ExtensionApprovalStatus.PENDING || current.status == ExtensionApprovalStatus.APPROVED && !current.persist)) {

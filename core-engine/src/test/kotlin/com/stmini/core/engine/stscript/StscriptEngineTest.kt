@@ -57,11 +57,11 @@ class StscriptExecutorTest {
         assertEquals("returned", result(executor.execute("/times 2 {: /return returned :} | /pass after")))
     }
 
-    @Test fun `abort and step limit stop execution`() = runBlocking {
-        val aborting = StscriptExecutor()
-        val aborted = aborting.execute("/times 5 {: /abort stopped :}")
+    @Test fun `unbound abort reports unsupported capability and step limit stops execution`() = runBlocking {
+        val unbound = StscriptExecutor()
+        val aborted = unbound.execute("/times 5 {: /abort stopped :}")
         assertTrue(aborted is DomainResult.Err)
-        assertEquals("cancelled", (aborted as DomainResult.Err).error.code)
+        assertEquals("capability_unsupported", (aborted as DomainResult.Err).error.code)
         val bounded = StscriptExecutor(maxSteps = 8).execute("/while true {: /pass loop :}")
         assertTrue(bounded is DomainResult.Err)
         assertEquals("stscript_step_limit", (bounded as DomainResult.Err).error.code)
@@ -84,6 +84,11 @@ class StscriptExecutorTest {
             assertTrue(response is DomainResult.Err, name)
             assertEquals("capability_unsupported", (response as DomainResult.Err).error.code, name)
         }
+        val unboundAbort = unbound.executor("abort")!!.execute(ScriptCommandContext.of("abort", listOf("stop")))
+        assertTrue(unboundAbort is DomainResult.Err)
+        val unboundAbortError = (unboundAbort as DomainResult.Err).error
+        assertInstanceOf(CapabilityUnsupportedError::class.java, unboundAbortError)
+        assertEquals("stscript.abort", (unboundAbortError as CapabilityUnsupportedError).capability)
         var called = ""
         val bound = StscriptExecutor(hostBridge = StscriptHostBridge { command, _ ->
             called = command
@@ -91,6 +96,8 @@ class StscriptExecutorTest {
         })
         assertEquals("bound", result(bound.execute("/send hello")))
         assertEquals("send", called)
+        assertEquals("bound", result(bound.execute("/abort stopped")))
+        assertEquals("abort", called)
     }
 
     private fun result(value: DomainResult<ScriptExecutionResult>): String? = when (value) {
