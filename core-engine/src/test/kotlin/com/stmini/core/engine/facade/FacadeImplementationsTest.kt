@@ -1,0 +1,323 @@
+package com.stmini.core.engine.facade
+
+import com.stmini.core.model.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.concurrent.atomic.AtomicInteger
+
+private class TestIds : IdGenerator {
+    private val sequence = AtomicInteger()
+    override fun nextId(prefix: String): String = "$prefix-${sequence.incrementAndGet()}"
+    override fun nextToken(bytes: Int): String = "token"
+}
+
+private object TestClock : Clock { override fun nowEpochMs(): Long = 1000L }
+
+private class RecordingTransactionRunner : AssetTransactionRunner {
+    var count = 0
+    var fail = false
+    var rollback: (() -> Unit)? = null
+    override suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T> {
+        count++
+        val result = block()
+        return if (fail) {
+            rollback?.invoke()
+            DomainResult.Err(DomainError.IntegrityFailed("test_rollback", "forced rollback"))
+        } else result
+    }
+}
+
+private class TestSettings : SettingsRepository {
+    private val _settings = MutableStateFlow(SettingsSnapshot(0, RawJsonDocument.empty()))
+    private val _worldbooks = MutableStateFlow(ActiveWorldbookState.of(revision = 0))
+    private val _preset = MutableStateFlow<PresetId?>(null)
+    var removedCharacters = 0
+    var removedWorldbooks = 0
+    override val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
+    override val activeWorldbookState: StateFlow<ActiveWorldbookState> = _worldbooks.asStateFlow()
+    override val activePresetId: StateFlow<PresetId?> = _preset.asStateFlow()
+    override suspend fun patchSettings(patch: FieldPatch) = DomainResult.Ok(_settings.value)
+    override suspend fun setGlobalWorldbookEnabled(id: WorldbookId, enabled: Boolean, baseRevision: Long) = DomainResult.Ok(_worldbooks.value)
+    override suspend fun setCharacterWorldbookBindings(characterId: CharacterId, worldbookIds: List<WorldbookId>, baseRevision: Long) = DomainResult.Ok(_worldbooks.value)
+    override suspend fun setChatWorldbookBindings(chatId: ChatId, worldbookIds: List<WorldbookId>, baseRevision: Long) = DomainResult.Ok(_worldbooks.value)
+    override suspend fun removeWorldbookReferences(id: WorldbookId): DomainResult<ActiveWorldbookState> { removedWorldbooks++; return DomainResult.Ok(_worldbooks.value) }
+    override suspend fun removeCharacterReferences(id: CharacterId): DomainResult<Unit> { removedCharacters++; return DomainResult.Ok(Unit) }
+    override suspend fun setActivePreset(id: PresetId?) = DomainResult.Ok(Unit)
+}
+
+private class TestCharacterRepository(private var detail: CharacterDetail) : CharacterRepository {
+    var deleted = false
+    private val _characters = MutableStateFlow(listOf(detail.summary))
+    override val characters: StateFlow<List<CharacterSummary>> = _characters.asStateFlow()
+    override fun observe(id: CharacterId): Flow<CharacterDetail?> = flowOf(if (id == detail.summary.id) detail else null)
+    override suspend fun listPage(page: PageRequest, query: String?) = DomainResult.Ok(PageResult.of(listOf(detail.summary), null, 1))
+    override suspend fun get(id: CharacterId): DomainResult<CharacterDetail> = if (id == detail.summary.id) DomainResult.Ok(detail) else DomainResult.Err(DomainError.NotFound("character", id.value, "missing"))
+    override suspend fun create(name: String, initialFields: Map<String, JsonElement>) = DomainResult.Ok(detail)
+    override suspend fun importBytes(bytes: ByteArray, fileName: String) = DomainResult.Ok(CardImportResult.of(detail))
+    override suspend fun importBytes(source: ByteSource, fileName: String) = DomainResult.Ok(CardImportResult.of(detail))
+    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat) = DomainResult.Ok(ByteArray(0))
+    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat, sink: ByteSink) = DomainResult.Ok(Unit)
+    override suspend fun patch(id: CharacterId, patch: FieldPatch) = DomainResult.Ok(detail)
+    override suspend fun delete(id: CharacterId): DomainResult<Unit> { deleted = true; return DomainResult.Ok(Unit) }
+}
+
+private class TestWorldbookRepository : WorldbookRepository {
+    var deleted = false
+    private val _worldbooks = MutableStateFlow<List<WorldbookSummary>>(emptyList())
+    override val worldbooks: StateFlow<List<WorldbookSummary>> = _worldbooks.asStateFlow()
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<WorldbookSummary>(), null, 0))
+    override suspend fun get(id: WorldbookId) = DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
+    override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun importJson(rawJson: String, nameHint: String?) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun exportJson(id: WorldbookId) = DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
+    override suspend fun patch(id: WorldbookId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("worldbook", id.value, "missing"))
+    override suspend fun delete(id: WorldbookId): DomainResult<Unit> { deleted = true; return DomainResult.Ok(Unit) }
+}
+
+private class TestChatRepository : ChatRepository {
+    private val records = linkedMapOf<ChatId, ChatSessionSnapshot>()
+    private val _sessions = MutableStateFlow<List<ChatSessionSummary>>(emptyList())
+    override val sessions: StateFlow<List<ChatSessionSummary>> = _sessions.asStateFlow()
+    override suspend fun listPage(page: PageRequest, characterId: CharacterId?, groupId: GroupId?) = DomainResult.Ok(PageResult.of(records.values.map { it.summary }, null, records.size))
+    override suspend fun get(id: ChatId) = records[id]?.let { DomainResult.Ok(it) } ?: DomainResult.Err(DomainError.NotFound("chat", id.value, "missing"))
+    override suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?, forceOverwrite: Boolean): DomainResult<ChatSessionSnapshot> {
+        val old = records[snapshot.summary.id]
+        if (old == null && expectedRevision != null) return DomainResult.Err(DomainError.NotFound("chat", snapshot.summary.id.value, "missing"))
+        if (old != null && (expectedRevision == null || expectedRevision != old.summary.revision)) return DomainResult.Err(DomainError.Conflict.of("chat", snapshot.summary.id.value, setOf("revision"), "conflict"))
+        val revision = old?.summary?.revision?.plus(1) ?: 0
+        val normalized = ChatSessionSnapshot.of(snapshot.summary.copy(messageCount = snapshot.messages.size, revision = revision), snapshot.messages, snapshot.activePersonaId, snapshot.boundWorldbookIds, snapshot.integritySlug, snapshot.chatMetadata)
+        records[normalized.summary.id] = normalized
+        _sessions.value = records.values.map { it.summary }
+        return DomainResult.Ok(normalized)
+    }
+    override suspend fun delete(id: ChatId): DomainResult<Unit> { records.remove(id); _sessions.value = records.values.map { it.summary }; return DomainResult.Ok(Unit) }
+}
+
+private class TestGroupRepository(private val detail: GroupDetail? = null) : GroupRepository {
+    private val _groups = MutableStateFlow<List<GroupSummary>>(detail?.let { listOf(it.summary) }.orEmpty())
+    override val groups: StateFlow<List<GroupSummary>> = _groups.asStateFlow()
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(_groups.value, null, _groups.value.size))
+    override suspend fun get(id: GroupId) = detail?.takeIf { it.summary.id == id }?.let { DomainResult.Ok(it) }
+        ?: DomainResult.Err(DomainError.NotFound("group", id.value, "missing"))
+    override suspend fun create(name: String, memberIds: List<CharacterId>, strategy: GroupActivationStrategy) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun patch(id: GroupId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("group", id.value, "missing"))
+    override suspend fun setMembers(id: GroupId, baseRevision: Long, memberIds: List<CharacterId>, disabledMemberIds: Set<CharacterId>) = DomainResult.Err(DomainError.NotFound("group", id.value, "missing"))
+    override suspend fun delete(id: GroupId) = DomainResult.Ok(Unit)
+}
+
+private class TestResolver : ModelConfigResolver {
+    val provider = ProviderId("provider")
+    val pool = PoolEntryId("pool")
+    override suspend fun resolvePlan(request: PlanResolveRequest): DomainResult<GenerationPlan> = DomainResult.Ok(
+        GenerationPlan.of(
+            PlanStatus.READY,
+            listOf(ResolvedExecutionTarget.of(pool, provider, ProviderKind.OPENAI_COMPATIBLE, "https://example.com", OpenAiWireMode.CHAT_COMPLETIONS, "model", emptyMap(), emptySet(), SecretMaterial.of("must-not-leak"), SamplingConfig.of())),
+            AiRoutingConfig(),
+        ),
+    )
+}
+
+private class TestLlmClient(private val blockUntilCancelled: Boolean = false) : LlmClient {
+    private val count = AtomicInteger()
+    override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = if (blockUntilCancelled) kotlinx.coroutines.flow.flow {
+        emit(LlmStreamEvent.TextDelta("partial"))
+        awaitCancellation()
+    } else flowOf(
+        LlmStreamEvent.TextDelta("answer-${count.incrementAndGet()}"),
+        LlmStreamEvent.Completed(ProviderId("provider"), PoolEntryId("pool"), "model", "stop", null),
+    )
+    override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+    override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+}
+
+private class TestAiRepository : AiConfigRepository {
+    override val providers = MutableStateFlow<List<AiProviderConfig>>(emptyList())
+    override val poolEntries = MutableStateFlow<List<AiPoolEntry>>(emptyList())
+    override val routingConfig = MutableStateFlow(AiRoutingConfig())
+    override suspend fun getProvider(id: ProviderId) = DomainResult.Err(DomainError.NotFound("provider", id.value, "missing"))
+    override suspend fun saveProvider(config: AiProviderConfig, secretUpdate: SecretUpdate) = DomainResult.Ok(config)
+    override suspend fun deleteProvider(id: ProviderId, forceDetach: Boolean) = DomainResult.Ok(Unit)
+    override suspend fun savePoolEntry(entry: AiPoolEntry, overrideSecretUpdate: SecretUpdate) = DomainResult.Ok(entry)
+    override suspend fun deletePoolEntry(id: PoolEntryId) = DomainResult.Ok(Unit)
+    override suspend fun updateRoutingConfig(config: AiRoutingConfig) = DomainResult.Ok(config)
+}
+
+private class TestLogs : RequestLogRepository {
+    override val recentLogs = MutableStateFlow<List<RedactedRequestLog>>(emptyList())
+    override suspend fun append(log: RedactedRequestLog) = Unit
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<RedactedRequestLog>(), null, 0))
+    override suspend fun clear() = DomainResult.Ok(Unit)
+}
+
+class FacadeImplementationsTest {
+    private fun character(): CharacterDetail {
+        val id = CharacterId("character-1")
+        val summary = CharacterSummary.of(id, "Ada", "creator", emptyList(), CardContainerFormat.JSON, CardSpecVersion.V3, true, false, 0, 0)
+        return CharacterDetail.of(summary, "{{char}} knows magic", "curious", "scenario", "Hello", emptyList(), "", "", "", null, RawJsonDocument.fromJsonString("{\"spec\":\"chara_card_v3\",\"data\":{\"name\":\"Ada\",\"description\":\"{{char}} knows magic\",\"first_mes\":\"Hello\"}}"))
+    }
+
+    @Test
+    fun `character deletion is transactional and references are cleaned`() = runBlocking {
+        val settings = TestSettings()
+        val runner = RecordingTransactionRunner()
+        val repository = TestCharacterRepository(character())
+        val result = CharacterFacadeImpl(repository, settings, runner).deleteCharacter(CharacterId("character-1"))
+        assertInstanceOf(DomainResult.Ok::class.java, result)
+        assertEquals(1, runner.count)
+        assertEquals(1, settings.removedCharacters)
+        runner.fail = true
+        val failedRepository = TestCharacterRepository(character())
+        runner.rollback = { failedRepository.deleted = false }
+        val failed = CharacterFacadeImpl(failedRepository, settings, runner).deleteCharacter(CharacterId("character-1"))
+        assertTrue(failed is DomainResult.Err)
+        assertFalse(failedRepository.deleted)
+    }
+
+    @Test
+    fun `resource deletion uses one transaction for asset and references`() = runBlocking {
+        val settings = TestSettings()
+        val runner = RecordingTransactionRunner()
+        val worldbooks = TestWorldbookRepository()
+        val facade = ResourceFacadeImpl(worldbooks, TestPresetRepository(), TestRegexRepository(), TestQuickReplyRepository(), TestPersonaRepository(), settings, runner)
+        val result = facade.deleteWorldbook(WorldbookId("book-1"))
+        assertTrue(result is DomainResult.Ok)
+        assertEquals(1, runner.count)
+        assertEquals(1, settings.removedWorldbooks)
+        runner.fail = true
+        val failedWorldbooks = TestWorldbookRepository()
+        runner.rollback = { failedWorldbooks.deleted = false }
+        val failedFacade = ResourceFacadeImpl(failedWorldbooks, TestPresetRepository(), TestRegexRepository(), TestQuickReplyRepository(), TestPersonaRepository(), settings, runner)
+        assertTrue(failedFacade.deleteWorldbook(WorldbookId("book-1")) is DomainResult.Err)
+        assertFalse(failedWorldbooks.deleted)
+    }
+
+    @Test
+    fun `ai plan summary contains no secret or resolved plan`() = runBlocking {
+        val facade = AiGatewayFacadeImpl(TestAiRepository(), TestLogs(), TestResolver(), TestLlmClient())
+        val result = facade.resolvePlanSummary(PlanResolveRequest()) as DomainResult.Ok
+        assertEquals(PlanStatus.READY, result.value.status)
+        assertFalse(result.value.toString().contains("must-not-leak"))
+        assertFalse(result.value.toString().contains("ResolvedExecutionTarget"))
+    }
+
+    @Test
+    fun `chat creates greeting previews and persists completed stream idempotently`() = runBlocking {
+        val character = character()
+        val characterRepository = TestCharacterRepository(character)
+        val chatRepository = TestChatRepository()
+        val facade = ChatFacadeImpl(characterRepository, TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chatRepository, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        assertEquals("Hello", session.messages.single().text)
+        val preview = facade.previewPrompt(session.summary.id, "hi") as DomainResult.Ok
+        assertTrue(preview.value.conversationMessages.any { it.content.contains("hi") })
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
+        val sent = facade.sendUserMessage(session.summary.id, "hi", "client-1") as DomainResult.Ok
+        assertEquals(sent.value, (facade.sendUserMessage(session.summary.id, "hi", "client-1") as DomainResult.Ok).value)
+        withTimeout(2000) { completed.await() }
+        val stored = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
+        assertEquals(3, stored.messages.size)
+        val assistant = stored.messages.last()
+        assertTrue(facade.swipeMessage(session.summary.id, assistant.id, 0) is DomainResult.Ok)
+        val editRevision = (chatRepository.get(session.summary.id) as DomainResult.Ok).value.summary.revision
+        assertTrue(facade.editMessage(session.summary.id, sent.value, editRevision, "edited") is DomainResult.Ok)
+        assertTrue(facade.editMessage(session.summary.id, sent.value, editRevision, "stale") is DomainResult.Err)
+        val regenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
+        assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
+        withTimeout(2000) { regenerated.await() }
+        val regeneratedSnapshot = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
+        val regeneratedAssistant = regeneratedSnapshot.messages.last()
+        assertTrue(facade.deleteMessage(session.summary.id, regeneratedAssistant.id) is DomainResult.Ok)
+        val fork = facade.forkBranch(session.summary.id, sent.value, "branch")
+        assertTrue(fork is DomainResult.Ok)
+    }
+
+    @Test
+    fun `group session selects a member for a group turn`() = runBlocking {
+        val character = character()
+        val summary = GroupSummary.of(GroupId("group-1"), "Group", listOf(character.summary.id), GroupActivationStrategy.LIST, 0, 0)
+        val group = GroupDetail.of(summary, emptySet(), false, RawJsonDocument.empty())
+        val chatRepository = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(group), chatRepository, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createGroupSession(group.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
+        assertTrue(facade.triggerGroupTurn(session.summary.id, character.summary.id) is DomainResult.Ok)
+        withTimeout(2000) { completed.await() }
+        val stored = (chatRepository.get(session.summary.id) as DomainResult.Ok).value
+        assertEquals(character.summary.id, stored.messages.last().speakerCharacterId)
+    }
+    @Test
+    fun `cancel generation immediately publishes cancelled lifecycle`() = runBlocking {
+        val character = character()
+        val chatRepository = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chatRepository, TestSettings(), TestResolver(), TestLlmClient(true), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val started = async { facade.events.first { it is ChatUiEvent.GenerationStarted } }
+        yield()
+        facade.sendUserMessage(session.summary.id, "cancel", "cancel-1")
+        val startedEvent = withTimeout(2000) { started.await() } as ChatUiEvent.GenerationStarted
+        assertTrue(facade.cancelGeneration(session.summary.id) is DomainResult.Ok)
+        val state = facade.streamState.value
+        assertTrue(state is GenerationStreamState.Cancelled)
+        assertEquals(startedEvent.requestId, (state as GenerationStreamState.Cancelled).requestId)
+    }
+}
+
+private class TestPresetRepository : PresetRepository {
+    override val presets = MutableStateFlow<List<PresetSummary>>(emptyList())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<PresetSummary>(), null, 0))
+    override suspend fun get(id: PresetId) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
+    override suspend fun create(name: String, kind: PresetKind) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun importJson(rawJson: String, kind: PresetKind) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun exportJson(id: PresetId) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
+    override suspend fun patch(id: PresetId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
+    override suspend fun delete(id: PresetId) = DomainResult.Ok(Unit)
+}
+private class TestRegexRepository : RegexRepository {
+    override val globalScripts = MutableStateFlow<List<RegexScriptSummary>>(emptyList())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<RegexScriptSummary>(), null, 0))
+    override suspend fun get(id: RegexScriptId) = DomainResult.Err(DomainError.NotFound("regex", id.value, "missing"))
+    override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun patch(id: RegexScriptId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("regex", id.value, "missing"))
+    override suspend fun delete(id: RegexScriptId) = DomainResult.Ok(Unit)
+}
+private class TestQuickReplyRepository : QuickReplyRepository {
+    override val sets = MutableStateFlow<List<QuickReplySetSummary>>(emptyList())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<QuickReplySetSummary>(), null, 0))
+    override suspend fun get(id: QuickReplySetId) = DomainResult.Err(DomainError.NotFound("quick", id.value, "missing"))
+    override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun importJson(rawJson: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun exportJson(id: QuickReplySetId) = DomainResult.Err(DomainError.NotFound("quick", id.value, "missing"))
+    override suspend fun patch(id: QuickReplySetId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("quick", id.value, "missing"))
+    override suspend fun delete(id: QuickReplySetId) = DomainResult.Ok(Unit)
+}
+private class TestPersonaRepository : PersonaRepository {
+    override val personas = MutableStateFlow<List<PersonaSummary>>(emptyList())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<PersonaSummary>(), null, 0))
+    override suspend fun get(id: PersonaId) = DomainResult.Err(DomainError.NotFound("persona", id.value, "missing"))
+    override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
+    override suspend fun patch(id: PersonaId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("persona", id.value, "missing"))
+    override suspend fun delete(id: PersonaId) = DomainResult.Ok(Unit)
+}

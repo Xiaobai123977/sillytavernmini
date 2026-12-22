@@ -1,5 +1,10 @@
 package com.stmini.app.di
 
+import com.stmini.core.engine.facade.AiGatewayFacadeImpl
+import com.stmini.core.engine.facade.CharacterFacadeImpl
+import com.stmini.core.engine.facade.ChatFacadeImpl
+import com.stmini.core.engine.facade.GroupFacadeImpl
+import com.stmini.core.engine.facade.ResourceFacadeImpl
 import com.stmini.core.llm.JvmAiConfigRepository
 import com.stmini.core.llm.JvmRequestLogRepository
 import com.stmini.core.llm.ModelConfigResolverImpl
@@ -9,6 +14,7 @@ import com.stmini.core.model.PlanResolveRequest
 import com.stmini.core.model.PlanStatus
 import com.stmini.core.model.ProviderId
 import com.stmini.core.model.SecretMaterial
+import com.stmini.core.storage.repository.JvmAssetTransactionRunner
 import com.stmini.core.storage.repository.JvmCharacterRepository
 import com.stmini.core.storage.repository.JvmChatRepository
 import com.stmini.core.storage.repository.JvmGroupRepository
@@ -34,6 +40,12 @@ class StminiAppContainerTest {
         try {
             val container = StminiAppContainer(directory)
 
+            assertInstanceOf(JvmAssetTransactionRunner::class.java, container.assetTransactionRunner)
+            assertInstanceOf(CharacterFacadeImpl::class.java, container.characterFacade)
+            assertInstanceOf(ResourceFacadeImpl::class.java, container.resourceFacade)
+            assertInstanceOf(GroupFacadeImpl::class.java, container.groupFacade)
+            assertInstanceOf(AiGatewayFacadeImpl::class.java, container.aiGatewayFacade)
+            assertInstanceOf(ChatFacadeImpl::class.java, container.chatFacade)
             assertInstanceOf(JvmCharacterRepository::class.java, container.characterRepository)
             assertInstanceOf(JvmWorldbookRepository::class.java, container.worldbookRepository)
             assertInstanceOf(JvmPresetRepository::class.java, container.presetRepository)
