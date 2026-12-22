@@ -1,10 +1,12 @@
 package com.stmini.core.storage.repository
 
 import com.stmini.core.model.*
+import com.stmini.core.storage.store.BlobBatchOperation
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -183,16 +185,67 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun `round trips header and message unknown fields losslessly`() = runBlocking {
+    @Test fun `round trips header and nested message fields losslessly`() = runBlocking {
         val directory = Files.createTempDirectory("chat-lossless").toFile()
         try {
             val clock = TestClock()
             val first = repository(directory, clock).save(snapshot(), null) as DomainResult.Ok
-            val reopened = repository(directory, clock)
-            val loaded = reopened.get(first.value.summary.id) as DomainResult.Ok
+            val loaded = repository(directory, clock).get(first.value.summary.id) as DomainResult.Ok
             val header = loaded.value.chatMetadata.root as JsonObject
             assertEquals(JsonPrimitive(true), (header["chat_metadata"] as JsonObject)["custom_header"]!!.jsonObject["keep"])
             assertEquals(JsonPrimitive(true), (loaded.value.messages.single().extra.root as JsonObject)["custom_message"]!!.jsonObject["keep"])
+        } finally { directory.deleteRecursively() }
+    }
+    @Test fun `native ST JSONL without internal metadata projects exact fields`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-native-jsonl").toFile()
+        try {
+            val clock = TestClock()
+            val native = """{"user_name":"User","character_name":"Char","create_date":"2024-01-01","chat_metadata":{"custom":{"keep":true}}}
+{"name":"Char","is_user":false,"mes":"Hello","swipes":["one","two"],"swipe_id":1,"is_system":true,"send_date":12345,"extra":{"nested":{"keep":true}}}""".toByteArray()
+            val store = RecoverableBlobStore(directory, clock)
+            store.commitBatch(listOf(
+                BlobBatchOperation.put("repository.chats.chat.native", native),
+                BlobBatchOperation.put("repository.chats", "[\"native\"]".toByteArray()),
+            ))
+            val loaded = repository(directory, clock).get(ChatId("native")) as DomainResult.Ok
+            assertEquals(1, loaded.value.messages.single().activeSwipeIndex)
+            assertTrue(loaded.value.messages.single().isSystem)
+            assertEquals(12345L, loaded.value.messages.single().createdAtEpochMs)
+            assertEquals(JsonPrimitive(true), (loaded.value.messages.single().extra.root as JsonObject)["extra"]!!.jsonObject["nested"]!!.jsonObject["keep"])
+            assertEquals("User", (loaded.value.chatMetadata.root as JsonObject)["user_name"]!!.jsonPrimitive.content)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `corrupt chat B does not prevent creating C or alter healthy A`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-corrupt-isolation").toFile()
+        try {
+            val clock = TestClock()
+            val first = repository(directory, clock)
+            assertTrue(first.save(snapshot("a"), null) is DomainResult.Ok)
+            assertTrue(first.save(snapshot("b"), null) is DomainResult.Ok)
+            val store = RecoverableBlobStore(directory, clock)
+            val healthyA = store.read("repository.chats.chat.a")!!
+            val corruptB = store.read("repository.chats.chat.b")!!
+            directory.listFiles { file -> file.extension == "blob" }!!.first { it.readBytes().contentEquals(corruptB) }.writeBytes("corrupt chat".toByteArray())
+            val reopened = repository(directory, clock)
+            assertTrue(reopened.get(ChatId("a")) is DomainResult.Ok)
+            assertTrue(reopened.get(ChatId("b")) is DomainResult.Err)
+            assertTrue(reopened.save(snapshot("c"), null) is DomainResult.Ok)
+            assertArrayEquals(healthyA, RecoverableBlobStore(directory, clock).read("repository.chats.chat.a"))
+            assertTrue(repository(directory, clock).get(ChatId("a")) is DomainResult.Ok)
+            assertTrue(repository(directory, clock).get(ChatId("c")) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `revision conflicts remain isolated to the target chat`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-revision-conflict").toFile()
+        try {
+            val clock = TestClock()
+            val repo = repository(directory, clock)
+            val saved = repo.save(snapshot("one"), null) as DomainResult.Ok
+            val conflict = repo.save(snapshot("one", revision = saved.value.summary.revision), saved.value.summary.revision + 1)
+            assertTrue(conflict is DomainResult.Err)
+            assertTrue(repo.get(ChatId("one")) is DomainResult.Ok)
         } finally { directory.deleteRecursively() }
     }
 }
