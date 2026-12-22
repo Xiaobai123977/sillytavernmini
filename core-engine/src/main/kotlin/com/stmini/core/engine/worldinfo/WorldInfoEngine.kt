@@ -71,10 +71,9 @@ class WorldInfoEngine(
         characterDepthPrompt: String = "", authorsNote: String = "",
     ): WorldInfoResult {
         val ordered = entries.withIndex().sortedWith(compareByDescending<IndexedValue<WorldInfoEntry>> { it.value.order }.thenBy { it.index }).map { it.value }
-        val initiallyText = chat.joinToString("\n")
         val activated = linkedMapOf<String, WorldInfoEntry>()
         val failedProbability = mutableSetOf<String>()
-        var text = initiallyText
+        val recurseBuffer = mutableListOf<String>()
         var tokens = tokenCounter.count("")
         val allowanceByPct = settings.budgetPercent?.let { ceil(settings.maxContext * it / 100.0).toInt().coerceAtLeast(1) } ?: settings.budget
         val budget = if (settings.budgetCap > 0) minOf(allowanceByPct, settings.budgetCap) else allowanceByPct
@@ -86,11 +85,13 @@ class WorldInfoEngine(
         while (passes < maxPasses) {
             passes++
             val recursionPass = settings.recursive && passes > 1
-            val scanChat = chat.take((scanDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)).joinToString("\n")
-            val scanText = scanChat + if (settings.recursive) "\n$text" else ""
+            val minActivationsPass = activated.size < settings.minActivations
+            val globalDepth = (scanDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)
+            val scanChat = chat.take(globalDepth).joinToString("\n")
+            val scanText = (listOf(scanChat) + if (recursionPass && !minActivationsPass) recurseBuffer else emptyList()).filter(String::isNotBlank).joinToString("\n")
             fun entryScanText(entry: WorldInfoEntry): String {
-                val effectiveDepth = entry.scanDepth ?: scanDepth
-                val history = chat.take((effectiveDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)).joinToString("\n")
+                val effectiveDepth = if (entry.scanDepth == null) globalDepth else entry.scanDepth.coerceAtLeast(0).coerceAtMost(chat.size)
+                val history = chat.take(effectiveDepth).joinToString("\n")
                 return buildList {
                     add(history)
                     if (entry.matchPersonaDescription) add(personaDescription)
@@ -100,7 +101,7 @@ class WorldInfoEngine(
                     if (entry.matchCreatorNotes) add(creatorNotes)
                     if (entry.matchCharacterDepthPrompt) add(characterDepthPrompt)
                     if (entry.matchAuthorsNote) add(authorsNote)
-                    if (settings.recursive) add(text)
+                    if (recursionPass && !minActivationsPass && !entry.excludeRecursion) addAll(recurseBuffer)
                 }.filter(String::isNotBlank).joinToString("\n")
             }
             val candidates = ordered.filter { entry ->
@@ -131,7 +132,7 @@ class WorldInfoEngine(
                 }
             }.toMutableList()
             if (candidates.isEmpty()) {
-                if (activated.size < settings.minActivations && depthSkew < chat.size && (settings.minActivationsDepthMax == 0 || depthSkew + 1 < settings.minActivationsDepthMax)) {
+                if (activated.size < settings.minActivations && depthSkew < chat.size && (settings.minActivationsDepthMax == 0 || scanDepth.coerceAtLeast(0) + depthSkew < settings.minActivationsDepthMax)) {
                     depthSkew++
                     continue
                 }
@@ -165,8 +166,8 @@ class WorldInfoEngine(
                 }
                 break
             }
-            val newText = additions.filterNot { it.preventRecursion }.joinToString("\n") { it.content }
-            if (settings.recursive && newText.isNotEmpty()) text += "\n$newText"
+            val newText = additions.filterNot { it.preventRecursion }.map { it.content }
+            if (settings.recursive && newText.isNotEmpty()) recurseBuffer += newText
             if (!settings.recursive || additions.none { !it.preventRecursion }) break
         }
         if (settings.minActivations > activated.size && depthSkew > 0) Unit

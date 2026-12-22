@@ -32,6 +32,17 @@ class UpstreamPromptConvertersTest {
         assertEquals(listOf("https://one/image.png", "https://two/image.png"), parts.filterIsInstance<JsonObject>().filter { it["type"]?.jsonPrimitive?.content == "image_url" }.map { it["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content })
     }
 
+    @Test fun `multimodal merge keeps user text that resembles a legacy media token`() {
+        val media = buildJsonObject { put("type", "image_url"); put("image_url", buildJsonObject { put("url", "https://example/image.png") }) }
+        val input = PromptMessage("user", JsonArray(listOf(
+            buildJsonObject { put("type", "text"); put("text", "literal __ST_MEDIA_0_1__") },
+            media,
+        )))
+        val parts = PromptConverters.mergeMessages(listOf(input)).single().content.jsonArray
+        assertTrue(parts.any { it is JsonObject && it["type"]?.jsonPrimitive?.content == "text" && it["text"]?.jsonPrimitive?.content == "literal __ST_MEDIA_0_1__" })
+        assertTrue(parts.any { it == media })
+    }
+
     @Test fun `squash merges adjacent unnamed system messages throughout the list and preserves exclusions`() {
         fun system(content: String, identifier: String? = null, name: String? = null) = PromptMessage("system", JsonPrimitive(content), name, extra = if (identifier == null) JsonObject(emptyMap()) else buildJsonObject { put("identifier", identifier) })
         val result = PromptConverters.squashSystemMessages(listOf(

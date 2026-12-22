@@ -1,5 +1,6 @@
 package com.stmini.core.engine.prompt
 
+import java.util.UUID
 import kotlinx.serialization.json.*
 
 /** A Chat Completions message with structured content and tool metadata preserved. */
@@ -35,6 +36,7 @@ object PromptConverters {
     /** SillyTavern mergeMessages, including strict, placeholders, single, tool and multimodal handling. */
     fun mergeMessages(input: List<PromptMessage>, names: PromptNames = PromptNames(), strict: Boolean = false,
                       placeholders: Boolean = false, single: Boolean = false, tools: Boolean = false): List<PromptMessage> {
+        val mediaPrefix = "__ST_MEDIA_${UUID.randomUUID()}_"
         val mediaTokens = linkedMapOf<String, JsonElement>()
         val converted = input.mapIndexed { messageIndex, original ->
             val message = original.copy()
@@ -42,7 +44,7 @@ object PromptConverters {
                 message.content.jsonArray.mapIndexedNotNull { partIndex, part ->
                     if (part is JsonObject && part["type"]?.jsonPrimitive?.contentOrNull == "text") text(part["text"] ?: JsonPrimitive(""))
                     else if (part is JsonObject && part["type"]?.jsonPrimitive?.contentOrNull in setOf("image_url", "video_url", "audio_url")) {
-                        val token = "__ST_MEDIA_${messageIndex}_${partIndex}__"
+                        val token = "${mediaPrefix}${messageIndex}_${partIndex}__"
                         mediaTokens[token] = part
                         token
                     } else null

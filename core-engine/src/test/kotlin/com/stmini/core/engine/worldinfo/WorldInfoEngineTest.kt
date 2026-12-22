@@ -130,6 +130,36 @@ class WorldInfoEngineTest {
         assertFalse(WorldInfoEngine().activate(listOf(prevented, dependent), listOf("start"), settings = settings).activated.map { it.uid }.contains("q"))
     }
 
+    @Test fun recursionBufferDoesNotReintroduceChatOutsideScanDepth() {
+        val a = entry("a", "launch", "branch")
+        val b = entry("b", "branch", "deeper branch")
+        val c = entry("c", "ancient_secret", "secret activated")
+        val result = WorldInfoEngine().activate(
+            listOf(a, b, c),
+            listOf("launch", "message two", "message three", "message four", "ancient_secret"),
+            settings = WorldInfoSettings(recursive = true, maxRecursionSteps = 5),
+            scanDepth = 1,
+        )
+        assertEquals(setOf("a", "b"), result.activated.map { it.uid }.toSet())
+    }
+
+    @Test fun minActivationsExpandsGlobalDepthButKeepsExplicitEntryDepthBounded() {
+        val bounded = entry("bounded", "older_only", "bounded", "scanDepth" to JsonPrimitive(1))
+        val expanded = entry("expanded", "ancient", "expanded")
+        val result = WorldInfoEngine().activate(
+            listOf(bounded, expanded), listOf("recent", "older_only", "ancient"),
+            settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 3),
+            scanDepth = 1,
+        )
+        assertEquals(listOf("expanded"), result.activated.map { it.uid })
+        assertTrue(result.recursionPasses >= 3)
+
+        assertTrue(WorldInfoEngine().activate(
+            listOf(expanded), listOf("recent", "middle", "ancient"),
+            settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 2), scanDepth = 2,
+        ).activated.isEmpty())
+    }
+
     @Test fun minActivationsScansOlderMessagesAndRespectsMaximumDepth() {
         val lore = entry("e", "ancient", "found")
         val result = WorldInfoEngine().activate(entries = listOf(lore), chat = listOf("recent", "ancient"), settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 2), scanDepth = 1)
