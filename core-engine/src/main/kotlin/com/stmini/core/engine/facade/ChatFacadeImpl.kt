@@ -8,6 +8,7 @@ import com.stmini.core.engine.group.GroupActivationStrategy as EngineGroupActiva
 import com.stmini.core.engine.macro.MacroContext
 import com.stmini.core.engine.macro.MacroEngine
 import com.stmini.core.engine.macro.MacroMessage
+import com.stmini.core.engine.memory.ChatMemoryHook
 import com.stmini.core.engine.prompt.AssembledPrompt
 import com.stmini.core.engine.prompt.OpenAiPreset
 import com.stmini.core.engine.prompt.OpenAiPresetParser
@@ -73,6 +74,7 @@ class ChatFacadeImpl(
     private val macroEngine: MacroEngine = MacroEngine(),
     private val worldInfoEngine: WorldInfoEngine = WorldInfoEngine(random = kotlin.random.Random.Default::nextDouble),
     private val groupActivator: GroupChatActivator = GroupChatActivator(kotlin.random.Random.Default),
+    private val memoryHook: ChatMemoryHook? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -304,9 +306,25 @@ class ChatFacadeImpl(
         try {
             _events.emit(ChatUiEvent.GenerationStarted(generation.requestId, chatId))
             _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, "", "")
-            val built = when (val result = buildPrompt(snapshot, null, speakerId ?: snapshot.summary.characterId)) {
+            var built = when (val result = buildPrompt(snapshot, null, speakerId ?: snapshot.summary.characterId)) {
                 is DomainResult.Err -> { finishFailure(generation, chatId, result.error); return }
                 is DomainResult.Ok -> result.value
+            }
+            val query = snapshot.messages.lastOrNull { it.role.equals("user", true) }?.text.orEmpty()
+            if (memoryHook != null && query.isNotBlank()) {
+                try {
+                    when (val recalled = memoryHook.recallContext(chatId, snapshot.summary.characterId, query)) {
+                        is DomainResult.Ok -> if (recalled.value.isNotBlank()) {
+                            val block = PromptMessage("system", JsonPrimitive("Relevant long-term memories\n${recalled.value}"))
+                            built = built.copy(assembled = built.assembled.copy(messages = listOf(block) + built.assembled.messages))
+                        }
+                        is DomainResult.Err -> System.err.println("Memory recall failed for ${chatId.value}: ${recalled.error.message}")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    System.err.println("Memory recall failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
+                }
             }
             val plan = when (val result = resolver.resolvePlan(PlanResolveRequest(sessionKey = chatId.value))) {
                 is DomainResult.Err -> { finishFailure(generation, chatId, result.error); return }
@@ -359,6 +377,15 @@ class ChatFacadeImpl(
                             updateActiveSession(chatId, saved.value)
                             _streamState.value = GenerationStreamState.Completed(generation.requestId, chatId, assistant.id)
                             _events.emit(ChatUiEvent.GenerationCompleted(generation.requestId, chatId, assistant.id))
+                            if (memoryHook != null) {
+                                try {
+                                    memoryHook.onTurnCompleted(chatId, saved.value.summary.characterId, saved.value)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Throwable) {
+                                    System.err.println("Post-turn memory distillation failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
+                                }
+                            }
                         }
                     }
                 }
