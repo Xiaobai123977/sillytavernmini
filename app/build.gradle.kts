@@ -32,6 +32,7 @@ dependencies {
     implementation(project(":core-storage"))
     implementation(project(":core-llm"))
     implementation(project(":core-runtime"))
+    implementation(libs.okhttp)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
@@ -44,4 +45,6 @@ dependencies {
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    androidTestImplementation("androidx.test:runner:1.3.0")
+    androidTestImplementation("junit:junit:4.13.2")
 }

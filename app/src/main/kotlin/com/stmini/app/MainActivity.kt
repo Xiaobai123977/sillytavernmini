@@ -9,8 +9,9 @@ import com.stmini.app.theme.StminiTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val container = (application as StminiApplication).container
         setContent {
-            StminiTheme { StminiNavGraph() }
+            StminiTheme { StminiNavGraph(container) }
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.stmini.app.di
 
+import com.stmini.app.webview.BlobUrlRegistry
+import com.stmini.app.webview.HeightReportTracker
+import com.stmini.app.webview.HOST_ORIGIN
+import com.stmini.app.webview.WebViewBridgeWire
 import com.stmini.core.model.*
 import kotlinx.coroutines.flow.flow
 import java.util.concurrent.atomic.AtomicInteger
@@ -65,9 +69,69 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
+    @Test
+    fun `webview factory binds independent epochs and closes native frame state`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-webview-runtime-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val revoked = mutableListOf<String>()
+            val runtime = container.createWebViewRuntime(revoked::add) { message, cause -> throw AssertionError(message, cause) }
+            val second = container.createWebViewRuntime({}) { message, cause -> throw AssertionError(message, cause) }
+            val session = runtime.session
+            val hook = container.runtimeEpochCoordinator.registerCleanupHook { epoch ->
+                runtime.blobs.revokeEpoch(epoch)
+                runtime.heights.revokeEpoch(epoch)
+            }
+            assertTrue(session.epoch != second.session.epoch)
+            val host = session.register(session.hostId, FrameKind.HOST, emptySet())
+            assertTrue(session.activate(host, HOST_ORIGIN))
+            val card = session.register(session.cardId("one"), FrameKind.MESSAGE_FRAME, setOf("xiaobai.context.get"))
+            session.installDocument(card, "first")
+            assertFalse(session.activate(card, HOST_ORIGIN))
+            assertTrue(session.activate(card, "null"))
+            assertFalse(session.activate(card, "null"))
+            fun authenticate(origin: String) = session.verifiedAuth(card, origin, JsonObject(card.binding() + ("sourceOrigin" to JsonPrimitive(origin))))
+            val initial = checkNotNull(authenticate("null"))
+            assertEquals(null, authenticate(HOST_ORIGIN))
+            fun call(method: String) = Json.parseToJsonElement("""{"requestId":"req","method":"$method","params":{}}""").jsonObject
+            val response = session.request(card, initial, call("xiaobai.context.get"))
+            assertEquals(BridgeResponseStatus.OK, response.status)
+            val approval = session.request(card, initial, call("test.permission"))
+            val wire = WebViewBridgeWire.encode(approval)
+            assertEquals("APPROVAL_REQUIRED", wire.getValue("status").jsonPrimitive.content)
+            assertNotNull(wire.getValue("approvalRequestId").jsonPrimitive.contentOrNull)
+            assertEquals(BridgeResponseStatus.PROTOCOL_ERROR, session.request(card, initial, JsonObject(emptyMap())).status)
+            assertEquals(null, WebViewBridgeWire.parse("{incomplete:"))
+
+            session.installDocument(card, "second")
+            assertEquals(null, authenticate("null"))
+            assertTrue(session.activate(card, "null"))
+            val current = checkNotNull(authenticate("null"))
+            assertEquals(initial.tokenGeneration + 1, current.tokenGeneration)
+            assertFalse(initial.frameToken == current.frameToken)
+            assertFalse(initial.windowProxyId == current.windowProxyId)
+            val raw = """{"requestId":"req","method":"xiaobai.context.get","params":{},"frameId":"${card.id}","scopeEpoch":${session.epoch}}""".toByteArray()
+            assertFalse(container.webViewBridge.handleAuthenticatedMessage(initial, raw).status == BridgeResponseStatus.OK)
+            session.remove(card.id)
+            assertEquals(BridgeResponseStatus.DENIED, container.webViewBridge.handleAuthenticatedMessage(current, raw).status)
+
+            val key = HeightReportTracker.Key(host.id, host.handle.tokenGeneration, session.epoch)
+            val report = HeightReportTracker.Report(key, 123, 1, 1)
+            assertNotNull(runtime.heights.accept(report))
+            val url = "blob:$HOST_ORIGIN/00000000-0000-4000-8000-000000000001"
+            assertTrue(runtime.blobs.register(BlobUrlRegistry.Entry(url, host.id, session.epoch, 1, 1)))
+            container.runtimeEpochCoordinator.revokeEpoch(session.epoch)
+            assertEquals(listOf(url), revoked)
+            assertNotNull(runtime.heights.accept(report))
+            assertEquals(0, container.extensionFacade.runtimeState.value.activeFrameCount)
+            hook.close()
+        } finally { directory.deleteRecursively() }
+    } }
+
     @Test
     fun `stscript host routes character preset group and chat facade commands`() = runBlocking { withTimeout(10_000) {
         val directory = Files.createTempDirectory("stmini-stscript-host-").toFile()

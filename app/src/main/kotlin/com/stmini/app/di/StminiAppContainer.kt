@@ -1,5 +1,12 @@
 package com.stmini.app.di
 
+import android.content.Context
+import android.util.Log
+import android.webkit.WebView
+import com.stmini.app.webview.BlobUrlRegistry
+import com.stmini.app.webview.HeightReportTracker
+import com.stmini.app.webview.NativeFrameSession
+import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.core.engine.facade.*
 import com.stmini.core.engine.memory.MemoryFacadeImpl
 import com.stmini.core.engine.memory.MemoryGardener
@@ -15,9 +22,10 @@ import com.stmini.core.storage.repository.*
 import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.*
 
-/** Explicit application composition root. Android-specific bindings can be added here later. */
+/** Explicit application composition root. */
 class StminiAppContainer(
     filesDirectory: File,
     modelConfigResolverOverride: ModelConfigResolver? = null,
@@ -178,7 +186,7 @@ class StminiAppContainer(
             }
         },
     ))
-    val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
+    val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
         if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
         else when (val response = xiaobaiXRouter.route(auth, request)) {
             else -> if (response.status == BridgeResponseStatus.OK) response.payload?.let { DomainResult.Ok(it) }
@@ -191,12 +199,31 @@ class StminiAppContainer(
     val stscriptExecutor = StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge)
     val runtimeEpochCoordinator = RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge)
 
+    private val webViewEpochs = AtomicLong()
+
+    fun createWebViewHost(context: Context): StminiWebViewHost = StminiWebViewHost(
+        WebView(context), extensionFacade, runtimeEpochCoordinator,
+        newSession = { revoke -> createWebViewRuntime(revoke) { message, error -> Log.e("StminiWebViewHost", message, error) } },
+        hostCapabilities = SAFE_READ_ONLY_CAPABILITIES,
+    )
+
+    internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {
+        val blobs = BlobUrlRegistry(revokeObjectUrl = revoke)
+        val heights = HeightReportTracker()
+        val session = NativeFrameSession(webViewBridge, webViewEpochs.incrementAndGet(), blobs, heights, log)
+        return StminiWebViewHost.HostRuntime(session, blobs, heights)
+    }
+
     fun recoverOnStartup() = blobStore.recoverOnStartup()
 
     private object SystemClock : Clock { override fun nowEpochMs(): Long = System.currentTimeMillis() }
     private object UuidIdGenerator : IdGenerator {
+        private val random = java.security.SecureRandom()
         override fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"
-        override fun nextToken(bytes: Int): String { require(bytes > 0); return ByteArray(bytes).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) } }
+        override fun nextToken(bytes: Int): String {
+            require(bytes > 0)
+            return ByteArray(bytes).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        }
     }
 
     companion object {

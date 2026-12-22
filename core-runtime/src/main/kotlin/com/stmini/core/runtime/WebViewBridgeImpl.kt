@@ -6,14 +6,16 @@ import kotlinx.serialization.json.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.SecureRandom
 
 class WebViewBridgeImpl(
     private val approvals: ExtensionApprovalStore,
     private val policyProvider: () -> BridgeSecurityPolicy = { BridgeSecurityPolicy.of() },
     private val idGenerator: IdGenerator = object : IdGenerator {
         private var n = 0L
+        private val random = SecureRandom()
         @Synchronized override fun nextId(prefix: String) = "$prefix-${++n}"
-        override fun nextToken(bytes: Int) = "token-${nextId("secure")}"
+        override fun nextToken(bytes: Int): String = ByteArray(bytes).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     },
     private val grantedCapabilities: (FrameRegistration) -> Set<String> = { emptySet() },
     private val handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Err(DomainError.Validation("unknown_method", "No bridge handler is installed")) },
@@ -86,12 +88,14 @@ class WebViewBridgeImpl(
     }
 
     fun rotateFrameToken(frameId: String): DomainResult<FrameHandle> {
-        synchronized(stateLock) {
+        val (handle, running) = synchronized(stateLock) {
             val frame = frames[frameId] ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
             val next = frame.handle.rotated(idGenerator.nextToken(), frame.spec.scopeEpoch)
             frame.handle = next
-            return DomainResult.Ok(next)
+            next to jobs.remove(JobKey(frame.spec.scopeEpoch, frameId))?.toList().orEmpty()
         }
+        running.forEach { it.cancel(CancellationException("Frame token rotated")) }
+        return DomainResult.Ok(handle)
     }
 
     override suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit> {
@@ -197,6 +201,8 @@ class WebViewBridgeImpl(
             when {
                 !currentCoroutineContext().isActive -> throw CancellationException("Bridge caller cancelled")
                 synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> { work.cancel(); response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") }
+                synchronized(stateLock) { frames[auth.frameId]?.handle?.tokenGeneration?.let { it != auth.tokenGeneration } == true } ->
+                    response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token rotated")
                 outcome == null -> { work.cancel(); response(request.requestId, BridgeResponseStatus.TIMEOUT, "Request timed out") }
                 outcome is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, outcome.value)
                 outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, if (synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs }) BridgeResponseStatus.EXPIRED_EPOCH else BridgeResponseStatus.INTERNAL_ERROR, errorCode = outcome.error.code, errorMessage = outcome.error.message)
@@ -208,6 +214,8 @@ class WebViewBridgeImpl(
             synchronized(stateLock) {
                 when {
                     epoch in revokedEpochs || epoch !in activeEpochs -> response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked")
+                    frames[auth.frameId]?.handle?.tokenGeneration?.let { it != auth.tokenGeneration } == true ->
+                        response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token rotated")
                     frames[auth.frameId]?.let { !it.closed && it.proxyId == auth.windowProxyId && it.handle.frameToken == auth.frameToken } != true -> response(request.requestId, BridgeResponseStatus.DENIED, "Frame was unregistered or rotated")
                     else -> throw cancel
                 }

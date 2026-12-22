@@ -275,6 +275,25 @@ class RuntimeImplementationsTest {
         }
     }
 
+    @Test fun tokenRotationCancelsInflightDispatch() = run {
+        withTimeout(10_000) {
+            val entered = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl(), grantedCapabilities = { setOf("read") }, handler = { _, _ ->
+                entered.complete(Unit)
+                try { awaitCancellation() } finally { cancelled.complete(Unit) }
+            })
+            val handle = (bridge.registerFrame(FrameRegistration.of("f", FrameKind.HOST, "https://host.test", 7)) as DomainResult.Ok).value
+            assertTrue(bridge.bindWindowProxy("f", "proxy"))
+            val auth = BridgeAuthContext.of("proxy", "default", "f", handle.frameToken, "https://host.test")
+            val request = async { bridge.handleAuthenticatedMessage(auth, message().toByteArray()) }
+            entered.await()
+            assertInstanceOf(DomainResult.Ok::class.java, bridge.rotateFrameToken("f"))
+            assertEquals(BridgeResponseStatus.EXPIRED_EPOCH, request.await().status)
+            cancelled.await()
+        }
+    }
+
     @Test fun tokenRotationBeforeDispatchAdmissionRejectsStaleAuth() = run {
         withTimeout(10_000) {
             val entered = CompletableDeferred<Unit>()

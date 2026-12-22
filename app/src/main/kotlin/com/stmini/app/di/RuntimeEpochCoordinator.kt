@@ -16,16 +16,20 @@ class RuntimeEpochCoordinator(
     private val hooks = cleanupHooks.toMutableList()
 
     @Synchronized
-    fun registerCleanupHook(hook: suspend (Long) -> Unit) {
+    fun registerCleanupHook(hook: suspend (Long) -> Unit): AutoCloseable {
         hooks += hook
+        return AutoCloseable { synchronized(this) { hooks.remove(hook) } }
     }
 
-    suspend fun revokeEpoch(epoch: String) {
-        val value = epoch.toLongOrNull() ?: throw IllegalArgumentException("Runtime epoch must be a numeric scope epoch")
-        bridge.revokeEpoch(value)
-        scopedVariables.revokeEpoch(value)
-        extensionDocuments.revokeEpoch(value)
-        contextBridge.revokeEpoch(value)
-        hooks.toList().forEach { it(value) }
+    suspend fun revokeEpoch(epoch: String) = revokeEpoch(
+        epoch.toLongOrNull() ?: throw IllegalArgumentException("Runtime epoch must be a numeric scope epoch"),
+    )
+
+    suspend fun revokeEpoch(epoch: Long) {
+        bridge.revokeEpoch(epoch)
+        scopedVariables.revokeEpoch(epoch)
+        extensionDocuments.revokeEpoch(epoch)
+        contextBridge.revokeEpoch(epoch)
+        synchronized(this) { hooks.toList() }.forEach { it(epoch) }
     }
 }

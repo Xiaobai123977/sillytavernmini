@@ -12,6 +12,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.feature.characters.CharactersPlaceholderScreen
 import com.stmini.app.feature.chat.ChatPlaceholderScreen
 import com.stmini.app.feature.resources.ResourcesPlaceholderScreen
@@ -27,7 +28,7 @@ private val primaryDestinations = listOf(
 )
 
 @Composable
-fun StminiNavGraph() {
+fun StminiNavGraph(container: StminiAppContainer) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -57,7 +58,7 @@ fun StminiNavGraph() {
             startDestination = "chat",
             modifier = Modifier.padding(padding),
         ) {
-            composable("chat") { ChatPlaceholderScreen() }
+            composable("chat") { ChatPlaceholderScreen(container) }
             composable("characters") { CharactersPlaceholderScreen() }
             composable("resources") { ResourcesPlaceholderScreen() }
             composable("settings") { SettingsPlaceholderScreen() }
