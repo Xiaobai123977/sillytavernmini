@@ -9,35 +9,52 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.zip.CRC32
-import java.util.zip.InflaterInputStream
-import java.util.zip.DeflaterOutputStream
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 
 class PngCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
         val chunks = parse(bytes)
-        var chara: ByteArray? = null
-        var ccv3: ByteArray? = null
-        for (chunk in chunks) if (chunk.type == "tEXt" || chunk.type == "iTXt") {
-            val text = textChunk(chunk.data) ?: continue
-            val key = text.first.lowercase()
-            val decoded = try { Base64.getDecoder().decode(text.second) } catch (_: Exception) { null } ?: continue
-            if (key == "chara") chara = decoded
-            if (key == "ccv3") ccv3 = decoded
+        var chara: Candidate? = null
+        var ccv3: Candidate? = null
+        for (chunk in chunks) {
+            if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
+            val text = textChunk(chunk.type, chunk.data) ?: continue
+            val decoded = runCatching { Base64.getDecoder().decode(text.second) }.getOrNull() ?: continue
+            val candidate = runCatching {
+                val document = RawJsonDocument.fromJsonString(decoded.toString(Charsets.UTF_8))
+                val validation = CardValidator.validate(document)
+                val version = validation.version ?: specVersion(document.root)
+                    ?: throw IllegalArgumentException(validation.error ?: "invalid card")
+                Candidate(document, decoded, version)
+            }.getOrNull() ?: continue
+            when (text.first.lowercase()) {
+                "chara" -> chara = candidate
+                "ccv3" -> ccv3 = candidate
+            }
         }
         val selected = ccv3 ?: chara ?: return validationError("missing_character_metadata")
-        val doc = RawJsonDocument.fromJsonString(selected.toString(Charsets.UTF_8))
-        val validation = CardValidator.validate(doc)
-        val detected = validation.version ?: specVersion(doc.root)
-        if (detected == null) validationError("invalid_card", validation.error ?: "invalid card")
-        else DomainResult.Ok(DecodedCard(doc, selected, CardContainerFormat.PNG, detected, fileName, originalContainer = bytes.copyOf()))
-    } catch (e: PngFormatException) { validationError(e.code, e.message ?: e.code) }
-      catch (e: Exception) { validationError("invalid_png", e.message ?: "invalid PNG") }
+        DomainResult.Ok(
+            DecodedCard(
+                selected.document,
+                selected.bytes,
+                CardContainerFormat.PNG,
+                selected.version,
+                fileName,
+                originalContainer = bytes.copyOf(),
+            ),
+        )
+    } catch (e: PngFormatException) {
+        validationError(e.code, e.message ?: e.code)
+    } catch (e: Exception) {
+        validationError("invalid_png", e.message ?: "invalid PNG")
+    }
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("png_container_missing")
         val chunks = parse(original).filter { chunk ->
             if (chunk.type != "tEXt" && chunk.type != "iTXt") return@filter true
-            val keyword = textChunk(chunk.data)?.first?.lowercase()
+            val keyword = textChunk(chunk.type, chunk.data)?.first?.lowercase()
             keyword != "chara" && keyword != "ccv3"
         }.toMutableList()
         val encoded = Base64.getEncoder().encodeToString(jsonBytes(card))
@@ -48,55 +65,117 @@ class PngCardCodec : CardCodec {
         if (end < 0) return validationError("png_missing_iend")
         chunks.addAll(end, metadata)
         DomainResult.Ok(write(chunks))
-    } catch (e: Exception) { validationError("invalid_png", e.message ?: "invalid PNG") }
+    } catch (e: PngFormatException) {
+        validationError(e.code, e.message ?: e.code)
+    } catch (e: Exception) {
+        validationError("invalid_png", e.message ?: "invalid PNG")
+    }
 
+    private data class Candidate(val document: RawJsonDocument, val bytes: ByteArray, val version: CardSpecVersion)
     private data class Chunk(val type: String, val data: ByteArray)
     private class PngFormatException(val code: String, message: String) : Exception(message)
 
     private fun parse(bytes: ByteArray): List<Chunk> {
         if (!isPng(bytes)) throw PngFormatException("invalid_png_signature", "invalid PNG signature")
-        val result = mutableListOf<Chunk>(); var p = 8; var sawEnd = false
-        while (p < bytes.size) {
-            if (bytes.size - p < 12) throw PngFormatException("truncated_png_chunk", "truncated PNG chunk")
-            val length = ByteBuffer.wrap(bytes, p, 4).order(ByteOrder.BIG_ENDIAN).int
-            if (length < 0 || length > bytes.size - p - 12) throw PngFormatException("png_chunk_bounds", "PNG chunk exceeds input")
-            val typeBytes = bytes.copyOfRange(p + 4, p + 8)
+        val result = mutableListOf<Chunk>()
+        var position = 8
+        var sawEnd = false
+        while (position < bytes.size) {
+            if (bytes.size - position < 12) throw PngFormatException("truncated_png_chunk", "truncated PNG chunk")
+            val length = ByteBuffer.wrap(bytes, position, 4).order(ByteOrder.BIG_ENDIAN).int
+            if (length < 0 || length > bytes.size - position - 12) throw PngFormatException("png_chunk_bounds", "PNG chunk exceeds input")
+            val typeBytes = bytes.copyOfRange(position + 4, position + 8)
             val type = typeBytes.toString(Charsets.ISO_8859_1)
-            val data = bytes.copyOfRange(p + 8, p + 8 + length)
-            val expected = ByteBuffer.wrap(bytes, p + 8 + length, 4).order(ByteOrder.BIG_ENDIAN).int
+            val data = bytes.copyOfRange(position + 8, position + 8 + length)
+            val expected = ByteBuffer.wrap(bytes, position + 8 + length, 4).order(ByteOrder.BIG_ENDIAN).int
             val crc = CRC32().apply { update(typeBytes); update(data) }.value.toInt()
             if (crc != expected) throw PngFormatException("png_crc_mismatch", "CRC mismatch in $type")
-            result += Chunk(type, data); p += length + 12
-            if (type == "IEND") { sawEnd = true; break }
+            result += Chunk(type, data)
+            position += length + 12
+            if (type == "IEND") {
+                sawEnd = true
+                break
+            }
         }
-        if (!sawEnd || p != bytes.size) throw PngFormatException("invalid_png_structure", "invalid PNG structure")
+        if (!sawEnd || position != bytes.size) throw PngFormatException("invalid_png_structure", "invalid PNG structure")
         return result
     }
 
-    private fun textChunk(data: ByteArray): Pair<String, String>? {
-        val zero = data.indexOf(0); if (zero <= 0) return null
-        if (data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1).length > 79) return null
-        return when {
-            data.size > zero + 3 && (data[zero + 1].toInt() == 0 || data[zero + 1].toInt() == 1) && data[zero + 2].toInt() == 0 -> {
-                var p = zero + 3
-                val langEnd = data.indexOfZero(p); if (langEnd < 0) return null; p = langEnd + 1
-                val translatedEnd = data.indexOfZero(p); if (translatedEnd < 0) return null; p = translatedEnd + 1
-                val payload = data.copyOfRange(p, data.size)
-                val out = if (data[zero + 1].toInt() == 1) inflate(payload) else payload
-                data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1) to out.toString(Charsets.UTF_8)
+    private fun textChunk(type: String, data: ByteArray): Pair<String, String>? {
+        val zero = data.indexOf(0)
+        if (zero <= 0) return null
+        if (data.copyOfRange(0, zero).size > 79) return null
+        val key = data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1)
+        if (type == "tEXt") {
+            return key to data.copyOfRange(zero + 1, data.size).toString(Charsets.ISO_8859_1)
+        }
+        if (type != "iTXt" || data.size <= zero + 2) return null
+        val compressed = data[zero + 1].toInt() and 0xff
+        val compressionMethod = data[zero + 2].toInt() and 0xff
+        if (compressed !in 0..1 || compressionMethod != 0) return null
+        var position = zero + 3
+        val languageEnd = data.indexOfZero(position)
+        if (languageEnd < 0) return null
+        position = languageEnd + 1
+        val translatedEnd = data.indexOfZero(position)
+        if (translatedEnd < 0) return null
+        position = translatedEnd + 1
+        val payload = data.copyOfRange(position, data.size)
+        val text = if (compressed == 1) inflate(payload) else payload
+        return key to text.toString(Charsets.UTF_8)
+    }
+
+    private fun ByteArray.indexOfZero(start: Int): Int {
+        for (index in start until size) if (this[index].toInt() == 0) return index
+        return -1
+    }
+
+    private fun inflate(data: ByteArray): ByteArray {
+        val inflater = Inflater()
+        inflater.setInput(data)
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        try {
+            while (!inflater.finished()) {
+                val count = try {
+                    inflater.inflate(buffer)
+                } catch (_: DataFormatException) {
+                    throw PngFormatException("invalid_itxt_compression", "invalid iTXt zlib stream")
+                }
+                if (count == 0) {
+                    if (inflater.needsDictionary() || inflater.needsInput()) {
+                        throw PngFormatException("invalid_itxt_compression", "incomplete iTXt zlib stream")
+                    }
+                } else {
+                    if (output.size().toLong() + count > MAX_ITXT_OUTPUT_BYTES) {
+                        throw PngFormatException("png_itxt_decompression_limit", "iTXt decompressed output exceeds 16 MiB")
+                    }
+                    output.write(buffer, 0, count)
+                }
             }
-            else -> data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1) to data.copyOfRange(zero + 1, data.size).toString(Charsets.ISO_8859_1)
+            return output.toByteArray()
+        } finally {
+            inflater.end()
         }
     }
-    private fun ByteArray.indexOfZero(start: Int): Int { for (i in start until size) if (this[i].toInt() == 0) return i; return -1 }
-    private fun inflate(data: ByteArray): ByteArray = InflaterInputStream(data.inputStream()).readBytes()
+
     private fun textData(key: String, value: String): ByteArray = (key + "\u0000" + value).toByteArray(Charsets.ISO_8859_1)
+
     private fun write(chunks: List<Chunk>): ByteArray {
-        val out = ByteArrayOutputStream(); out.write(SIGNATURE)
-        for (c in chunks) { val type = c.type.toByteArray(Charsets.ISO_8859_1); val len = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(c.data.size).array(); out.write(len); out.write(type); out.write(c.data); out.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(CRC32().apply { update(type); update(c.data) }.value.toInt()).array()) }
-        return out.toByteArray()
+        val output = ByteArrayOutputStream()
+        output.write(SIGNATURE)
+        for (chunk in chunks) {
+            val type = chunk.type.toByteArray(Charsets.ISO_8859_1)
+            output.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(chunk.data.size).array())
+            output.write(type)
+            output.write(chunk.data)
+            output.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(CRC32().apply { update(type); update(chunk.data) }.value.toInt()).array())
+        }
+        return output.toByteArray()
     }
+
     companion object {
+        private const val MAX_ITXT_OUTPUT_BYTES = 16L * 1024L * 1024L
         private val SIGNATURE = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
         fun isPng(bytes: ByteArray): Boolean = bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(SIGNATURE)
     }
