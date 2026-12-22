@@ -63,6 +63,7 @@ data class WorldInfoEntry(
     val matchCharacterDepthPrompt: Boolean = false,
     val matchScenario: Boolean = false,
     val matchCreatorNotes: Boolean = false,
+    val matchAuthorsNote: Boolean = false,
     val source: String = "",
     val raw: JsonObject = JsonObject(emptyMap()),
 )
@@ -86,12 +87,23 @@ object WorldInfoParser {
         }
         return values.mapNotNull { (mapUid, value) ->
             val o = value as? JsonObject ?: return@mapNotNull null
-            fun pick(vararg names: String): JsonElement? = names.firstNotNullOfOrNull { o[it] ?: o["extensions"]?.jsonObjectOrNull()?.get(it) }
+            fun pick(vararg names: String): JsonElement? = names.firstNotNullOfOrNull { name ->
+                o["extensions"]?.jsonObjectOrNull()?.get(name) ?: o[name]
+            }
             fun str(vararg names: String, default: String = ""): String = pick(*names)?.let { (it as? JsonPrimitive)?.contentOrNull } ?: default
             fun bool(vararg names: String, default: Boolean = false): Boolean = pick(*names)?.let { (it as? JsonPrimitive)?.booleanOrNull ?: (it as? JsonPrimitive)?.content?.toBooleanStrictOrNull() } ?: default
             fun int(vararg names: String, default: Int = 0): Int = pick(*names)?.jsonPrimitiveOrNull()?.content?.toDoubleOrNull()?.toInt() ?: default
             fun nullableInt(vararg names: String): Int? = pick(*names)?.jsonPrimitiveOrNull()?.content?.toDoubleOrNull()?.toInt()
             fun number(vararg names: String, default: Double = 0.0): Double = pick(*names)?.jsonPrimitiveOrNull()?.content?.toDoubleOrNull() ?: default
+            fun role(): String {
+                val value = pick("role")?.jsonPrimitiveOrNull()?.contentOrNull ?: return "system"
+                return when (value) {
+                    "0" -> "system"
+                    "1" -> "user"
+                    "2" -> "assistant"
+                    else -> value
+                }
+            }
             fun strings(vararg names: String): List<String> {
                 val item = pick(*names) ?: return emptyList()
                 return when (item) {
@@ -110,7 +122,7 @@ object WorldInfoParser {
                 uid = str("uid", "id", default = mapUid), key = strings("key", "keys"), secondaryKeys = strings("keysecondary", "secondary_keys"),
                 comment = str("comment", "name"), content = str("content", "entry"), constant = bool("constant"), selective = bool("selective"),
                 selectiveLogic = int("selectiveLogic", "selective_logic"), order = int("order", "insertion_order"),
-                position = WorldInfoPosition.parse(pick("position")), depth = int("depth", default = 4), role = str("role", default = "system"),
+                position = WorldInfoPosition.parse(pick("position")), depth = int("depth", default = 4), role = role(),
                 disabled = pick("disable")?.jsonPrimitiveOrNull()?.booleanOrNull ?: enabled?.not() ?: false,
                 probability = number("probability", default = 100.0), useProbability = bool("useProbability", "use_probability", default = true),
                 excludeRecursion = bool("excludeRecursion", "exclude_recursion"), preventRecursion = bool("preventRecursion", "prevent_recursion"), delayUntilRecursion = delayLevel,
@@ -122,7 +134,8 @@ object WorldInfoParser {
                 outletName = str("outletName", "outlet_name"), triggers = strings("triggers"),
                 matchPersonaDescription = bool("matchPersonaDescription", "match_persona_description"), matchCharacterDescription = bool("matchCharacterDescription", "match_character_description"),
                 matchCharacterPersonality = bool("matchCharacterPersonality", "match_character_personality"), matchCharacterDepthPrompt = bool("matchCharacterDepthPrompt", "match_character_depth_prompt"),
-                matchScenario = bool("matchScenario", "match_scenario"), matchCreatorNotes = bool("matchCreatorNotes", "match_creator_notes"), source = source, raw = o,
+                matchScenario = bool("matchScenario", "match_scenario"), matchCreatorNotes = bool("matchCreatorNotes", "match_creator_notes"),
+                matchAuthorsNote = bool("matchAuthorsNote", "match_authors_note"), source = source, raw = o,
             )
         }
     }

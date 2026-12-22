@@ -52,6 +52,14 @@ class WorldInfoEngineTest {
         }
     }
 
+    @Test fun mvuExtensionsOverridePositionAndNumericRoleUsesPromptRoleNames() {
+        val fixtureDir = generateSequence(Path.of("").toAbsolutePath()) { it.parent }.first { Files.exists(it.resolve("docs_archive/test_cards")) }.resolve("docs_archive/test_cards")
+        val parsed = WorldInfoParser.parse(RawJsonDocument.fromJsonString(Files.readString(fixtureDir.resolve("mvu_sample_card.json"))))
+        val depthEntries = parsed.filter { it.uid in setOf("1", "2", "3") }
+        assertEquals(3, depthEntries.size)
+        assertTrue(depthEntries.all { it.position == WorldInfoPosition.AT_DEPTH && it.role == "system" })
+    }
+
     @Test fun selectiveLogicImplementsAllFourModes() {
         fun run(logic: Int, secondaries: List<String>, text: String): Boolean {
             val e = entry("e", "primary", "hit", "selective" to JsonPrimitive(true), "selectiveLogic" to JsonPrimitive(logic), "keysecondary" to JsonArray(secondaries.map(::JsonPrimitive)))
@@ -61,6 +69,41 @@ class WorldInfoEngineTest {
         assertTrue(run(1, listOf("yes", "no"), "primary yes")); assertFalse(run(1, listOf("yes"), "primary yes"))
         assertTrue(run(2, listOf("yes", "no"), "primary")); assertFalse(run(2, listOf("yes"), "primary yes"))
         assertTrue(run(3, listOf("yes", "no"), "primary yes no")); assertFalse(run(3, listOf("yes", "no"), "primary yes"))
+    }
+
+    @Test fun globalAndEntryScanDepthLimitHistoryAndContextFlagsControlScanning() {
+        val tooOld = entry("old", "ancient", "old")
+        assertTrue(WorldInfoEngine().activate(listOf(tooOld), listOf("recent", "middle", "ancient"), scanDepth = 2).activated.isEmpty())
+        val perEntry = tooOld.copy(scanDepth = 3)
+        assertEquals("old", WorldInfoEngine().activate(listOf(perEntry), listOf("recent", "middle", "ancient"), scanDepth = 1).activated.single().uid)
+
+        val persona = entry("persona", "persona-term", "persona hit", "matchPersonaDescription" to JsonPrimitive(true))
+        val character = entry("character", "character-term", "character hit", "matchCharacterDescription" to JsonPrimitive(true))
+        val noFlag = entry("no-flag", "hidden-term", "hidden hit")
+        val result = WorldInfoEngine().activate(
+            listOf(persona, character, noFlag), emptyList(),
+            personaDescription = "persona-term", characterDescription = "character-term", scenario = "hidden-term",
+        )
+        assertEquals(setOf("persona", "character"), result.activated.map { it.uid }.toSet())
+    }
+
+    @Test fun delayLevelsAdvanceOnlyAfterAnEmptyPassAndGroupsExcludeEarlierActivations() {
+        val first = entry("first", "start", "seed", "group" to JsonPrimitive("shared"))
+        val next = entry("next", "seed", "branch")
+        val delayed = entry("delayed", "start", "late", "delayUntilRecursion" to JsonPrimitive(1))
+        val delayedResult = WorldInfoEngine().activate(
+            listOf(first, next, delayed), listOf("start"),
+            settings = WorldInfoSettings(recursive = true, maxRecursionSteps = 8),
+        )
+        assertEquals(listOf("first", "next", "delayed"), delayedResult.activated.map { it.uid })
+        assertTrue(delayedResult.recursionPasses >= 4)
+
+        val crossStep = entry("cross", "seed", "cross", "group" to JsonPrimitive("shared"))
+        val groupResult = WorldInfoEngine().activate(
+            listOf(first, crossStep), listOf("start"),
+            settings = WorldInfoSettings(recursive = true, maxRecursionSteps = 5),
+        )
+        assertEquals(listOf("first"), groupResult.activated.map { it.uid })
     }
 
     @Test fun regexCaseAndWholeWordMatching() {
@@ -89,9 +132,9 @@ class WorldInfoEngineTest {
 
     @Test fun minActivationsScansOlderMessagesAndRespectsMaximumDepth() {
         val lore = entry("e", "ancient", "found")
-        val result = WorldInfoEngine().activate(listOf(lore), listOf("recent", "ancient"), settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 2))
+        val result = WorldInfoEngine().activate(entries = listOf(lore), chat = listOf("recent", "ancient"), settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 2), scanDepth = 1)
         assertEquals("e", result.activated.single().uid)
-        assertTrue(WorldInfoEngine().activate(listOf(lore), listOf("recent", "ancient"), settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 1)).activated.isEmpty())
+        assertTrue(WorldInfoEngine().activate(listOf(lore), listOf("recent", "ancient"), settings = WorldInfoSettings(minActivations = 1, minActivationsDepthMax = 1), scanDepth = 1).activated.isEmpty())
     }
 
     @Test fun groupsOverrideWeightAndScoring() {

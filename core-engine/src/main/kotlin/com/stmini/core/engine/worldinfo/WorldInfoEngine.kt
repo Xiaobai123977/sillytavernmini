@@ -36,14 +36,39 @@ data class WorldInfoBuckets(
 )
 data class WorldInfoResult(val activated: List<WorldInfoEntry>, val buckets: WorldInfoBuckets, val timedState: WorldInfoTimedState, val recursionPasses: Int)
 
+data class WorldInfoActivationRequest(
+    val entries: List<WorldInfoEntry>,
+    val chat: List<String>,
+    val turn: Int = 0,
+    val settings: WorldInfoSettings = WorldInfoSettings(),
+    val timedState: WorldInfoTimedState = WorldInfoTimedState(),
+    val scanDepth: Int = 2,
+    val personaDescription: String = "",
+    val characterDescription: String = "",
+    val characterPersonality: String = "",
+    val scenario: String = "",
+    val creatorNotes: String = "",
+    val characterDepthPrompt: String = "",
+    val authorsNote: String = "",
+)
+
 /** Deterministic core of the SillyTavern World Info scan. */
 class WorldInfoEngine(
     private val random: () -> Double = { kotlin.random.Random.nextDouble() },
     private val tokenCounter: TokenCounter = TokenCounter { it.trim().split(Regex("\\s+")).count { token -> token.isNotEmpty() } },
 ) {
+    fun activate(request: WorldInfoActivationRequest): WorldInfoResult = activate(
+        request.entries, request.chat, request.turn, request.settings, request.timedState,
+        request.scanDepth, request.personaDescription, request.characterDescription,
+        request.characterPersonality, request.scenario, request.creatorNotes, request.characterDepthPrompt, request.authorsNote,
+    )
+
     fun activate(
         entries: List<WorldInfoEntry>, chat: List<String>, turn: Int = 0,
         settings: WorldInfoSettings = WorldInfoSettings(), timedState: WorldInfoTimedState = WorldInfoTimedState(),
+        scanDepth: Int = 2, personaDescription: String = "", characterDescription: String = "",
+        characterPersonality: String = "", scenario: String = "", creatorNotes: String = "",
+        characterDepthPrompt: String = "", authorsNote: String = "",
     ): WorldInfoResult {
         val ordered = entries.withIndex().sortedWith(compareByDescending<IndexedValue<WorldInfoEntry>> { it.value.order }.thenBy { it.index }).map { it.value }
         val initiallyText = chat.joinToString("\n")
@@ -61,9 +86,23 @@ class WorldInfoEngine(
         while (passes < maxPasses) {
             passes++
             val recursionPass = settings.recursive && passes > 1
-            val availableLevel = delayLevels.firstOrNull { it > level } ?: level
-            level = availableLevel
-            val scanText = chat.take((depthSkew + 1).coerceAtMost(chat.size)).joinToString("\n") + if (settings.recursive) "\n$text" else ""
+            val scanChat = chat.take((scanDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)).joinToString("\n")
+            val scanText = scanChat + if (settings.recursive) "\n$text" else ""
+            fun entryScanText(entry: WorldInfoEntry): String {
+                val effectiveDepth = entry.scanDepth ?: scanDepth
+                val history = chat.take((effectiveDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)).joinToString("\n")
+                return buildList {
+                    add(history)
+                    if (entry.matchPersonaDescription) add(personaDescription)
+                    if (entry.matchCharacterDescription) add(characterDescription)
+                    if (entry.matchCharacterPersonality) add(characterPersonality)
+                    if (entry.matchScenario) add(scenario)
+                    if (entry.matchCreatorNotes) add(creatorNotes)
+                    if (entry.matchCharacterDepthPrompt) add(characterDepthPrompt)
+                    if (entry.matchAuthorsNote) add(authorsNote)
+                    if (settings.recursive) add(text)
+                }.filter(String::isNotBlank).joinToString("\n")
+            }
             val candidates = ordered.filter { entry ->
                 val id = identity(entry)
                 if (id in activated || id in failedProbability || entry.disabled) return@filter false
@@ -78,8 +117,8 @@ class WorldInfoEngine(
                 if (entry.delayUntilRecursion > 0 && !sticky && (!recursionPass || entry.delayUntilRecursion > level)) return@filter false
                 if (entry.constant || sticky) return@filter true
                 if (entry.key.isEmpty()) return@filter false
-                if (entry.scanDepth != null && depthSkew > entry.scanDepth) return@filter false
-                val buffer = WorldInfoBuffer(scanText)
+                val entryText = entryScanText(entry)
+                val buffer = WorldInfoBuffer(entryText)
                 val primary = buffer.matchingKeyCount(entry.key, entry, settings.caseSensitive, settings.matchWholeWords)
                 if (primary == 0) return@filter false
                 if (!entry.selective || entry.secondaryKeys.isEmpty()) return@filter true
@@ -96,9 +135,14 @@ class WorldInfoEngine(
                     depthSkew++
                     continue
                 }
+                val nextDelay = delayLevels.firstOrNull { it > level }
+                if (nextDelay != null) {
+                    level = nextDelay
+                    continue
+                }
                 break
             }
-            filterGroups(candidates, scanText, settings)
+            filterGroups(candidates, scanText, settings, activated.values)
             val additions = mutableListOf<WorldInfoEntry>()
             for (entry in candidates) {
                 val id = identity(entry)
@@ -113,7 +157,14 @@ class WorldInfoEngine(
                 additions += entry
                 if (!entry.ignoreBudget) tokens += cost
             }
-            if (additions.isEmpty()) break
+            if (additions.isEmpty()) {
+                val nextDelay = delayLevels.firstOrNull { it > level }
+                if (nextDelay != null) {
+                    level = nextDelay
+                    continue
+                }
+                break
+            }
             val newText = additions.filterNot { it.preventRecursion }.joinToString("\n") { it.content }
             if (settings.recursive && newText.isNotEmpty()) text += "\n$newText"
             if (!settings.recursive || additions.none { !it.preventRecursion }) break
@@ -125,7 +176,9 @@ class WorldInfoEngine(
 
     private fun identity(entry: WorldInfoEntry) = "${entry.source}:${entry.uid}"
 
-    private fun filterGroups(candidates: MutableList<WorldInfoEntry>, text: String, settings: WorldInfoSettings) {
+    private fun filterGroups(candidates: MutableList<WorldInfoEntry>, text: String, settings: WorldInfoSettings, activated: Collection<WorldInfoEntry>) {
+        val alreadyGrouped = activated.flatMap { it.group.split(Regex(",\\s*")).filter(String::isNotBlank) }.toSet()
+        candidates.removeAll { candidate -> candidate.group.split(Regex(",\\s*")).any { it.isNotBlank() && it in alreadyGrouped } }
         val groups = candidates.filter { it.group.isNotBlank() }.flatMap { e -> e.group.split(Regex(",\\s*")).filter(String::isNotBlank).map { it to e } }.groupBy({ it.first }, { it.second })
         for ((_, members) in groups) {
             if (members.size < 2) continue
