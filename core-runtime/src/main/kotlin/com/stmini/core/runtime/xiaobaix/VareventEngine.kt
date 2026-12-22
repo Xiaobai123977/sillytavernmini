@@ -66,7 +66,7 @@ class VareventEngine {
         val result = mutableListOf<Evaluation>()
         for (block in blocks) {
             block.events.forEach { event ->
-                val unknown = event.actions.keys - setOf("display")
+                val unknown = event.actions.keys - setOf("display", "js_execute")
                 if (unknown.isNotEmpty()) {
                     return DomainResult.Err(DomainError.Validation(
                         "varevent_unsupported_action",
@@ -75,6 +75,7 @@ class VareventEngine {
                 }
             }
             for (event in block.events.asReversed()) {
+                if (event.actions["display"].isNullOrBlank() && event.actions["js_execute"].isNullOrBlank()) continue
                 val condition = event.condition
                 val matched = if (condition.isNullOrBlank()) true else try {
                     ConditionParser(condition, readPath).parse()

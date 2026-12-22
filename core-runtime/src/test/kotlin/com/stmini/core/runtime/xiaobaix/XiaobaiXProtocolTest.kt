@@ -66,7 +66,7 @@ class XiaobaiXProtocolTest {
         assertEquals(parsedEvents.blocks[1].events[1].actions["display"], winners.first { it.event.blockIndex == 1 }.display)
         assertEquals(parsedEvents.blocks[3].events[2].actions["display"], winners.first { it.event.blockIndex == 3 }.display)
         assertTrue(winners.none { it.event.blockIndex == 3 && it.event.id != parsedEvents.blocks[3].events[2].id })
-        val unsupportedAction = engine.evaluate(listOf(VareventEngine.EventDescriptor(0, "x", null, emptyList(), mapOf("js_execute" to "run()"), "js_execute: run()"))) { null }
+        val unsupportedAction = engine.evaluate(listOf(VareventEngine.EventDescriptor(0, "x", null, emptyList(), mapOf("unsupported" to "run()"), "unsupported: run()"))) { null }
         assertTrue(unsupportedAction is DomainResult.Err && unsupportedAction.error.code == "varevent_unsupported_action")
 
         val rawState = XiaobaiVarResolver.parseYaml("""状态栏:
@@ -122,6 +122,44 @@ class XiaobaiXProtocolTest {
         assertEquals(1, bridge.unregisterFrame("frame"))
     }
 
+    @Test fun contextBridgePreservesInterruptedHeadOnRecreation() = run {
+        val firstDeliveryEntered = CompletableDeferred<Unit>()
+        val firstAttempt = java.util.concurrent.atomic.AtomicBoolean(true)
+        val delivered = mutableListOf<Long>()
+        val bridge = XiaobaiContextBridge(maxPendingPerFrame = 8) { _, event ->
+            if (event.sequence == 1L && firstAttempt.compareAndSet(true, false)) {
+                firstDeliveryEntered.complete(Unit)
+                CompletableDeferred<Unit>().await()
+            }
+            delivered += event.sequence
+        }
+        bridge.registerFrame("frame", 21)
+        assertTrue(bridge.publish("frame", 21, "message_updated"))
+        assertTrue(bridge.publish("frame", 21, "variables_updated"))
+        val scope = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext)
+        val draining = scope.async { bridge.markReady("frame", 21) }
+        firstDeliveryEntered.await()
+        bridge.markRecreating("frame", 21)
+        draining.join()
+        assertEquals(2, bridge.pendingCount("frame", 21))
+
+        assertEquals(2, bridge.markReady("frame", 21))
+        assertEquals(listOf(1L, 2L), delivered)
+        assertEquals(0, bridge.pendingCount("frame", 21))
+    }
+
+    @Test fun vareventSkipsMatchingNoOpAndKeepsEarlierVisibleEvent() = run {
+        val engine = VareventEngine()
+        val events = listOf(
+            VareventEngine.EventDescriptor(0, "visible", "true", emptyList(), mapOf("display" to "Visible"), "display: Visible"),
+            VareventEngine.EventDescriptor(1, "noop", "true", emptyList(), mapOf("display" to "  ", "js_execute" to ""), "display: blank, js_execute: blank"),
+        )
+        val result = engine.evaluate(events) { null }
+        assertTrue(result is DomainResult.Ok<*>)
+        assertEquals("Visible", (result as DomainResult.Ok).value.single().display)
+        assertEquals("visible", result.value.single().event.id)
+    }
+
     @Test fun contextBridgeCancelsInflightDrainAcrossUnregisterAndReregistration() = run {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -136,8 +174,8 @@ class XiaobaiXProtocolTest {
         assertTrue(bridge.publish("frame", 20, "variables_updated"))
         val draining = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).async { bridge.markReady("frame", 20) }
         entered.await()
-        assertEquals(1, bridge.pendingCount("frame", 20))
-        assertEquals(1, bridge.unregisterFrame("frame"))
+        assertEquals(2, bridge.pendingCount("frame", 20))
+        assertEquals(2, bridge.unregisterFrame("frame"))
         bridge.registerFrame("frame", 20)
         release.complete(Unit)
         draining.await()

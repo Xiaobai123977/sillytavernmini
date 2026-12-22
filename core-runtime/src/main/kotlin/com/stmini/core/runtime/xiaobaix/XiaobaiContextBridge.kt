@@ -103,7 +103,7 @@ class XiaobaiContextBridge(
                 val event = synchronized(lock) {
                     val state = frames[key]
                     if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
-                    state.pending.pollFirst() ?: run { state.draining = false; state.job = null; return }
+                    state.pending.peekFirst() ?: run { state.draining = false; state.job = null; return }
                 }
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
@@ -114,7 +114,9 @@ class XiaobaiContextBridge(
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
                     val state = frames[key]
-                    if (state !== expectedState || state.generation != generation || !state.active) return
+                    if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
+                    check(state.pending.peekFirst() === event) { "XiaobaiX pending event head changed during delivery" }
+                    state.pending.removeFirst()
                 }
             }
         } finally {
