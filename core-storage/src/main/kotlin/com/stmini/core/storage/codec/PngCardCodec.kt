@@ -27,8 +27,9 @@ class PngCardCodec : CardCodec {
         val selected = ccv3 ?: chara ?: return validationError("missing_character_metadata")
         val doc = RawJsonDocument.fromJsonString(selected.toString(Charsets.UTF_8))
         val validation = CardValidator.validate(doc)
-        if (!validation.valid) validationError("invalid_card", validation.error ?: "invalid card")
-        else DomainResult.Ok(DecodedCard(doc, selected, CardContainerFormat.PNG, validation.version!!, fileName, originalContainer = bytes.copyOf()))
+        val detected = validation.version ?: specVersion(doc.root)
+        if (detected == null) validationError("invalid_card", validation.error ?: "invalid card")
+        else DomainResult.Ok(DecodedCard(doc, selected, CardContainerFormat.PNG, detected, fileName, originalContainer = bytes.copyOf()))
     } catch (e: PngFormatException) { validationError(e.code, e.message ?: e.code) }
       catch (e: Exception) { validationError("invalid_png", e.message ?: "invalid PNG") }
 

@@ -21,11 +21,12 @@ object CardValidator {
         val d = o["data"] as? JsonObject ?: return false
         val fields = listOf("name", "description", "personality", "scenario", "first_mes", "mes_example", "creator_notes", "system_prompt", "post_history_instructions", "alternate_greetings", "tags", "creator", "character_version", "extensions")
         if (!fields.all(d::containsKey)) return false
-        if (d["alternate_greetings"] !is JsonArray || d["tags"] !is JsonArray || d["extensions"] !is JsonObject) return false
+        if (d["alternate_greetings"] !is JsonArray || d["tags"] !is JsonArray || !isJsObject(d["extensions"])) return false
         val book = d["character_book"] ?: return true
         val b = book as? JsonObject ?: return false
-        return listOf("extensions", "entries").all(b::containsKey) && b["entries"] is JsonArray && b["extensions"] is JsonObject
+        return listOf("extensions", "entries").all(b::containsKey) && b["entries"] is JsonArray && isJsObject(b["extensions"])
     }
+    private fun isJsObject(element: kotlinx.serialization.json.JsonElement?): Boolean = element is JsonObject || element is kotlinx.serialization.json.JsonNull
     private fun v3(o: JsonObject): Boolean {
         if ((o["spec"] as? JsonPrimitive)?.content != "chara_card_v3") return false
         val v = (o["spec_version"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: return false

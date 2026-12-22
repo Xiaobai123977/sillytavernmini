@@ -10,8 +10,9 @@ class JsonCardCodec : CardCodec {
         val raw = bytes.copyOf()
         val doc = RawJsonDocument.fromJsonString(raw.toString(Charsets.UTF_8))
         val validation = CardValidator.validate(doc)
-        if (!validation.valid) validationError("invalid_card", validation.error ?: "invalid card")
-        else DomainResult.Ok(DecodedCard(doc, raw, CardContainerFormat.JSON, validation.version!!, fileName))
+        val detected = validation.version ?: specVersion(doc.root)
+        if (detected == null) validationError("invalid_card", validation.error ?: "invalid card")
+        else DomainResult.Ok(DecodedCard(doc, raw, CardContainerFormat.JSON, detected, fileName))
     } catch (e: Exception) { validationError("invalid_json", e.message ?: "invalid JSON") }
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = DomainResult.Ok(

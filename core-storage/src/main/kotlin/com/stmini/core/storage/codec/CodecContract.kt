@@ -25,6 +25,7 @@ data class DecodedCard(
     val byafPrimaryCharacterPath: String? = null
 ) {
     val rawJsonDocument: RawJsonDocument get() = rawJson
+    fun withDocument(document: RawJsonDocument): DecodedCard = copy(rawJson = document, rawJsonBytes = document.root.toString().toByteArray(Charsets.UTF_8))
 }
 
 data class CardValidationResult(val valid: Boolean, val version: CardSpecVersion? = null, val error: String? = null)
