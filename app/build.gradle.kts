@@ -31,6 +31,7 @@ dependencies {
     implementation(project(":core-engine"))
     implementation(project(":core-storage"))
     implementation(project(":core-llm"))
+    implementation(project(":core-runtime"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)

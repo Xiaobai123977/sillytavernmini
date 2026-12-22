@@ -9,6 +9,32 @@ import com.stmini.core.engine.facade.CharacterFacadeImpl
 import com.stmini.core.engine.facade.ChatFacadeImpl
 import com.stmini.core.engine.facade.GroupFacadeImpl
 import com.stmini.core.engine.facade.ResourceFacadeImpl
+import com.stmini.core.engine.memory.MemoryFacadeImpl
+import com.stmini.core.engine.memory.RecallCoordinator
+import com.stmini.core.engine.stscript.StscriptExecutor
+import com.stmini.core.llm.OkHttpEmbeddingClient
+import com.stmini.core.model.EmbeddingClient
+import com.stmini.core.model.ExtensionFacade
+import com.stmini.core.model.MemoryFacade
+import com.stmini.core.model.ChatMemoryAtomicCoordinator
+import com.stmini.core.model.RawJsonDocument
+import com.stmini.core.model.DomainResult
+import com.stmini.core.model.DomainError
+import com.stmini.core.model.BridgeAuthContext
+import com.stmini.core.model.BridgeRequestEnvelope
+import com.stmini.core.runtime.ExtensionApprovalStoreImpl
+import com.stmini.core.runtime.ExtensionDocumentStoreImpl
+import com.stmini.core.runtime.ExtensionFacadeImpl
+import com.stmini.core.runtime.ScopedVariableRepositoryImpl
+import com.stmini.core.runtime.WebViewBridgeImpl
+import com.stmini.core.runtime.tavernhelper.TavernHelperRouter
+import com.stmini.core.runtime.tavernhelper.TavernVariableService
+import com.stmini.core.runtime.xiaobaix.XiaobaiXRouter
+import com.stmini.core.storage.memory.JvmChatMemoryAtomicCoordinator
+import com.stmini.core.storage.memory.JvmDerivedVectorIndex
+import com.stmini.core.storage.memory.JvmMemoryStore
+import com.stmini.core.model.CapabilityUnsupportedError
+import com.stmini.core.model.BridgeResponseStatus
 import com.stmini.core.storage.repository.JvmAssetTransactionRunner
 import com.stmini.core.model.AiConfigRepository
 import com.stmini.core.model.AiGatewayFacade
@@ -77,10 +103,42 @@ class StminiAppContainer(filesDirectory: File) {
     )
     val groupFacade: GroupFacade = GroupFacadeImpl(groupRepository)
     val aiGatewayFacade: AiGatewayFacade = AiGatewayFacadeImpl(aiConfigRepository, requestLogRepository, modelConfigResolver, llmClient)
+    val memoryStore = JvmMemoryStore(blobStore, assetTransactionRunner, clock)
+    val vectorIndex = JvmDerivedVectorIndex(File(filesDirectory, "memory/vectors.json"))
+    val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock, privateRequestFilter = privateRequestFilter)
+    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex)
+    val memoryFacade: MemoryFacade = MemoryFacadeImpl(memoryStore, recallCoordinator, clock, ids)
+    val chatMemoryAtomicCoordinator: ChatMemoryAtomicCoordinator = JvmChatMemoryAtomicCoordinator(chatRepository, memoryStore, assetTransactionRunner)
+
     val chatFacade: ChatFacade = ChatFacadeImpl(
         characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
+        memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
     )
+
+    val extensionApprovalStore = ExtensionApprovalStoreImpl()
+    val scopedVariableRepository = ScopedVariableRepositoryImpl()
+    val extensionDocumentStore = ExtensionDocumentStoreImpl()
+    val tavernVariableService = TavernVariableService(scopedVariableRepository, chatRepository)
+    val tavernHelperRouter = TavernHelperRouter(variables = tavernVariableService)
+    val xiaobaiXRouter = XiaobaiXRouter(mapOf(
+        "xiaobai.context.get" to { DomainResult.Ok(RawJsonDocument.empty()) },
+        "xiaobai.state.get" to { DomainResult.Ok(RawJsonDocument.empty()) },
+    ))
+    val webViewBridge = WebViewBridgeImpl(
+        extensionApprovalStore,
+        grantedCapabilities = { setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get") },
+        handler = { auth: BridgeAuthContext, request: BridgeRequestEnvelope ->
+        if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
+        else {
+            val response = xiaobaiXRouter.route(auth, request)
+            val payload = response.payload
+            if (response.status == BridgeResponseStatus.OK && payload != null) DomainResult.Ok(payload)
+            else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
+        }
+    })
+    val extensionFacade: ExtensionFacade = ExtensionFacadeImpl(webViewBridge, extensionApprovalStore)
+    val stscriptExecutor = StscriptExecutor(scopedVariableRepository)
 
     fun recoverOnStartup() = blobStore.recoverOnStartup()
 
