@@ -28,6 +28,7 @@ android {
 
 dependencies {
     implementation(project(":core-model"))
+    implementation(project(":core-engine"))
     implementation(project(":core-storage"))
     implementation(project(":core-llm"))
     implementation(platform(libs.androidx.compose.bom))
