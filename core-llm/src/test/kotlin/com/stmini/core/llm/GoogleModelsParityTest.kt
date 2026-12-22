@@ -60,6 +60,16 @@ class GoogleModelsParityTest {
         assertTrue(malformed is DomainResult.Err)
     }
 
+    @Test fun rejectsNumericAndBooleanModelNames() = runBlocking {
+        val url = server.url("/v1beta").toString()
+        listOf("17", "true").forEach { name ->
+            server.enqueue(MockResponse().setBody("""{"models":[{"name":$name,"supportedGenerationMethods":["generateContent"]}]}"""))
+            val result = runCatching { GoogleModels.fetch(url, okhttp3.OkHttpClient()) }
+            assertTrue(result.isFailure, "Expected model name $name to be rejected")
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("name"))
+        }
+        assertEquals(2, server.requestCount)
+    }
     @Test fun rejectsNumericAndBooleanNextPageTokens() = runBlocking {
         val url = server.url("/v1beta").toString()
         listOf("17", "true").forEach { token ->

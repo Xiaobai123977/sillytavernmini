@@ -12,12 +12,19 @@ class TestSecretStore : SecretStore {
     val failPutRefs = mutableSetOf<String>()
     val failDeleteRefs = mutableSetOf<String>()
     val failDeleteAfterRemoveRefs = mutableSetOf<String>()
+    val failPutAfterWriteRefs = mutableSetOf<String>()
+    val failPutAfterWriteOnceRefs = mutableSetOf<String>()
     val operations = mutableListOf<String>()
     override suspend fun get(ref: String) = values[ref]
     override suspend fun put(ref: String, secret: SecretMaterial) {
         operations += "put:$ref"
         if (failPut || ref in failPutRefs) error("put failed for $ref")
         values[ref] = secret
+        if (ref in failPutAfterWriteOnceRefs) {
+            failPutAfterWriteOnceRefs.remove(ref)
+            error("put failed after write for $ref")
+        }
+        if (ref in failPutAfterWriteRefs) error("put failed after write for $ref")
     }
     override suspend fun delete(ref: String) {
         operations += "delete:$ref"
@@ -35,6 +42,104 @@ fun pool(id: String = "pool1", providerId: String = "p1", model: String = "model
     AiPoolEntry.of(PoolEntryId(id), ProviderId(providerId), model, model, priority = 0)
 
 class JvmRepositoriesTest {
+    @Test fun saveProviderRestoresSecretWhenPutMutatesThenThrows() = runBlocking {
+        val store = TestSecretStore()
+        val config = provider()
+        store.values[config.secretRef] = SecretMaterial.of("old-key")
+        val repository = JvmAiConfigRepository(store, listOf(config))
+        store.failPutAfterWriteOnceRefs += config.secretRef
+
+        val result = repository.saveProvider(config, SecretUpdate.Set(SecretMaterial.of("new-key")))
+
+        assertEquals("config_save_failed", (result as DomainResult.Err).error.code)
+        assertEquals("old-key", store.values[config.secretRef]?.unsafeReveal())
+        assertEquals(listOf("put:${config.secretRef}", "put:${config.secretRef}"), store.operations)
+    }
+
+    @Test fun saveProviderReportsSecretRollbackFailure() = runBlocking {
+        val store = TestSecretStore()
+        val config = provider()
+        store.values[config.secretRef] = SecretMaterial.of("old-key")
+        val repository = JvmAiConfigRepository(store, listOf(config))
+        store.failPutAfterWriteRefs += config.secretRef
+
+        val result = repository.saveProvider(config, SecretUpdate.Set(SecretMaterial.of("new-key")))
+        val error = (result as DomainResult.Err).error
+
+        assertEquals("secret_rollback_failed", error.code)
+        assertTrue(error.message.contains("put failed after write for ${config.secretRef}"))
+        assertTrue(error.message.contains("Manual secret-store recovery"))
+        assertEquals("old-key", store.values[config.secretRef]?.unsafeReveal())
+    }
+
+    @Test fun savePoolEntryRestoresSecretWhenPutMutatesThenThrows() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        val entry = AiPoolEntry.of(PoolEntryId("pool1"), p.id, "model", "model", priority = 0, overrideSecretRef = "override-pool", hasOverrideApiKey = true)
+        store.values[entry.overrideSecretRef!!] = SecretMaterial.of("old-override")
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        store.failPutAfterWriteOnceRefs += entry.overrideSecretRef!!
+
+        val result = repository.savePoolEntry(entry, SecretUpdate.Set(SecretMaterial.of("new-override")))
+
+        assertEquals("pool_entry_save_failed", (result as DomainResult.Err).error.code)
+        assertEquals("old-override", store.values[entry.overrideSecretRef!!]?.unsafeReveal())
+        assertEquals(listOf("put:${entry.overrideSecretRef}", "put:${entry.overrideSecretRef}"), store.operations)
+    }
+
+    @Test fun savePoolEntryReportsSecretRollbackFailure() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        val entry = AiPoolEntry.of(PoolEntryId("pool1"), p.id, "model", "model", priority = 0, overrideSecretRef = "override-pool", hasOverrideApiKey = true)
+        store.values[entry.overrideSecretRef!!] = SecretMaterial.of("old-override")
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        store.failPutAfterWriteRefs += entry.overrideSecretRef!!
+
+        val result = repository.savePoolEntry(entry, SecretUpdate.Set(SecretMaterial.of("new-override")))
+        val error = (result as DomainResult.Err).error
+
+        assertEquals("secret_rollback_failed", error.code)
+        assertTrue(error.message.contains("put failed after write for ${entry.overrideSecretRef}"))
+        assertTrue(error.message.contains("Manual secret-store recovery"))
+        assertEquals("old-override", store.values[entry.overrideSecretRef!!]?.unsafeReveal())
+    }
+
+    @Test fun deletePoolEntryRestoresSecretWhenDeleteMutatesThenThrows() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        val entry = AiPoolEntry.of(PoolEntryId("pool1"), p.id, "model", "model", priority = 0, overrideSecretRef = "override-pool", hasOverrideApiKey = true)
+        store.values[entry.overrideSecretRef!!] = SecretMaterial.of("override-key")
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        store.failDeleteAfterRemoveRefs += entry.overrideSecretRef!!
+
+        val result = repository.deletePoolEntry(entry.id)
+
+        assertEquals("secret_cleanup_failed", (result as DomainResult.Err).error.code)
+        assertEquals(1, repository.poolEntries.value.size)
+        assertEquals("override-key", store.values[entry.overrideSecretRef!!]?.unsafeReveal())
+        assertEquals(listOf("delete:${entry.overrideSecretRef}", "put:${entry.overrideSecretRef}"), store.operations)
+    }
+
+    @Test fun deletePoolEntryReportsSecretRollbackFailure() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        val entry = AiPoolEntry.of(PoolEntryId("pool1"), p.id, "model", "model", priority = 0, overrideSecretRef = "override-pool", hasOverrideApiKey = true)
+        store.values[entry.overrideSecretRef!!] = SecretMaterial.of("override-key")
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        store.failDeleteAfterRemoveRefs += entry.overrideSecretRef!!
+        store.failPutRefs += entry.overrideSecretRef!!
+
+        val result = repository.deletePoolEntry(entry.id)
+        val error = (result as DomainResult.Err).error
+
+        assertEquals("secret_cleanup_rollback_failed", error.code)
+        assertTrue(error.message.contains(entry.overrideSecretRef!!))
+        assertTrue(error.message.contains("put failed for ${entry.overrideSecretRef}"))
+        assertTrue(error.message.contains("Manual secret-store recovery"))
+        assertEquals(1, repository.poolEntries.value.size)
+        assertNull(store.values[entry.overrideSecretRef!!])
+    }
+
     @Test fun saveProviderWritesSecretAndRollbackOnSecretFailure() = runBlocking {
         val store = TestSecretStore()
         val repository = JvmAiConfigRepository(store)

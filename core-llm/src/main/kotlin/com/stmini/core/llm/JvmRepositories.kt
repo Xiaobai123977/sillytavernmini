@@ -32,18 +32,40 @@ class JvmAiConfigRepository(
     override suspend fun saveProvider(config: AiProviderConfig, secretUpdate: SecretUpdate): DomainResult<AiProviderConfig> = lock.withLock {
         val old = providerState.value.firstOrNull { it.id == config.id }
         val oldSecret = old?.let { secretStore.get(it.secretRef) }
-        var secretWritten = false
+        val secretNeedsCompensation = secretUpdate !is SecretUpdate.Keep
         try {
             when (secretUpdate) {
                 SecretUpdate.Keep -> Unit
-                is SecretUpdate.Set -> { secretStore.put(config.secretRef, secretUpdate.secret); secretWritten = true }
-                SecretUpdate.Clear -> { secretStore.delete(config.secretRef); secretWritten = true }
+                is SecretUpdate.Set -> secretStore.put(config.secretRef, secretUpdate.secret)
+                SecretUpdate.Clear -> secretStore.delete(config.secretRef)
             }
             providerState.value = providerState.value.filterNot { it.id == config.id } + config
             DomainResult.Ok(config)
         } catch (failure: Throwable) {
-            if (secretWritten) compensateSecret(config.secretRef, secretUpdate, oldSecret)
-            DomainResult.Err(DomainError.IntegrityFailed("config_save_failed", failure.message ?: "Unable to save provider"))
+            val rollbackFailure = if (secretNeedsCompensation) {
+                runCatching { restoreSecret(config.secretRef, oldSecret) }.exceptionOrNull()
+            } else {
+                null
+            }
+            if (rollbackFailure != null) {
+                DomainResult.Err(
+                    DomainError.IntegrityFailed(
+                        "secret_rollback_failed",
+                        secretRollbackFailureMessage(
+                            failure,
+                            rollbackFailure,
+                            listOfNotNull(oldSecret, (secretUpdate as? SecretUpdate.Set)?.secret),
+                        ),
+                    ),
+                )
+            } else {
+                DomainResult.Err(
+                    DomainError.IntegrityFailed(
+                        "config_save_failed",
+                        safeFailureDetail(failure, listOfNotNull(oldSecret, (secretUpdate as? SecretUpdate.Set)?.secret)),
+                    ),
+                )
+            }
         }
     }
 
@@ -119,31 +141,78 @@ class JvmAiConfigRepository(
         val old = poolState.value.firstOrNull { it.id == entry.id }
         val ref = entry.overrideSecretRef ?: old?.overrideSecretRef
         val oldSecret = ref?.let { secretStore.get(it) }
-        var secretWritten = false
+        val secretNeedsCompensation = overrideSecretUpdate !is SecretUpdate.Keep && ref != null
         try {
             when (overrideSecretUpdate) {
                 SecretUpdate.Keep -> Unit
-                is SecretUpdate.Set -> if (ref == null) throw IllegalArgumentException("overrideSecretRef is required") else { secretStore.put(ref, overrideSecretUpdate.secret); secretWritten = true }
-                SecretUpdate.Clear -> if (ref != null) { secretStore.delete(ref); secretWritten = true }
+                is SecretUpdate.Set -> if (ref == null) throw IllegalArgumentException("overrideSecretRef is required") else secretStore.put(ref, overrideSecretUpdate.secret)
+                SecretUpdate.Clear -> if (ref != null) secretStore.delete(ref)
             }
             poolState.value = poolState.value.filterNot { it.id == entry.id } + entry
             DomainResult.Ok(entry)
         } catch (failure: Throwable) {
-            if (ref != null && secretWritten) compensateSecret(ref, overrideSecretUpdate, oldSecret)
-            DomainResult.Err(DomainError.IntegrityFailed("pool_entry_save_failed", failure.message ?: "Unable to save pool entry"))
+            val rollbackFailure = if (secretNeedsCompensation) {
+                runCatching { restoreSecret(ref, oldSecret) }.exceptionOrNull()
+            } else {
+                null
+            }
+            if (rollbackFailure != null) {
+                DomainResult.Err(
+                    DomainError.IntegrityFailed(
+                        "secret_rollback_failed",
+                        secretRollbackFailureMessage(
+                            failure,
+                            rollbackFailure,
+                            listOfNotNull(oldSecret, (overrideSecretUpdate as? SecretUpdate.Set)?.secret),
+                        ),
+                    ),
+                )
+            } else {
+                DomainResult.Err(
+                    DomainError.IntegrityFailed(
+                        "pool_entry_save_failed",
+                        safeFailureDetail(failure, listOfNotNull(oldSecret, (overrideSecretUpdate as? SecretUpdate.Set)?.secret)),
+                    ),
+                )
+            }
         }
     }
 
     override suspend fun deletePoolEntry(id: PoolEntryId): DomainResult<Unit> = lock.withLock {
         val old = poolState.value.firstOrNull { it.id == id }
             ?: return@withLock DomainResult.Err(DomainError.NotFound("poolEntry", id.value, "Pool entry not found"))
+        val oldPool = poolState.value
+        val overrideSecretRef = old.overrideSecretRef
+        val oldSecret = overrideSecretRef?.let { secretStore.get(it) }
         try {
-            poolState.value = poolState.value.filterNot { it.id == id }
-            old.overrideSecretRef?.let { secretStore.delete(it) }
+            poolState.value = oldPool.filterNot { it.id == id }
+            overrideSecretRef?.let { secretStore.delete(it) }
             DomainResult.Ok(Unit)
         } catch (failure: Throwable) {
-            poolState.value = poolState.value + old
-            DomainResult.Err(DomainError.IntegrityFailed("secret_cleanup_failed", failure.message ?: "Unable to clean up pool entry secret"))
+            val rollbackFailures = ArrayList<String>()
+            try {
+                poolState.value = oldPool
+            } catch (rollbackFailure: Throwable) {
+                rollbackFailures += "pool entry state: ${safeFailureDetail(rollbackFailure, listOfNotNull(oldSecret))}"
+            }
+            if (overrideSecretRef != null && oldSecret != null) {
+                try {
+                    restoreSecret(overrideSecretRef, oldSecret)
+                } catch (rollbackFailure: Throwable) {
+                    rollbackFailures += "$overrideSecretRef: ${safeFailureDetail(rollbackFailure, listOf(oldSecret))}"
+                }
+            }
+            val failureDetail = safeFailureDetail(failure, listOfNotNull(oldSecret))
+            if (rollbackFailures.isEmpty()) {
+                DomainResult.Err(DomainError.IntegrityFailed("secret_cleanup_failed", failureDetail))
+            } else {
+                DomainResult.Err(
+                    DomainError.IntegrityFailed(
+                        "secret_cleanup_rollback_failed",
+                        "Pool entry secret cleanup failed ($failureDetail) and rollback failed for ${rollbackFailures.joinToString("; ")}. Manual secret-store recovery may be required.",
+                    ),
+                )
+            }
         }
     }
 
@@ -155,10 +224,16 @@ class JvmAiConfigRepository(
         DomainResult.Ok(config)
     }
 
-    private suspend fun compensateSecret(ref: String, update: SecretUpdate, oldSecret: SecretMaterial?) {
-        runCatching {
-            if (oldSecret != null) secretStore.put(ref, oldSecret) else secretStore.delete(ref)
-        }
+    private fun secretRollbackFailureMessage(
+        failure: Throwable,
+        rollbackFailure: Throwable,
+        secrets: Collection<SecretMaterial>,
+    ): String {
+        return "Secret update failed (${safeFailureDetail(failure, secrets)}) and rollback failed (${safeFailureDetail(rollbackFailure, secrets)}). Manual secret-store recovery may be required."
+    }
+
+    private suspend fun restoreSecret(ref: String, oldSecret: SecretMaterial?) {
+        if (oldSecret != null) secretStore.put(ref, oldSecret) else secretStore.delete(ref)
     }
 }
 

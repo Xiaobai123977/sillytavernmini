@@ -29,7 +29,9 @@ object GoogleModels {
                 models.forEach { item ->
                     val obj = item.jsonObject
                     if (obj["supportedGenerationMethods"]?.jsonArray?.any { it.jsonPrimitive.contentOrNull == "generateContent" } == true) {
-                        val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: throw IllegalStateException("invalid name")
+                        val nameElement = obj["name"]
+                        if (nameElement !is JsonPrimitive || !nameElement.isString) throw IllegalStateException("invalid name")
+                        val name = nameElement.content
                         result += RemoteModelInfo(name.removePrefix("models/"), name)
                     }
                 }
