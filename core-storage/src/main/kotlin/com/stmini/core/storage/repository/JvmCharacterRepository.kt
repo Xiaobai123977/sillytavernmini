@@ -1,0 +1,276 @@
+package com.stmini.core.storage.repository
+
+import com.stmini.core.model.*
+import com.stmini.core.storage.store.RecoverableBlobStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.*
+import java.nio.charset.StandardCharsets
+
+/** A decoded card keeps its source container and specification metadata alongside its raw fields. */
+data class DecodedCharacterCard(
+    val document: RawJsonDocument,
+    val containerFormat: CardContainerFormat = CardContainerFormat.JSON,
+    val specVersion: CardSpecVersion = CardSpecVersion.V3,
+    val warnings: List<ImportWarning> = emptyList(),
+)
+
+/** Adapters can supply formats such as PNG, CHARX, and BYAF without changing the repository. */
+interface CharacterCardCodecPort {
+    fun decode(bytes: ByteArray, fileName: String): DomainResult<DecodedCharacterCard>
+    fun encode(document: RawJsonDocument, format: CardContainerFormat): DomainResult<ByteArray>
+}
+
+/** The default codec reads and writes plain JSON character documents. */
+object JsonCharacterCardCodec : CharacterCardCodecPort {
+    override fun decode(bytes: ByteArray, fileName: String): DomainResult<DecodedCharacterCard> = try {
+        val document = RawJsonDocument.fromJsonString(String(bytes, StandardCharsets.UTF_8))
+        if (document.root !is JsonObject) {
+            DomainResult.Err(DomainError.Validation("invalid_character_card", "Character card JSON must be an object"))
+        } else {
+            DomainResult.Ok(DecodedCharacterCard(document))
+        }
+    } catch (failure: Exception) {
+        DomainResult.Err(DomainError.Validation("invalid_character_card", failure.message ?: "Invalid character card JSON"))
+    }
+
+    override fun encode(document: RawJsonDocument, format: CardContainerFormat): DomainResult<ByteArray> =
+        if (format != CardContainerFormat.JSON) {
+            DomainResult.Err(DomainError.Validation("unsupported_card_format", "JSON codec supports JSON cards only"))
+        } else {
+            DomainResult.Ok(document.root.toString().toByteArray(StandardCharsets.UTF_8))
+        }
+}
+
+/** JVM character storage with optimistic field patches and a durable repository snapshot. */
+class JvmCharacterRepository(
+    private val blobs: RecoverableBlobStore,
+    private val clock: Clock,
+    private val ids: IdGenerator,
+    private val codec: CharacterCardCodecPort = JsonCharacterCardCodec,
+    transactionRunner: JvmAssetTransactionRunner? = null,
+) : CharacterRepository {
+    private data class Record(
+        val document: RawJsonDocument,
+        val revision: Long,
+        val updatedAtEpochMs: Long,
+        val containerFormat: CardContainerFormat,
+        val specVersion: CardSpecVersion,
+    )
+
+    private val lock = Any()
+    private val records = linkedMapOf<CharacterId, Record>()
+    private val mutableCharacters = MutableStateFlow<List<CharacterSummary>>(emptyList())
+    private val changes = MutableStateFlow(0L)
+    override val characters: StateFlow<List<CharacterSummary>> = mutableCharacters.asStateFlow()
+
+    init {
+        blobs.recoverOnStartup()
+        blobs.read(STORAGE_KEY)?.let(::restore)
+        publish()
+        transactionRunner?.register(object : JvmAssetTransactionRunner.Participant {
+            override fun snapshot(): Any = synchronized(lock) {
+                Snapshot(records.toMap(), mutableCharacters.value, blobs.snapshotContents())
+            }
+
+            override fun restore(snapshot: Any) = synchronized(lock) {
+                val saved = snapshot as Snapshot
+                blobs.restoreContents(saved.blobContents)
+                records.clear()
+                records.putAll(saved.records)
+                mutableCharacters.value = saved.characters
+                changes.value++
+                Unit
+            }
+        })
+    }
+
+    override fun observe(id: CharacterId): Flow<CharacterDetail?> = changes.map {
+        synchronized(lock) { records[id]?.let { record -> detail(id, record) } }
+    }
+
+    override suspend fun listPage(page: PageRequest, query: String?): DomainResult<PageResult<CharacterSummary>> = synchronized(lock) {
+        val normalized = query?.trim()?.takeIf(String::isNotEmpty)?.lowercase()
+        val items = records.map { (id, record) -> summary(id, record) }
+            .filter { normalized == null || it.name.lowercase().contains(normalized) || it.creator.lowercase().contains(normalized) || it.tags.any { tag -> tag.lowercase().contains(normalized) } }
+        paginate(items, page) { PageKey(it.updatedAtEpochMs, it.id.value) }
+    }
+
+    override suspend fun get(id: CharacterId): DomainResult<CharacterDetail> = synchronized(lock) {
+        records[id]?.let { DomainResult.Ok(detail(id, it)) } ?: notFound("character", id.value)
+    }
+
+    override suspend fun create(name: String, initialFields: Map<String, JsonElement>): DomainResult<CharacterDetail> = synchronized(lock) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return@synchronized DomainResult.Err(DomainError.Validation("invalid_name", "Character name cannot be blank"))
+        val id = CharacterId(ids.nextId("character"))
+        if (id in records) return@synchronized DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
+        val fields = linkedMapOf<String, JsonElement>("name" to JsonPrimitive(cleanName))
+        initialFields.forEach { (key, value) -> fields[key] = value }
+        val record = Record(RawJsonDocument.fromJsonObject(JsonObject(fields)), 0, clock.nowEpochMs(), CardContainerFormat.JSON, CardSpecVersion.V3)
+        saveRecord(id, record)?.let { return@synchronized it }
+        DomainResult.Ok(detail(id, record))
+    }
+
+    override suspend fun importBytes(bytes: ByteArray, fileName: String): DomainResult<CardImportResult> = synchronized(lock) {
+        when (val decoded = codec.decode(bytes.copyOf(), fileName)) {
+            is DomainResult.Err -> decoded
+            is DomainResult.Ok -> {
+                val document = decoded.value.document
+                val root = document.root as? JsonObject
+                    ?: return@synchronized DomainResult.Err(DomainError.Validation("invalid_character_card", "Character card must contain an object"))
+                val requestedName = root["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val fallback = fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.', fileName).trim()
+                val name = requestedName.ifEmpty { fallback.ifEmpty { "Imported character" } }
+                val id = CharacterId(ids.nextId("character"))
+                if (id in records) return@synchronized DomainResult.Err(DomainError.Conflict.of("character", id.value, setOf("id"), "Character already exists"))
+                val namedDocument = if (requestedName.isEmpty()) document.patchAt(listOf("name"), PatchValue.Set.of(JsonPrimitive(name))).let {
+                    (it as? DomainResult.Ok)?.value ?: document
+                } else document
+                val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, decoded.value.specVersion)
+                saveRecord(id, record)?.let { return@synchronized it }
+                DomainResult.Ok(CardImportResult.of(detail(id, record), decoded.value.warnings))
+            }
+        }
+    }
+
+    override suspend fun importBytes(source: ByteSource, fileName: String): DomainResult<CardImportResult> =
+        importBytes(source.readAll(), fileName)
+
+    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat): DomainResult<ByteArray> = synchronized(lock) {
+        val record = records[id] ?: return@synchronized notFound("character", id.value)
+        codec.encode(record.document, format)
+    }
+
+    override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat, sink: ByteSink): DomainResult<Unit> =
+        when (val result = exportBytes(id, format)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> try {
+                sink.write(result.value)
+                DomainResult.Ok(Unit)
+            } catch (failure: Exception) {
+                DomainResult.Err(DomainError.IntegrityFailed("card_export_failed", failure.message ?: "Could not write character card"))
+            }
+        }
+
+    override suspend fun patch(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail> = synchronized(lock) {
+        val current = records[id] ?: return@synchronized notFound("character", id.value)
+        when (val result = patch.applyTo(RevisionedDocument(current.revision, current.document), "character", id.value)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> {
+                val updated = current.copy(document = result.value.document, revision = result.value.revision, updatedAtEpochMs = clock.nowEpochMs())
+                saveRecord(id, updated)?.let { return@synchronized it }
+                DomainResult.Ok(detail(id, updated))
+            }
+        }
+    }
+
+    override suspend fun delete(id: CharacterId): DomainResult<Unit> = synchronized(lock) {
+        if (id !in records) return@synchronized notFound("character", id.value)
+        val previous = records.remove(id)!!
+        try {
+            persist()
+            publish()
+            DomainResult.Ok(Unit)
+        } catch (failure: Exception) {
+            records[id] = previous
+            DomainResult.Err(DomainError.IntegrityFailed("character_persistence_failed", failure.message ?: "Could not persist character deletion"))
+        }
+    }
+
+    private fun saveRecord(id: CharacterId, record: Record): DomainResult.Err? {
+        val previous = records.put(id, record)
+        return try {
+            persist()
+            publish()
+            null
+        } catch (failure: Exception) {
+            if (previous == null) records.remove(id) else records[id] = previous
+            DomainResult.Err(DomainError.IntegrityFailed("character_persistence_failed", failure.message ?: "Could not persist character"))
+        }
+    }
+
+    private fun persist() {
+        val previous = blobs.snapshotContents()
+        try {
+            persistSnapshot()
+        } catch (failure: Throwable) {
+            blobs.restoreContents(previous)
+            throw failure
+        }
+    }
+
+    private fun persistSnapshot() {
+        val entries = records.map { (id, record) ->
+            id.value to buildJsonObject {
+                put("document", record.document.root)
+                put("revision", record.revision)
+                put("updatedAtEpochMs", record.updatedAtEpochMs)
+                put("containerFormat", record.containerFormat.name)
+                put("specVersion", record.specVersion.name)
+            }
+        }
+        blobs.put(STORAGE_KEY, JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun restore(bytes: ByteArray) = synchronized(lock) {
+        val root = Json.parseToJsonElement(String(bytes, StandardCharsets.UTF_8)).jsonObject
+        root.forEach { (rawId, value) ->
+            val item = value.jsonObject
+            records[CharacterId(rawId)] = Record(
+                RawJsonDocument.of(item.getValue("document")),
+                item.getValue("revision").jsonPrimitive.long,
+                item.getValue("updatedAtEpochMs").jsonPrimitive.long,
+                CardContainerFormat.valueOf(item["containerFormat"]?.jsonPrimitive?.content ?: CardContainerFormat.JSON.name),
+                CardSpecVersion.valueOf(item["specVersion"]?.jsonPrimitive?.content ?: CardSpecVersion.V3.name),
+            )
+        }
+    }
+
+    private fun publish() {
+        mutableCharacters.value = records.map { (id, record) -> summary(id, record) }
+            .sortedWith(compareByDescending<CharacterSummary> { it.updatedAtEpochMs }.thenBy { it.id.value })
+        changes.value++
+    }
+
+    private fun summary(id: CharacterId, record: Record): CharacterSummary {
+        val root = record.document.root as? JsonObject ?: JsonObject(emptyMap())
+        val tags = (root["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        return CharacterSummary.of(
+            id,
+            root.string("name").ifEmpty { id.value },
+            root.string("creator"),
+            tags,
+            record.containerFormat,
+            record.specVersion,
+            root["character_book"] != null || root["worldbook"] != null,
+            root["avatar"]?.jsonPrimitive?.contentOrNull?.isNotEmpty() == true,
+            record.revision,
+            record.updatedAtEpochMs,
+        )
+    }
+
+    private fun detail(id: CharacterId, record: Record): CharacterDetail {
+        val root = record.document.root as? JsonObject ?: JsonObject(emptyMap())
+        return CharacterDetail.of(
+            summary(id, record), root.string("description"), root.string("personality"), root.string("scenario"),
+            root.string("first_mes"), root.stringList("alternate_greetings"), root.string("system_prompt"),
+            root.string("post_history_instructions"), root.string("creator_notes"),
+            root["character_book"]?.let { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }, record.document,
+        )
+    }
+
+    private fun JsonObject.string(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
+    private fun JsonObject.stringList(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+
+    private data class Snapshot(
+        val records: Map<CharacterId, Record>,
+        val characters: List<CharacterSummary>,
+        val blobContents: Map<String, ByteArray>,
+    )
+
+    companion object { private const val STORAGE_KEY = "character-repository-v1" }
+}

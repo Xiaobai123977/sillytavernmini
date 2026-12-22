@@ -56,6 +56,38 @@ class RecoverableBlobStore(
         content
     }
 
+    fun remove(key: String) = synchronized(lock) {
+        val entries = readIndex().toMutableMap()
+        val removed = entries.remove(key)
+        if (removed != null) {
+            writeIndexEntries(entries)
+            File(directory, removed.first).delete()
+        }
+    }
+
+    /** Captures logical store contents for transaction rollback, including the durable pointer set. */
+    fun snapshotContents(): Map<String, ByteArray> = synchronized(lock) {
+        readIndex().mapValues { (_, pointer) -> File(directory, pointer.first).readBytes() }
+    }
+
+    /** Restores both the durable pointers and their bytes from a prior snapshot. */
+    fun restoreContents(snapshot: Map<String, ByteArray>) = synchronized(lock) {
+        val previous = readIndex()
+        val restored = linkedMapOf<String, Pair<String, Long>>()
+        snapshot.forEach { (key, bytes) ->
+            val operationId = UUID.randomUUID().toString()
+            val version = (previous[key]?.second ?: 0L) + 1L
+            val fileName = "$operationId.blob"
+            val record = BlobOperationRecord(operationId, sha256(bytes), version, BlobCommitState.PENDING, clock.nowEpochMs())
+            appendJournal(key, fileName, record)
+            atomicReplace(File(directory, fileName), bytes)
+            restored[key] = fileName to version
+            appendJournal(key, fileName, record.copy(state = BlobCommitState.COMMITTED))
+        }
+        writeIndexEntries(restored)
+        (previous.values.map { it.first } - restored.values.map { it.first }.toSet()).forEach { File(directory, it).delete() }
+    }
+
     suspend fun write(key: String, source: ByteSource): BlobOperationRecord = put(key, source.readAll())
     suspend fun read(key: String, sink: ByteSink): Boolean {
         val bytes = read(key) ?: return false
@@ -64,6 +96,7 @@ class RecoverableBlobStore(
     }
 
     fun recoverOnStartup(): RecoverySummary = synchronized(lock) {
+        directory.listFiles { file -> file.name.startsWith(".tmp.") }?.forEach { it.delete() }
         val pointers = readIndex()
         val records = latestRecords()
         var committed = 0
@@ -89,7 +122,10 @@ class RecoverableBlobStore(
     }.toMap()
 
     private fun writeIndex(key: String, fileName: String, version: Long) {
-        val entries = readIndex().toMutableMap().apply { put(key, fileName to version) }
+        writeIndexEntries(readIndex().toMutableMap().apply { put(key, fileName to version) })
+    }
+
+    private fun writeIndexEntries(entries: Map<String, Pair<String, Long>>) {
         val text = entries.entries.joinToString("\n") { "${it.key}\t${it.value.first}\t${it.value.second}" }.toByteArray()
         atomicReplace(index, text)
     }
