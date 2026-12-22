@@ -151,3 +151,38 @@ interface WebViewBridgePort {
     suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit>
     suspend fun handleRawMessage(frameId: String, frameToken: String, sourceOrigin: String, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope
 }
+
+interface ScopedVariableRepository {
+    suspend fun read(scopeKey: ScopeKey, scopeEpoch: Long): DomainResult<VariableSnapshot>
+    suspend fun write(scopeKey: ScopeKey, scopeEpoch: Long, baseRevision: Long, data: RawJsonDocument): DomainResult<VariableCommitResult>
+    suspend fun patch(scopeKey: ScopeKey, scopeEpoch: Long, baseRevision: Long, patch: RawJsonDocument): DomainResult<VariableCommitResult>
+}
+
+interface ExtensionDocumentStore {
+    suspend fun read(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<RawJsonDocument?>
+    suspend fun write(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument): DomainResult<VariableCommitResult>
+    suspend fun delete(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long): DomainResult<VariableCommitResult>
+}
+
+interface ExtensionApprovalStore {
+    val approvals: StateFlow<List<ExtensionApprovalRequest>>
+    suspend fun resolve(requestId: String, expectedRevision: Long?, status: ExtensionApprovalStatus): DomainResult<ExtensionApprovalRequest>
+}
+
+interface EmbeddingClient {
+    suspend fun embed(texts: List<String>): DomainResult<List<EmbeddingVector>>
+}
+
+interface MemoryStore {
+    suspend fun list(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<PageResult<RecallAtom>>
+    suspend fun get(atomId: String): DomainResult<RecallAtom>
+    suspend fun save(atom: RecallAtom, expectedRevision: Long?): DomainResult<RecallAtom>
+    suspend fun delete(atomId: String, expectedRevision: Long?): DomainResult<Unit>
+    suspend fun getProfile(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<RecallProfile>
+    suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?): DomainResult<RecallProfile>
+    suspend fun getCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?>
+    suspend fun saveCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint>
+    /** Branching or deleting a chat must invalidate its checkpoint in the same durable transaction. */
+    suspend fun invalidateCheckpoint(chatId: ChatId, nowEpochMs: Long): DomainResult<Unit>
+    suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T>
+}

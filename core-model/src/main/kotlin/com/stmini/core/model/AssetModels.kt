@@ -22,7 +22,39 @@ data class PersonaDetail(val summary:PersonaSummary,val description:String,val r
 class GroupSummary private constructor(val id:GroupId,val name:String,val memberIds:List<CharacterId>,val activationStrategy:GroupActivationStrategy,val revision:Long,val updatedAtEpochMs:Long) { companion object { fun of(id:GroupId,name:String,memberIds:List<CharacterId>,activationStrategy:GroupActivationStrategy,revision:Long,updatedAtEpochMs:Long)=GroupSummary(id,name,freezeList(memberIds),activationStrategy,revision,updatedAtEpochMs) } }
 class GroupDetail private constructor(val summary:GroupSummary,val disabledMemberIds:Set<CharacterId>,val allowSelfResponses:Boolean,val rawDocument:RawJsonDocument) { companion object { fun of(summary:GroupSummary,disabledMemberIds:Set<CharacterId>,allowSelfResponses:Boolean,rawDocument:RawJsonDocument)=GroupDetail(summary,freezeSet(disabledMemberIds),allowSelfResponses,rawDocument) } }
 data class ChatSessionSummary(val id:ChatId,val characterId:CharacterId?,val groupId:GroupId?,val title:String,val messageCount:Int,val revision:Long,val updatedAtEpochMs:Long)
-class ChatMessage private constructor(val id:MessageId,val role:String,val speakerName:String,val speakerCharacterId:CharacterId?,val text:String,val swipes:List<String>,val activeSwipeIndex:Int,val isSystem:Boolean,val createdAtEpochMs:Long,val extra:RawJsonDocument) { companion object { fun of(id:MessageId,role:String,speakerName:String,speakerCharacterId:CharacterId?,text:String,swipes:List<String>,activeSwipeIndex:Int,isSystem:Boolean,createdAtEpochMs:Long,extra:RawJsonDocument)=ChatMessage(id,role,speakerName,speakerCharacterId,text,freezeList(swipes),activeSwipeIndex,isSystem,createdAtEpochMs,extra) } }
+class ChatMessage private constructor(
+    val id: MessageId, val role: String, val speakerName: String, val speakerCharacterId: CharacterId?,
+    val text: String, val swipes: List<String>, val activeSwipeIndex: Int, val isSystem: Boolean,
+    val createdAtEpochMs: Long, val extra: RawJsonDocument, val swipesData: List<RawJsonDocument>,
+    val swipesInfo: List<RawJsonDocument>, val isHidden: Boolean,
+) {
+    val swipeId: Int get() = activeSwipeIndex
+    fun withoutSwipe(index: Int): ChatMessage {
+        require(index in swipes.indices)
+        val remaining = swipes.filterIndexed { i, _ -> i != index }
+        val nextIndex = when {
+            remaining.isEmpty() -> 0
+            activeSwipeIndex > index -> activeSwipeIndex - 1
+            activeSwipeIndex == index -> minOf(index, remaining.lastIndex)
+            else -> activeSwipeIndex
+        }
+        return of(id, role, speakerName, speakerCharacterId, if (remaining.isEmpty()) "" else remaining[nextIndex], remaining, nextIndex, isSystem, createdAtEpochMs, extra, swipesData.filterIndexed { i, _ -> i != index }, swipesInfo.filterIndexed { i, _ -> i != index }, isHidden)
+    }
+    companion object {
+        fun of(
+            id: MessageId, role: String, speakerName: String, speakerCharacterId: CharacterId?, text: String,
+            swipes: List<String>, activeSwipeIndex: Int, isSystem: Boolean, createdAtEpochMs: Long,
+            extra: RawJsonDocument, swipesData: List<RawJsonDocument> = emptyList(),
+            swipesInfo: List<RawJsonDocument> = emptyList(), isHidden: Boolean = false,
+        ): ChatMessage {
+            require(swipes.isNotEmpty() || activeSwipeIndex == 0)
+            require(swipes.isEmpty() || activeSwipeIndex in swipes.indices)
+            fun align(items: List<RawJsonDocument>): List<RawJsonDocument> =
+                freezeList((0 until swipes.size).map { items.getOrElse(it) { RawJsonDocument.empty() } })
+            return ChatMessage(id, role, speakerName, speakerCharacterId, text, freezeList(swipes), activeSwipeIndex, isSystem, createdAtEpochMs, extra, align(swipesData), align(swipesInfo), isHidden)
+        }
+    }
+}
 class ChatSessionSnapshot private constructor(
     val summary: ChatSessionSummary,
     val messages: List<ChatMessage>,

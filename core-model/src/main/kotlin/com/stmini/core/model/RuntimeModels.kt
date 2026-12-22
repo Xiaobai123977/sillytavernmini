@@ -1,0 +1,127 @@
+package com.stmini.core.model
+
+/** The seven variable stores exposed by the upstream script runtime. */
+enum class VariableScopeKind { GLOBAL, PRESET, CHARACTER, CHAT, MESSAGE, SCRIPT, EXTENSION }
+
+class ScopeKey private constructor(
+    val kind: VariableScopeKind,
+    val chatId: ChatId?,
+    val messageId: MessageId?,
+    val swipeId: String?,
+    val characterId: CharacterId?,
+    val presetId: PresetId?,
+    val scriptId: String?,
+    val extensionId: String?,
+    val scopeId: String?,
+) {
+    companion object {
+        fun of(kind: VariableScopeKind, chatId: ChatId? = null, messageId: MessageId? = null, swipeId: String? = null, scriptId: String? = null, extensionId: String? = null, scopeId: String? = null, characterId: CharacterId? = null, presetId: PresetId? = null): ScopeKey {
+            require((kind == VariableScopeKind.MESSAGE) == (chatId != null && messageId != null && swipeId != null)) { "MESSAGE scope requires chatId, messageId, and swipeId" }
+            require((kind == VariableScopeKind.CHAT || kind == VariableScopeKind.MESSAGE) == (chatId != null)) { "CHAT and MESSAGE scopes require chatId" }
+            require((kind == VariableScopeKind.SCRIPT) == (scriptId != null)) { "SCRIPT scope requires scriptId" }
+            require((kind == VariableScopeKind.EXTENSION) == (extensionId != null)) { "EXTENSION scope requires extensionId" }
+            require((kind == VariableScopeKind.CHARACTER) == (characterId != null)) { "CHARACTER scope requires characterId" }
+            require((kind == VariableScopeKind.PRESET) == (presetId != null)) { "PRESET scope requires presetId" }
+            require(kind == VariableScopeKind.CHAT || kind == VariableScopeKind.MESSAGE || chatId == null) { "chatId is only valid for chat/message scopes" }
+            require(kind == VariableScopeKind.CHARACTER || characterId == null)
+            require(kind == VariableScopeKind.PRESET || presetId == null)
+            require(kind == VariableScopeKind.GLOBAL || scopeId == null) { "scopeId is only valid for GLOBAL" }
+            return ScopeKey(kind, chatId, messageId, swipeId, characterId, presetId, scriptId, extensionId, scopeId)
+        }
+    }
+}
+
+sealed interface MessageIndexTarget {
+    data object LatestNonSystem : MessageIndexTarget
+    data class NumericIndex(val index: Int) : MessageIndexTarget
+}
+
+data class VariableSnapshot(val scopeKey: ScopeKey, val scopeEpoch: Long, val revision: Long, val data: RawJsonDocument)
+sealed interface VariableCommitResult {
+    data class Committed(val snapshot: VariableSnapshot) : VariableCommitResult
+    data class Conflict(val current: VariableSnapshot) : VariableCommitResult
+    data class ExpiredEpoch(val currentEpoch: Long) : VariableCommitResult
+}
+
+enum class CapabilityLevel { L0, L1, L2, L3 }
+class CapabilityManifest private constructor(
+    val level: CapabilityLevel,
+    val capabilities: Set<String>,
+    val unsupportedCapabilities: Set<String>,
+    val detectedFormats: Map<String, String>,
+    val externalUrls: List<String>,
+) {
+    companion object {
+        fun of(level: CapabilityLevel, capabilities: Set<String> = emptySet(), unsupportedCapabilities: Set<String> = emptySet(), detectedFormats: Map<String, String> = emptyMap(), externalUrls: List<String> = emptyList()) =
+            CapabilityManifest(level, freezeSet(capabilities), freezeSet(unsupportedCapabilities), freezeMap(detectedFormats), freezeList(externalUrls))
+        fun detect(raw: RawJsonDocument): CapabilityManifest {
+            val text = raw.root.toString()
+            val capabilities = linkedSetOf<String>()
+            val formats = linkedMapOf<String, String>()
+            val urls = Regex("https?://[^\\\"\\s]+", RegexOption.IGNORE_CASE).findAll(text).map { it.value }.toList()
+            fun detectLegacyScriptFormat(element: kotlinx.serialization.json.JsonElement): String = when (element) {
+                is kotlinx.serialization.json.JsonPrimitive -> if (element.isString) "string" else "scalar"
+                is kotlinx.serialization.json.JsonObject -> "object"
+                is kotlinx.serialization.json.JsonArray -> {
+                    val itemKinds = element.map { item -> when (item) {
+                        is kotlinx.serialization.json.JsonPrimitive -> if (item.isString) "string" else "scalar"
+                        is kotlinx.serialization.json.JsonObject -> "object"
+                        is kotlinx.serialization.json.JsonArray -> "array"
+                    } }.toSet()
+                    if (itemKinds.isEmpty()) "array_empty" else if (itemKinds.size > 1) "array_mixed" else "array_${itemKinds.single()}"
+                }
+            }
+            fun findLegacyScriptFormats(element: kotlinx.serialization.json.JsonElement): List<String> = when (element) {
+                is kotlinx.serialization.json.JsonObject -> element.flatMap { (key, value) ->
+                    (if (key.equals("th_scripts", true)) listOf(detectLegacyScriptFormat(value)) else emptyList()) + findLegacyScriptFormats(value)
+                }
+                is kotlinx.serialization.json.JsonArray -> element.flatMap(::findLegacyScriptFormats)
+                else -> emptyList()
+            }
+            fun add(key: String, label: String) { if (text.contains(key, true)) capabilities += label }
+            add("tavern_helper", "tavern_helper")
+            val legacyFormats = findLegacyScriptFormats(raw.root)
+            if (legacyFormats.isNotEmpty()) { capabilities += "th_scripts"; formats["th_scripts"] = legacyFormats.distinct().joinToString("+") }
+            add("LittleWhiteBox", "LittleWhiteBox"); add("lwb-state3", "lwb-state3"); add("LittleWhiteBox_state2", "LittleWhiteBox_state2")
+            add("regex_scripts", "regex_scripts"); add("world", "world"); add("varevent", "varevent"); add("mvu", "mvu")
+            if (urls.isNotEmpty()) capabilities += "external_urls"
+            return of(if (capabilities.isEmpty()) CapabilityLevel.L0 else CapabilityLevel.L1, capabilities, emptySet(), formats, urls)
+        }
+    }
+}
+
+data class CapabilityUnsupportedError(val capability: String, override val message: String = "Unsupported capability: $capability") : DomainError {
+    override val code: String = "capability_unsupported"
+}
+
+enum class ChatMessageRefreshMode { NONE, AFFECTED, ALL }
+class ChatMessagePatch private constructor(
+    val messageId: MessageId,
+    val text: String?,
+    val swipes: List<String>?,
+    val swipeId: Int?,
+    val swipesData: List<RawJsonDocument>?,
+    val swipesInfo: List<RawJsonDocument>?,
+    val isHidden: Boolean?,
+    val extra: RawJsonDocument?,
+    val refreshMode: ChatMessageRefreshMode,
+    val overrideDuplicates: Boolean,
+) {
+    /** Incoming duplicate values win by default. With overrideDuplicates=false, the existing patch wins. */
+    fun mergeDuplicate(incoming: ChatMessagePatch): ChatMessagePatch {
+        require(messageId == incoming.messageId)
+        fun <T> choose(current: T?, next: T?): T? = if (incoming.overrideDuplicates) next ?: current else current ?: next
+        val refresh = if (refreshMode.ordinal >= incoming.refreshMode.ordinal) refreshMode else incoming.refreshMode
+        return of(messageId, choose(text, incoming.text), choose(swipes, incoming.swipes), choose(swipeId, incoming.swipeId), choose(swipesData, incoming.swipesData), choose(swipesInfo, incoming.swipesInfo), choose(isHidden, incoming.isHidden), choose(extra, incoming.extra), refresh, incoming.overrideDuplicates)
+    }
+    companion object {
+        fun of(messageId: MessageId, text: String? = null, swipes: List<String>? = null, swipeId: Int? = null, swipesData: List<RawJsonDocument>? = null, swipesInfo: List<RawJsonDocument>? = null, isHidden: Boolean? = null, extra: RawJsonDocument? = null, refreshMode: ChatMessageRefreshMode = ChatMessageRefreshMode.AFFECTED, overrideDuplicates: Boolean = true) =
+            ChatMessagePatch(messageId, text, swipes?.let(::freezeList), swipeId, swipesData?.let(::freezeList), swipesInfo?.let(::freezeList), isHidden, extra, refreshMode, overrideDuplicates)
+    }
+}
+
+/** Resolves negative indices against the full stored chat array, including system messages. */
+fun MessageIndexTarget.resolveIndex(messageCount: Int): Int? = when (this) {
+    MessageIndexTarget.LatestNonSystem -> null
+    is MessageIndexTarget.NumericIndex -> if (index < 0) messageCount + index else index
+}
