@@ -35,6 +35,18 @@ class PromptManagerTest {
         val order = prompts.joinToString(",") { "{\"identifier\":\"$it\",\"enabled\":true}" }
         return OpenAiPresetParser.parse(RawJsonDocument.fromJsonString("""{"prompts":[$jsonPrompts],"prompt_order":[{"character_id":100001,"order":[$order]}]}"""))
     }
+    @Test fun `real Default preset keeps jailbreak prompt after the chat history marker`() {
+        val candidatePaths = generateSequence(java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
+            .map { it.resolve("sillytavern/default/content/presets/openai/Default.json") }
+        val presetPath = candidatePaths.firstOrNull { java.nio.file.Files.isRegularFile(it) }
+            ?: error("Could not locate upstream sillytavern Default.json from ${System.getProperty("user.dir")}")
+        val preset = OpenAiPresetParser.parse(RawJsonDocument.fromJsonString(java.nio.file.Files.readString(presetPath)))
+        val result = PromptManager().assemble(preset, PromptInputs(values = mapOf("jailbreak" to "POST-HISTORY"), chatHistory = listOf(PromptMessage("user", JsonPrimitive("history")))))
+        val historyIndex = result.messages.indexOfFirst { it.content.toString().contains("history") }
+        val jailbreakIndex = result.messages.indexOfFirst { it.content.toString().contains("POST-HISTORY") }
+        assertTrue(historyIndex >= 0, "chat history should appear")
+        assertTrue(jailbreakIndex > historyIndex, "jailbreak should follow chat history")
+    }
     @Test fun `assembles configured order and omits disabled and empty prompts`() {
         val raw = """{"prompts":[{"identifier":"a","content":"A","system_prompt":true,"role":"system"},{"identifier":"b","content":"B","system_prompt":true,"role":"system"},{"identifier":"empty","content":"","system_prompt":true,"role":"system"}],"prompt_order":[{"character_id":100001,"order":[{"identifier":"b","enabled":true},{"identifier":"a","enabled":false},{"identifier":"empty","enabled":true}]}]}"""
         val result = PromptManager().assemble(OpenAiPresetParser.parse(RawJsonDocument.fromJsonString(raw)))
