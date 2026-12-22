@@ -3,7 +3,9 @@ package com.stmini.core.runtime
 import com.stmini.core.model.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class WebViewBridgeImpl(
     private val approvals: ExtensionApprovalStore,
@@ -17,49 +19,86 @@ class WebViewBridgeImpl(
     private val handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Err(DomainError.Validation("unknown_method", "No bridge handler is installed")) },
 ) : WebViewBridgePort {
     private data class Frame(val spec: FrameRegistration, var handle: FrameHandle, var proxyId: String? = null, var closed: Boolean = false)
-    private val frames = ConcurrentHashMap<String, Frame>()
-    private val activeEpochs = ConcurrentHashMap.newKeySet<Long>()
-    private val jobs = ConcurrentHashMap<Long, MutableSet<Job>>()
+    private val stateLock = Any()
+    private val frames = mutableMapOf<String, Frame>()
+    private val activeEpochs = mutableSetOf<Long>()
+    private val revokedEpochs = mutableSetOf<Long>()
+    private val jobs = mutableMapOf<Long, MutableSet<Job>>()
+    private val frameCountState = MutableStateFlow(0)
+    private val frameCountListeners = linkedSetOf<(Int) -> Unit>()
+    val activeFrameCountState: StateFlow<Int> = frameCountState.asStateFlow()
     @Volatile private var securityPolicy: BridgeSecurityPolicy = policyProvider()
 
     fun updateSecurityPolicy(policy: BridgeSecurityPolicy) { securityPolicy = policy }
-    fun activeFrameCount(): Int = frames.values.count { !it.closed }
+    fun activeFrameCount(): Int = frameCountState.value
+
+    fun addFrameCountListener(listener: (Int) -> Unit): AutoCloseable {
+        synchronized(stateLock) {
+            frameCountListeners += listener
+            listener(frameCountState.value)
+        }
+        return AutoCloseable { synchronized(stateLock) { frameCountListeners -= listener } }
+    }
+
+    private fun updateFrameCountLocked() {
+        val count = frames.values.count { !it.closed }
+        frameCountState.value = count
+        frameCountListeners.toList().forEach { it(count) }
+    }
 
     override suspend fun registerFrame(spec: FrameRegistration): DomainResult<FrameHandle> {
         val grants = grantedCapabilities(spec).toMutableSet()
         val persisted = approvals.listPersisted()
         if (persisted is DomainResult.Ok) persisted.value.filter { it.frameId == spec.frameId }.forEach { grants += it.capability }
         val handle = FrameHandle.of(spec.frameId, idGenerator.nextToken(), spec.scopeEpoch, grants, spec.runtimeId, spec.authMode, spec.tokenGeneration)
-        if (frames.putIfAbsent(spec.frameId, Frame(spec, handle)) != null) return DomainResult.Err(DomainError.Conflict.of("bridge_frame", spec.frameId, setOf("frameId"), "Frame is already registered"))
-        activeEpochs += spec.scopeEpoch
+        synchronized(stateLock) {
+            if (spec.scopeEpoch in revokedEpochs) return DomainResult.Err(DomainError.Conflict.of("bridge_epoch", spec.scopeEpoch.toString(), setOf("scopeEpoch"), "Scope epoch was revoked"))
+            if (frames.containsKey(spec.frameId)) return DomainResult.Err(DomainError.Conflict.of("bridge_frame", spec.frameId, setOf("frameId"), "Frame is already registered"))
+            frames[spec.frameId] = Frame(spec, handle)
+            activeEpochs += spec.scopeEpoch
+            updateFrameCountLocked()
+        }
         return DomainResult.Ok(handle)
     }
 
     /** Binds the browser-created MessagePort identity to a registered frame. */
     fun bindWindowProxy(frameId: String, windowProxyId: String): Boolean {
-        val frame = frames[frameId] ?: return false
-        if (windowProxyId.isBlank() || frame.closed) return false
-        frame.proxyId = windowProxyId
-        return true
+        synchronized(stateLock) {
+            val frame = frames[frameId] ?: return false
+            if (windowProxyId.isBlank() || frame.closed) return false
+            frame.proxyId = windowProxyId
+            return true
+        }
     }
 
     override suspend fun unregisterFrame(frameId: String): DomainResult<Unit> {
-        val frame = frames.remove(frameId) ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
-        frame.closed = true
+        synchronized(stateLock) {
+            val frame = frames.remove(frameId) ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
+            frame.closed = true
+            updateFrameCountLocked()
+        }
         return DomainResult.Ok(Unit)
     }
 
     fun rotateFrameToken(frameId: String): DomainResult<FrameHandle> {
-        val frame = frames[frameId] ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
-        val next = frame.handle.rotated(idGenerator.nextToken(), frame.spec.scopeEpoch)
-        frame.handle = next
-        return DomainResult.Ok(next)
+        synchronized(stateLock) {
+            val frame = frames[frameId] ?: return DomainResult.Err(DomainError.NotFound("bridge_frame", frameId, "Frame was not registered"))
+            val next = frame.handle.rotated(idGenerator.nextToken(), frame.spec.scopeEpoch)
+            frame.handle = next
+            return DomainResult.Ok(next)
+        }
     }
 
     override suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit> {
-        activeEpochs.remove(scopeEpoch)
-        jobs.remove(scopeEpoch)?.toList()?.forEach { it.cancel(CancellationException("Scope epoch revoked")) }
-        frames.entries.removeIf { (_, frame) -> if (frame.spec.scopeEpoch == scopeEpoch) { frame.closed = true; true } else false }
+        val jobsToCancel = synchronized(stateLock) {
+            revokedEpochs += scopeEpoch
+            activeEpochs.remove(scopeEpoch)
+            val running = jobs.remove(scopeEpoch)?.toList().orEmpty()
+            frames.entries.removeIf { (_, frame) -> if (frame.spec.scopeEpoch == scopeEpoch) { frame.closed = true; true } else false }
+            updateFrameCountLocked()
+            running
+        }
+        jobsToCancel.forEach { it.cancel(CancellationException("Scope epoch revoked")) }
         approvals.revokeEpoch(scopeEpoch, System.currentTimeMillis())
         return DomainResult.Ok(Unit)
     }
@@ -72,13 +111,13 @@ class WebViewBridgeImpl(
             ?: return response("", BridgeResponseStatus.PROTOCOL_ERROR, "Message must be a JSON object")
         val requestId = (parsed["requestId"] as? JsonPrimitive)?.contentOrNull ?: ""
         val frameId = (parsed["frameId"] as? JsonPrimitive)?.contentOrNull ?: ""
-        val frame = frames[auth.frameId] ?: return response(requestId, BridgeResponseStatus.DENIED, "Frame is not registered")
+        val frame = synchronized(stateLock) { frames[auth.frameId] } ?: return response(requestId, BridgeResponseStatus.DENIED, "Frame is not registered")
         if (frame.closed || frame.proxyId != auth.windowProxyId) return response(requestId, BridgeResponseStatus.DENIED, "Window proxy mismatch or closed")
         if (auth.runtimeId != frame.spec.runtimeId || auth.frameId != frame.spec.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Runtime or frame mismatch")
         if (auth.authMode != frame.spec.authMode || normalizeOriginSafe(auth.sourceOrigin) != frame.spec.expectedOrigin) return response(requestId, BridgeResponseStatus.DENIED, "Origin authentication failed")
         if (auth.tokenGeneration != frame.handle.tokenGeneration || frame.spec.scopeEpoch != frame.handle.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token generation expired")
         if (auth.frameToken != frame.handle.frameToken) return response(requestId, BridgeResponseStatus.DENIED, "Frame token mismatch")
-        if (frame.spec.scopeEpoch !in activeEpochs) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
+        if (synchronized(stateLock) { frame.spec.scopeEpoch !in activeEpochs || frame.spec.scopeEpoch in revokedEpochs }) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         if (frameId != auth.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Envelope frame mismatch")
         if (number(parsed, "scopeEpoch", frame.spec.scopeEpoch) != frame.spec.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         val method = (parsed["method"] as? JsonPrimitive)?.contentOrNull ?: return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing method")
@@ -100,30 +139,32 @@ class WebViewBridgeImpl(
         return dispatch(auth, req, timeout)
     }
 
-    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, timeoutMs: Long): BridgeResponseEnvelope = coroutineScope {
+    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, timeoutMs: Long): BridgeResponseEnvelope = supervisorScope {
         val epoch = request.scopeEpoch
-        if (epoch !in activeEpochs) return@coroutineScope response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
-        val parent = currentCoroutineContext()[Job]
-        val child = SupervisorJob(parent)
-        jobs.computeIfAbsent(epoch) { ConcurrentHashMap.newKeySet() }.add(child)
+        val work = async(start = CoroutineStart.LAZY) { handler(auth, request) }
+        val accepted = synchronized(stateLock) {
+            if (epoch in revokedEpochs || epoch !in activeEpochs) false
+            else { jobs.getOrPut(epoch) { linkedSetOf() }.add(work); true }
+        }
+        if (!accepted) { work.cancel(); return@supervisorScope response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired") }
         try {
-            val work = async(child) { handler(auth, request) }
+            work.start()
             val outcome = withTimeoutOrNull(timeoutMs) { work.await() }
             when {
                 !currentCoroutineContext().isActive -> throw CancellationException("Bridge caller cancelled")
-                epoch !in activeEpochs -> { child.cancel(); response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") }
-                outcome == null -> { child.cancel(); response(request.requestId, BridgeResponseStatus.TIMEOUT, "Request timed out") }
+                synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> { work.cancel(); response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") }
+                outcome == null -> { work.cancel(); response(request.requestId, BridgeResponseStatus.TIMEOUT, "Request timed out") }
                 outcome is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, outcome.value)
-                outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, if (epoch !in activeEpochs) BridgeResponseStatus.EXPIRED_EPOCH else BridgeResponseStatus.INTERNAL_ERROR, errorCode = outcome.error.code, errorMessage = outcome.error.message)
+                outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, if (synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs }) BridgeResponseStatus.EXPIRED_EPOCH else BridgeResponseStatus.INTERNAL_ERROR, errorCode = outcome.error.code, errorMessage = outcome.error.message)
                 else -> response(request.requestId, BridgeResponseStatus.INTERNAL_ERROR, "Handler failed")
             }
         } catch (cancel: CancellationException) {
-            child.cancel(cancel)
+            work.cancel(cancel)
             if (!currentCoroutineContext().isActive) throw cancel
-            if (epoch !in activeEpochs) response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") else throw cancel
+            if (synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs }) response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") else throw cancel
         } finally {
-            child.cancel()
-            jobs[epoch]?.remove(child)
+            work.cancel()
+            synchronized(stateLock) { jobs[epoch]?.let { it.remove(work); if (it.isEmpty()) jobs.remove(epoch) } }
         }
     }
 

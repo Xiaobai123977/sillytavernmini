@@ -31,6 +31,16 @@ class StscriptParserTest {
         assertThrows(StscriptParseException::class.java) { StscriptParser().parse("/echo dangling\\") }
         assertThrows(StscriptParseException::class.java) { StscriptParser().parse("/echo {: /pass x") }
     }
+
+    @Test fun `bounds nested closure depth and source length cleanly`() = runBlocking {
+        val nested = "/pass " + "{: /pass ".repeat(64) + "x" + " :}".repeat(64)
+        val deep = StscriptExecutor().execute(nested)
+        assertTrue(deep is DomainResult.Err)
+        assertEquals("max_closure_depth_exceeded", (deep as DomainResult.Err).error.code)
+        val longInput = StscriptExecutor().execute("x".repeat(256 * 1024 + 1))
+        assertTrue(longInput is DomainResult.Err)
+        assertEquals("max_input_length_exceeded", (longInput as DomainResult.Err).error.code)
+    }
 }
 
 class StscriptExecutorTest {
@@ -61,6 +71,9 @@ class StscriptExecutorTest {
         assertEquals(100, StscriptCommandNames.upstream100.size)
         val unbound = StscriptExecutor().registry()
         assertEquals(StscriptCommandNames.upstream100, unbound.commandNames())
+        assertEquals(StscriptCommandNames.upstream100, unbound.upstreamCommandNames())
+        assertEquals(StscriptCommandNames.upstream100 + StscriptCommandNames.internal, unbound.executableCommandNames())
+        assertTrue(StscriptCommandNames.internal.all { unbound.executor(it) != null })
         for (name in StscriptCommandNames.browserUi) {
             val response = unbound.executor(name)!!.execute(ScriptCommandContext.of(name))
             assertTrue(response is DomainResult.Err, name)
@@ -97,6 +110,37 @@ class StscriptVariableTest {
         assertEquals("12", result(executor.execute("/addvar count 10 | /getvar count", context)))
         assertEquals("7", result(executor.execute("/setglobalvar score 7 | /getglobalvar score", context)))
         assertTrue((repository.readsByKind[VariableScopeKind.CHAT] ?: 0) >= 2)
+    }
+
+    @Test fun `variable commit conflicts and expired epochs return domain conflicts and propagate epoch`() = runBlocking {
+        for (commit in listOf(
+            VariableCommitResult.Conflict(VariableSnapshot(ScopeKey.of(VariableScopeKind.CHAT, chatId = ChatId("chat")), 42, 1, RawJsonDocument.empty())),
+            VariableCommitResult.ExpiredEpoch(43),
+        )) {
+            val repository = CommitResultRepository(commit)
+            val context = ScriptCommandContext.of("script", scopeKey = ScopeKey.of(VariableScopeKind.CHAT, chatId = ChatId("chat")), scopeEpoch = 42)
+            val outcome = StscriptExecutor(variableRepository = repository).execute("/setvar score 1", context)
+            assertTrue(outcome is DomainResult.Err)
+            val error = (outcome as DomainResult.Err).error
+            assertEquals("conflict", error.code)
+            if (commit is VariableCommitResult.ExpiredEpoch) assertEquals("expired_epoch", error.message)
+            assertEquals(listOf(42L), repository.seenReadEpochs)
+            assertEquals(42L, repository.seenWriteEpoch)
+        }
+    }
+
+    private class CommitResultRepository(private val commit: VariableCommitResult) : ScopedVariableRepository {
+        val seenReadEpochs = mutableListOf<Long>()
+        var seenWriteEpoch: Long? = null
+        override suspend fun read(scopeKey: ScopeKey, scopeEpoch: Long): DomainResult<VariableSnapshot> {
+            seenReadEpochs += scopeEpoch
+            return DomainResult.Ok(VariableSnapshot(scopeKey, scopeEpoch, 0, RawJsonDocument.empty()))
+        }
+        override suspend fun write(scopeKey: ScopeKey, scopeEpoch: Long, baseRevision: Long, data: RawJsonDocument): DomainResult<VariableCommitResult> {
+            seenWriteEpoch = scopeEpoch
+            return DomainResult.Ok(commit)
+        }
+        override suspend fun patch(scopeKey: ScopeKey, scopeEpoch: Long, baseRevision: Long, patch: RawJsonDocument) = write(scopeKey, scopeEpoch, baseRevision, patch)
     }
 
     private fun result(value: DomainResult<ScriptExecutionResult>): String? = when (value) {

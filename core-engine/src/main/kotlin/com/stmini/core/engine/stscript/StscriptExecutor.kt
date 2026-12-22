@@ -33,8 +33,11 @@ class StscriptExecutor(
     fun abortController(): StscriptAbortController = abortController
     fun abort(reason: String = "Aborted") = abortController.abort(reason)
 
-    suspend fun execute(source: String, context: ScriptCommandContext = ScriptCommandContext.of("script")): DomainResult<ScriptExecutionResult> =
+    suspend fun execute(source: String, context: ScriptCommandContext = ScriptCommandContext.of("script")): DomainResult<ScriptExecutionResult> = try {
         execute(parser.parse(source), context)
+    } catch (e: StscriptParseException) {
+        DomainResult.Err(DomainError.Validation(e.errorCode, e.message ?: "Invalid STscript"))
+    }
 
     suspend fun execute(program: StscriptProgram, context: ScriptCommandContext = ScriptCommandContext.of("script")): DomainResult<ScriptExecutionResult> {
         steps = 0
@@ -166,7 +169,7 @@ class StscriptExecutor(
         }
         if (name in StscriptCommandNames.upstream100) {
             val bridge = hostBridge ?: return unsupportedResult(name)
-            return when (val result = bridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables))) {
+            return when (val result = bridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
                 is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
                 is DomainResult.Err -> throw StscriptDomainException(result.error)
             }
@@ -214,7 +217,7 @@ class StscriptExecutor(
     private fun scopeKey(global: Boolean, context: ScriptCommandContext): ScopeKey = if (global) ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "global") else context.scopeKey ?: ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default")
     private suspend fun readVariable(global: Boolean, name: String, context: ScriptCommandContext): String {
         val repo = variableRepository ?: throw StscriptDomainException(CapabilityUnsupportedError("stscript.variables"))
-        return when (val result = repo.read(scopeKey(global, context), 0)) {
+        return when (val result = repo.read(scopeKey(global, context), context.scopeEpoch)) {
             is DomainResult.Ok -> (result.value.data.root as? JsonObject)?.get(name)?.jsonPrimitive?.content.orEmpty()
             is DomainResult.Err -> throw StscriptDomainException(result.error)
         }
@@ -237,12 +240,16 @@ class StscriptExecutor(
     private suspend fun mutateVariable(global: Boolean, name: String, value: String, context: ScriptCommandContext): String {
         val repo = variableRepository ?: throw StscriptDomainException(CapabilityUnsupportedError("stscript.variables"))
         val key = scopeKey(global, context)
-        val snapshot = when (val result = repo.read(key, 0)) { is DomainResult.Ok -> result.value; is DomainResult.Err -> throw StscriptDomainException(result.error) }
+        val snapshot = when (val result = repo.read(key, context.scopeEpoch)) { is DomainResult.Ok -> result.value; is DomainResult.Err -> throw StscriptDomainException(result.error) }
         val data = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
         (snapshot.data.root as? JsonObject)?.forEach { (k, v) -> data[k] = v }
         data[name] = JsonPrimitive(value)
-        when (val result = repo.write(key, 0, snapshot.revision, RawJsonDocument.fromJsonObject(JsonObject(data)))) {
-            is DomainResult.Ok -> Unit
+        when (val result = repo.write(key, context.scopeEpoch, snapshot.revision, RawJsonDocument.fromJsonObject(JsonObject(data)))) {
+            is DomainResult.Ok -> when (val commit = result.value) {
+                is VariableCommitResult.Committed -> Unit
+                is VariableCommitResult.Conflict -> throw StscriptDomainException(DomainError.Conflict.of("variable", name, setOf("revision"), "Variable revision changed"))
+                is VariableCommitResult.ExpiredEpoch -> throw StscriptDomainException(DomainError.Conflict.of("variable", name, setOf("scopeEpoch"), "expired_epoch"))
+            }
             is DomainResult.Err -> throw StscriptDomainException(result.error)
         }
         return value

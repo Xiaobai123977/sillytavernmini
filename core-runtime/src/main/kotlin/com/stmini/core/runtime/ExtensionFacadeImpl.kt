@@ -22,7 +22,14 @@ class ExtensionFacadeImpl(
     override val runtimeState: StateFlow<ExtensionRuntimeSnapshot> = mutableState.asStateFlow()
     override val pendingApprovals: StateFlow<List<ExtensionApprovalRequest>> = approvalStore.approvals
 
-    init { (bridgePort as? WebViewBridgeImpl)?.updateSecurityPolicy(initialPolicy) }
+    init {
+        (bridgePort as? WebViewBridgeImpl)?.let { bridge ->
+            bridge.updateSecurityPolicy(initialPolicy)
+            bridge.addFrameCountListener { count ->
+                mutableState.value = ExtensionRuntimeSnapshot(count, policy, settings)
+            }
+        }
+    }
 
     override suspend fun updateSettings(patch: FieldPatch): DomainResult<ExtensionRuntimeSnapshot> = updateSettings(patch, null)
     override suspend fun updateSettings(patch: FieldPatch, expectedRevision: Long?): DomainResult<ExtensionRuntimeSnapshot> = mutex.withLock {

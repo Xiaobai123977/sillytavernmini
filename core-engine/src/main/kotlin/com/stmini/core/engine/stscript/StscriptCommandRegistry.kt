@@ -39,8 +39,16 @@ class StscriptCommandRegistry(
 ) : ScriptCommandRegistry {
     constructor() : this({ StscriptExecutor() })
     constructor(executor: ScriptCommandExecutor) : this({ executor })
-    private val commands = StscriptCommandNames.upstream100
-    override fun commandNames(): Set<String> = commands
+    private val upstreamCommands = StscriptCommandNames.upstream100
+    private val executableCommands = upstreamCommands + StscriptCommandNames.internal
+
+    /** The exact upstream compatibility matrix, retained at 100 names. */
+    fun upstreamCommandNames(): Set<String> = upstreamCommands
+
+    /** Every command accepted by [executor], including runtime control primitives. */
+    fun executableCommandNames(): Set<String> = executableCommands
+
+    override fun commandNames(): Set<String> = upstreamCommandNames()
     override fun executor(commandName: String): ScriptCommandExecutor? =
-        if (commandName in commands || commandName in StscriptCommandNames.internal) executorFactory(commandName) else null
+        if (commandName in executableCommands) executorFactory(commandName) else null
 }

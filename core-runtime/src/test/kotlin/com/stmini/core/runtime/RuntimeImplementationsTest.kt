@@ -76,12 +76,22 @@ class RuntimeImplementationsTest {
         val nested = detector.detect(RawJsonDocument.fromJsonString("{\"data\":{\"extensions\":{\"th_scripts\":[\"x\",{}],\"world\":{}}},\"description\":\"<script>\"}"))
         assertEquals("array_mixed", nested.detectedFormats["th_scripts"])
         assertTrue("world" in nested.unsupportedCapabilities)
-        listOf("mvu_sample_card.json", "tavern_helper_script_card.json", "th_probe_card.json", "world_simulator_render_card.json", "xiaobaix_chicago_world.json").forEach { name ->
+        val expected = mapOf(
+            "mvu_sample_card.json" to (setOf("external_urls", "mvu", "regex_scripts", "tavern_helper") to CapabilityLevel.L3),
+            "tavern_helper_script_card.json" to (setOf("tavern_helper") to CapabilityLevel.L2),
+            "th_probe_card.json" to (setOf("th_scripts") to CapabilityLevel.L2),
+            "world_simulator_render_card.json" to (setOf("html_script") to CapabilityLevel.L2),
+            "xiaobaix_chicago_world.json" to (setOf("LittleWhiteBox", "varevent") to CapabilityLevel.L3),
+        )
+        expected.forEach { (name, result) ->
             val raw = checkNotNull(javaClass.getResourceAsStream("/test_cards/$name")).bufferedReader().use { RawJsonDocument.fromJsonString(it.readText()) }
             val manifest = detector.detect(raw)
-            assertTrue(manifest.capabilities.isNotEmpty(), "$name should have detected markers")
-            assertTrue(manifest.level != CapabilityLevel.L0, name)
+            assertEquals(result.first, manifest.capabilities, name)
+            assertEquals(result.second, manifest.level, name)
         }
+        val littleWhiteBox = detector.detect(RawJsonDocument.fromJsonString("""{"data":{"extensions":{"LittleWhiteBox":{"enabled":true}}}}"""))
+        assertEquals(setOf("LittleWhiteBox"), littleWhiteBox.capabilities)
+        assertEquals(CapabilityLevel.L3, littleWhiteBox.level)
     }
 
     private fun registeredBridge(policy: BridgeSecurityPolicy = BridgeSecurityPolicy.of(), handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Ok(RawJsonDocument.empty()) }): Pair<WebViewBridgeImpl, BridgeAuthContext> {
@@ -107,6 +117,24 @@ class RuntimeImplementationsTest {
         assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(fresh, message().toByteArray()).status)
         bridge.revokeEpoch(7)
         assertEquals(BridgeResponseStatus.DENIED, bridge.handleAuthenticatedMessage(fresh, message().toByteArray()).status)
+    }
+
+    @Test fun registerRejectsPermanentlyRevokedEpochAndFacadeTracksFrameCountImmediately() = run {
+        val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl())
+        val facade = ExtensionFacadeImpl(bridge, ExtensionApprovalStoreImpl())
+        val spec = FrameRegistration.of("counted", FrameKind.HOST, "https://host.test", 17, runtimeId = "r")
+        assertEquals(0, facade.runtimeState.value.activeFrameCount)
+        assertInstanceOf(DomainResult.Ok::class.java, bridge.registerFrame(spec))
+        assertEquals(1, facade.runtimeState.value.activeFrameCount)
+        bridge.unregisterFrame("counted")
+        assertEquals(0, facade.runtimeState.value.activeFrameCount)
+        bridge.registerFrame(spec)
+        assertEquals(1, facade.runtimeState.value.activeFrameCount)
+        bridge.revokeEpoch(17)
+        assertEquals(0, facade.runtimeState.value.activeFrameCount)
+        val rejected = bridge.registerFrame(FrameRegistration.of("again", FrameKind.HOST, "https://host.test", 17, runtimeId = "r"))
+        assertInstanceOf(DomainResult.Err::class.java, rejected)
+        assertEquals(0, facade.runtimeState.value.activeFrameCount)
     }
 
     @Test fun forgedCapabilityNeedsApprovalAndTimeoutCancelsHandler() = run {
@@ -144,6 +172,27 @@ class RuntimeImplementationsTest {
         }
         assertEquals(BridgeResponseStatus.EXPIRED_EPOCH, scenario(false).first)
         assertTrue(scenario(true).second)
+    }
+
+    @Test fun revokeEpochCancelsDispatchEvenWhenHandlerStartsConcurrently() = run {
+        repeat(100) { epoch ->
+            val entered = CompletableDeferred<Unit>()
+            val stopped = CompletableDeferred<Unit>()
+            val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl(), handler = { _, _ ->
+                entered.complete(Unit)
+                try { awaitCancellation() } finally { stopped.complete(Unit) }
+            }, grantedCapabilities = { setOf("read") })
+            val spec = FrameRegistration.of("race-$epoch", FrameKind.HOST, "https://host.test", epoch.toLong(), runtimeId = "r")
+            val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
+            bridge.bindWindowProxy(spec.frameId, "proxy")
+            val auth = BridgeAuthContext.of("proxy", "r", spec.frameId, handle.frameToken, "https://host.test")
+            val bytes = message().replace("\"frameId\":\"f\"", "\"frameId\":\"${spec.frameId}\"").replace("\"scopeEpoch\":7", "\"scopeEpoch\":${spec.scopeEpoch}").toByteArray()
+            val dispatch = async { bridge.handleAuthenticatedMessage(auth, bytes) }
+            bridge.revokeEpoch(spec.scopeEpoch)
+            val response = dispatch.await()
+            assertTrue(response.status == BridgeResponseStatus.EXPIRED_EPOCH || response.status == BridgeResponseStatus.DENIED)
+            if (entered.isCompleted) stopped.await()
+        }
     }
 
     private fun BridgeAuthContext.copyFor(windowProxyId: String = this.windowProxyId) = BridgeAuthContext.of(windowProxyId, runtimeId, frameId, frameToken, sourceOrigin, tokenGeneration, authMode)

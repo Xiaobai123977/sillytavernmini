@@ -2,7 +2,7 @@ package com.stmini.core.engine.stscript
 
 import com.stmini.core.model.DomainError
 
-class StscriptParseException(message: String) : IllegalArgumentException(message)
+class StscriptParseException(message: String, val errorCode: String = "stscript_parse") : IllegalArgumentException(message)
 
 /** A parsed STscript argument. A closure remains lazy until the command evaluates it. */
 sealed interface StscriptValue {
@@ -20,13 +20,20 @@ data class StscriptCommandCall(
 data class StscriptProgram(val commands: List<StscriptCommandCall>)
 
 /** Small recursive-descent parser for the STscript command language. */
-class StscriptParser(private val knownCommands: Set<String> = emptySet()) {
-    fun parse(source: String, verifyCommandNames: Boolean = false): StscriptProgram = Cursor(source).parseProgram(null, verifyCommandNames)
+class StscriptParser(
+    private val knownCommands: Set<String> = emptySet(),
+    private val maxInputLength: Int = 256 * 1024,
+    private val maxClosureDepth: Int = 32,
+) {
+    fun parse(source: String, verifyCommandNames: Boolean = false): StscriptProgram {
+        if (source.length > maxInputLength) throw StscriptParseException("STscript input exceeds $maxInputLength characters", "max_input_length_exceeded")
+        return Cursor(source).parseProgram(null, verifyCommandNames, 0)
+    }
 
     private inner class Cursor(private val source: String) {
         private var index = 0
 
-        fun parseProgram(end: String?, verify: Boolean): StscriptProgram {
+        fun parseProgram(end: String?, verify: Boolean, closureDepth: Int): StscriptProgram {
             val commands = mutableListOf<StscriptCommandCall>()
             var inject = true
             while (true) {
@@ -72,12 +79,12 @@ class StscriptParser(private val knownCommands: Set<String> = emptySet()) {
                 while (true) {
                     val mark = index
                     val key = readNamedKey() ?: run { index = mark; break }
-                    named[key] = readValue()
+                    named[key] = readValue(closureDepth)
                     skipSpace()
                 }
                 val unnamed = mutableListOf<StscriptValue>()
                 while (index < source.length && !source[index].isWhitespace() && source[index] != '|' && !source.startsWith(":}", index)) {
-                    unnamed += readValue()
+                    unnamed += readValue(closureDepth)
                     if (index < source.length && source[index].isWhitespace()) {
                         skipSpace()
                         if (index >= source.length || source[index] == '|' || source.startsWith(":}", index)) break
@@ -107,8 +114,9 @@ class StscriptParser(private val knownCommands: Set<String> = emptySet()) {
             return source.substring(start, index - 1)
         }
 
-        private fun readValue(): StscriptValue {
+        private fun readValue(closureDepth: Int): StscriptValue {
             if (source.startsWith("{:", index)) {
+                if (closureDepth >= maxClosureDepth) throw StscriptParseException("STscript closure depth exceeds $maxClosureDepth", "max_closure_depth_exceeded")
                 index += 2
                 skipSpace()
                 val argumentNames = mutableListOf<String>()
@@ -117,10 +125,10 @@ class StscriptParser(private val knownCommands: Set<String> = emptySet()) {
                     val mark = index
                     val key = readNamedKey() ?: run { index = mark; break }
                     argumentNames += key
-                    argumentDefaults[key] = readValue()
+                    argumentDefaults[key] = readValue(closureDepth + 1)
                     skipSpace()
                 }
-                val body = parseProgram(":}", false)
+                val body = parseProgram(":}", false, closureDepth + 1)
                 return StscriptValue.Closure(StscriptClosure(body, argumentNames, argumentDefaults))
             }
             if (index < source.length && source[index] == '"') return StscriptValue.Text(readQuoted())

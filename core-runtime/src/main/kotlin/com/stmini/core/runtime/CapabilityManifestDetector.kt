@@ -24,6 +24,7 @@ class CapabilityManifestDetector {
                     element.keys.forEach { key ->
                         when {
                             key in known -> caps += key
+                            key.equals("LittleWhiteBox", ignoreCase = true) -> caps += "LittleWhiteBox"
                             key.equals("world", ignoreCase = true) -> caps += "world"
                             key.equals("varevent", ignoreCase = true) -> caps += "varevent"
                         }
@@ -36,6 +37,8 @@ class CapabilityManifestDetector {
                     if (Regex("<\\s*(html|script|iframe)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
                         if (Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "varevent" else markup = true
                     }
+                    if (Regex("\\bxbgetvar(?:\\s*::|\\s*\\()", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "LittleWhiteBox"
+                    if (Regex("\\[(?:initvar|mvu_update|mvu\\b)[^]]*]", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("\\bmvu_update\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "mvu"
                     Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).forEach { urls += it.value }
                 }
             }

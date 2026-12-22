@@ -219,12 +219,12 @@ interface ChatMemoryAtomicCoordinator : AssetTransactionRunner {
 
 class ScriptCommandContext private constructor(
     val commandName: String, val arguments: List<String>, val input: String?, val scopeKey: ScopeKey?,
-    val variables: RawJsonDocument,
+    val variables: RawJsonDocument, val scopeEpoch: Long,
 ) {
     companion object {
         fun of(commandName: String, arguments: List<String> = emptyList(), input: String? = null,
-               scopeKey: ScopeKey? = null, variables: RawJsonDocument = RawJsonDocument.empty()) =
-            ScriptCommandContext(commandName, freezeList(arguments), input, scopeKey, variables)
+               scopeKey: ScopeKey? = null, variables: RawJsonDocument = RawJsonDocument.empty(), scopeEpoch: Long = 0L) =
+            ScriptCommandContext(commandName, freezeList(arguments), input, scopeKey, variables, scopeEpoch)
     }
 }
 
