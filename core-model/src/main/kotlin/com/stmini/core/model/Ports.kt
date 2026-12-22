@@ -95,7 +95,11 @@ interface ChatRepository {
     val sessions: StateFlow<List<ChatSessionSummary>>
     suspend fun listPage(page: PageRequest, characterId: CharacterId? = null, groupId: GroupId? = null): DomainResult<PageResult<ChatSessionSummary>>
     suspend fun get(id: ChatId): DomainResult<ChatSessionSnapshot>
-    suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?): DomainResult<ChatSessionSnapshot>
+    suspend fun save(
+        snapshot: ChatSessionSnapshot,
+        expectedRevision: Long?,
+        forceOverwrite: Boolean = false,
+    ): DomainResult<ChatSessionSnapshot>
     suspend fun delete(id: ChatId): DomainResult<Unit>
 }
 

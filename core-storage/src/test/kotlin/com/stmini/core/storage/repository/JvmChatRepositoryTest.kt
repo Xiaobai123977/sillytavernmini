@@ -3,6 +3,9 @@ package com.stmini.core.storage.repository
 import com.stmini.core.model.*
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
@@ -15,68 +18,181 @@ class JvmChatRepositoryTest {
         override fun nextToken(bytes: Int) = "token"
     }
 
-    private fun snapshot(id: String, revision: Long = 0L) = ChatSessionSnapshot.of(
-        ChatSessionSummary(ChatId(id), CharacterId("char"), null, "Chat", 0, revision, 1),
-        emptyList(), null, emptyList(),
-    )
-
-    @Test fun `chat expected revision permits only create or matching update`() = runBlocking {
-        val directory = Files.createTempDirectory("chat-revision").toFile()
-        val repository = JvmChatRepository(RecoverableBlobStore(directory, TestClock()), TestClock(), TestIds())
-        assertTrue(repository.save(snapshot("one"), 1L) is DomainResult.Err)
-        val created = repository.save(snapshot("one"), null) as DomainResult.Ok
-        assertEquals(0L, created.value.summary.revision)
-        assertTrue(repository.save(snapshot("one"), null) is DomainResult.Err)
-        assertTrue(repository.save(snapshot("one"), 1L) is DomainResult.Err)
-        val updated = repository.save(snapshot("one"), 0L) as DomainResult.Ok
-        assertEquals(1L, updated.value.summary.revision)
-        directory.deleteRecursively()
-        Unit
+    private companion object {
+        const val SLUG = "1e6905db-bab6-4901-913b-06d18cab5a8f"
+        const val OTHER_SLUG = "f1c1d103-464a-418a-a643-f9dab81589b9"
     }
 
-    @Test fun `chat storage accepts a UTF-8 BOM before a valid metadata header`() = runBlocking {
-        val directory = Files.createTempDirectory("chat-bom").toFile()
-        val clock = TestClock()
-        val store = RecoverableBlobStore(directory, clock)
-        val repository = JvmChatRepository(store, clock, TestIds())
-        assertTrue(repository.save(snapshot("one"), null) is DomainResult.Ok)
-        val original = store.read("repository.chats")!!
-        store.put("repository.chats", byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + original)
-        val reopened = JvmChatRepository(RecoverableBlobStore(directory, clock), clock, TestIds())
-        assertEquals(1, reopened.sessions.value.size)
-        directory.deleteRecursively()
-        Unit
-    }
-
-    @Test fun `malformed chat first lines and truncated message records are rejected`() = runBlocking {
-        val directory = Files.createTempDirectory("chat-malformed-headers").toFile()
-        val clock = TestClock()
-        val malformed = listOf(
-            "42",
-            "\n{\"chat_metadata\":{}}",
-            "{\"chat_metadata\":{\"id\":\"one\",\"messageCount\":1}}",
+    private fun snapshot(id: String = "one", slug: String? = SLUG, revision: Long = 0L): ChatSessionSnapshot {
+        val metadata = if (slug == null) "{}" else "{\"integrity\":\"$slug\",\"custom_header\":{\"keep\":true}}"
+        val message = ChatMessage.of(
+            MessageId("message-1"), "assistant", "Char", CharacterId("char"), "Hello",
+            emptyList(), 0, false, 1L,
+            RawJsonDocument.fromJsonString("{\"custom_message\":{\"keep\":true}}"),
         )
-        malformed.forEachIndexed { index, content ->
-            val store = RecoverableBlobStore(directory, clock)
-            val bytes = content.toByteArray()
-            store.put("repository.chats", bytes)
-            val repository = JvmChatRepository(RecoverableBlobStore(directory, clock), clock, TestIds())
-            assertTrue(repository.save(snapshot("new-$index"), null) is DomainResult.Err)
-            assertArrayEquals(bytes, store.read("repository.chats"))
-        }
-        directory.deleteRecursively()
-        Unit
+        return ChatSessionSnapshot.of(
+            ChatSessionSummary(ChatId(id), CharacterId("char"), null, "Chat", 1, revision, 1),
+            listOf(message), null, emptyList(), slug, RawJsonDocument.fromJsonString(metadata),
+        )
     }
 
-    @Test fun `chat storage rejects invalid header integrity without overwriting bytes`() = runBlocking {
-        val directory = Files.createTempDirectory("chat-integrity").toFile()
-        val store = RecoverableBlobStore(directory, TestClock())
-        val original = "not-json{{{\n{\"orphan\":true}".toByteArray()
-        store.put("repository.chats", original)
-        val repository = JvmChatRepository(store, TestClock(), TestIds())
-        assertTrue(repository.save(snapshot("one"), null) is DomainResult.Err)
-        assertArrayEquals(original, store.read("repository.chats"))
-        directory.deleteRecursively()
-        Unit
+    private fun jsonl(slug: String?): ByteArray {
+        val metadata = if (slug == null) "{}" else "{\"integrity\":\"$slug\"}"
+        return ("{\"user_name\":\"User\",\"character_name\":\"Char\",\"chat_metadata\":$metadata}\n" +
+            "{\"name\":\"Char\",\"is_user\":false,\"mes\":\"Hello\"}").toByteArray()
+    }
+
+    private fun repository(directory: java.io.File, clock: TestClock = TestClock()) =
+        JvmChatRepository(RecoverableBlobStore(directory, clock), clock, TestIds())
+
+    private fun assertRejectedAndUntouched(
+        original: ByteArray,
+        incoming: ChatSessionSnapshot = snapshot(),
+        force: Boolean = false,
+    ) = runBlocking {
+        val directory = Files.createTempDirectory("chat-integrity-reject").toFile()
+        try {
+            val clock = TestClock()
+            val store = RecoverableBlobStore(directory, clock)
+            store.put("repository.chats", original)
+            val result = repository(directory, clock).save(incoming, null, force)
+            assertTrue(result is DomainResult.Err)
+            assertArrayEquals(original, RecoverableBlobStore(directory, clock).read("repository.chats"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun `writes a new file when none exists`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-new").toFile()
+        try {
+            val result = repository(directory).save(snapshot(), null)
+            assertTrue(result is DomainResult.Ok)
+            val bytes = RecoverableBlobStore(directory, TestClock()).read("repository.chats.chat.one")!!
+            assertTrue(bytes.toString(Charsets.UTF_8).lineSequence().first().contains("chat_metadata"))
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `overwrites when the integrity slug matches`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-match").toFile()
+        try {
+            val clock = TestClock()
+            val store = RecoverableBlobStore(directory, clock)
+            store.put("repository.chats", jsonl(SLUG))
+            val result = repository(directory, clock).save(snapshot(), null)
+            assertTrue(result is DomainResult.Ok)
+            assertTrue(store.read("repository.chats.chat.one")!!.toString(Charsets.UTF_8).contains("custom_header"))
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `refuses a mismatching slug and keeps original bytes`() = runBlocking {
+        assertRejectedAndUntouched(jsonl(SLUG), snapshot(slug = OTHER_SLUG))
+    }
+
+    @Test fun `overwrites a legacy chat without integrity metadata`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-legacy").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", jsonl(null))
+            val result = repository(directory, clock).save(snapshot(), null)
+            assertTrue(result is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `overwrites an empty file`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-empty").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", ByteArray(0))
+            assertTrue(repository(directory, clock).save(snapshot(), null) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `rejects an unparseable non-empty header and keeps original bytes`() = runBlocking {
+        assertRejectedAndUntouched("this is not json{{{".toByteArray())
+    }
+
+    @Test fun `rejects a truncated header and keeps original bytes`() = runBlocking {
+        val original = jsonl(SLUG).copyOfRange(0, 25)
+        assertRejectedAndUntouched(original)
+    }
+
+    @Test fun `rejects a non-object first line and keeps original bytes`() = runBlocking {
+        assertRejectedAndUntouched("42\n{\"name\":\"Char\"}".toByteArray())
+    }
+
+    @Test fun `rejects a blank first line with content below and keeps original bytes`() = runBlocking {
+        assertRejectedAndUntouched(("\n" + jsonl(SLUG).toString(Charsets.UTF_8)).toByteArray())
+    }
+
+    @Test fun `ignores a UTF-8 BOM before a matching header`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-bom-match").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + jsonl(SLUG))
+            assertTrue(repository(directory, clock).save(snapshot(), null) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `checks the slug behind a UTF-8 BOM`() = runBlocking {
+        val original = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + jsonl(SLUG)
+        assertRejectedAndUntouched(original, snapshot(slug = OTHER_SLUG))
+    }
+
+    @Test fun `force overwrites a corrupted file`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-force-corrupt").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", "not-json{{{".toByteArray())
+            assertTrue(repository(directory, clock).save(snapshot(), null, true) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `force overwrites a mismatching file`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-force-mismatch").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", jsonl(SLUG))
+            assertTrue(repository(directory, clock).save(snapshot(slug = OTHER_SLUG), null, true) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `skips the check when incoming chat has no slug`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-no-incoming-slug").toFile()
+        try {
+            val clock = TestClock()
+            RecoverableBlobStore(directory, clock).put("repository.chats", jsonl(SLUG))
+            assertTrue(repository(directory, clock).save(snapshot(slug = null), null) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `each chat is stored as an independent SillyTavern JSONL document`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-independent-jsonl").toFile()
+        try {
+            val clock = TestClock()
+            val repository = repository(directory, clock)
+            assertTrue(repository.save(snapshot("one"), null) is DomainResult.Ok)
+            assertTrue(repository.save(snapshot("two"), null) is DomainResult.Ok)
+            val store = RecoverableBlobStore(directory, clock)
+            listOf("one", "two").forEach { id ->
+                val lines = store.read("repository.chats.chat.$id")!!.toString(Charsets.UTF_8).lines()
+                assertTrue(lines.first().contains("chat_metadata"))
+                assertTrue(lines.drop(1).all { !it.contains("chat_metadata") })
+            }
+            assertEquals(2, repository(directory, clock).sessions.value.size)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `round trips header and message unknown fields losslessly`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-lossless").toFile()
+        try {
+            val clock = TestClock()
+            val first = repository(directory, clock).save(snapshot(), null) as DomainResult.Ok
+            val reopened = repository(directory, clock)
+            val loaded = reopened.get(first.value.summary.id) as DomainResult.Ok
+            val header = loaded.value.chatMetadata.root as JsonObject
+            assertEquals(JsonPrimitive(true), (header["chat_metadata"] as JsonObject)["custom_header"]!!.jsonObject["keep"])
+            assertEquals(JsonPrimitive(true), (loaded.value.messages.single().extra.root as JsonObject)["custom_message"]!!.jsonObject["keep"])
+        } finally { directory.deleteRecursively() }
     }
 }

@@ -60,4 +60,92 @@ class RecoverableBlobStoreTest {
         assertEquals(1, RecoverableBlobStore(dir, clock).recoverOnStartup().pendingCount)
         dir.deleteRecursively()
     }
+
+    @Test fun `index commit crash is promoted to committed on restart`() {
+        val dir = Files.createTempDirectory("blob-index-promote").toFile()
+        val once = AtomicBoolean()
+        assertThrows<IllegalStateException> {
+            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (point == "afterIndexReplace" && once.compareAndSet(false, true)) error("crash")
+            }).put("asset", "new".toByteArray())
+        }
+        val reopened = RecoverableBlobStore(dir, clock)
+        assertEquals(1, reopened.recoverOnStartup().committedCount)
+        assertArrayEquals("new".toByteArray(), reopened.read("asset"))
+        dir.deleteRecursively()
+    }
+
+    @Test fun `remove uses pending delete and completes after index crash`() {
+        val dir = Files.createTempDirectory("blob-remove-crash").toFile()
+        RecoverableBlobStore(dir, clock).put("asset", "old".toByteArray())
+        val once = AtomicBoolean()
+        assertThrows<IllegalStateException> {
+            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (point == "afterDeleteIndexReplace" && once.compareAndSet(false, true)) error("crash")
+            }).remove("asset")
+        }
+        val reopened = RecoverableBlobStore(dir, clock)
+        reopened.recoverOnStartup()
+        assertNull(reopened.read("asset"))
+        dir.deleteRecursively()
+    }
+
+    @Test fun `corrupted index fails closed without deleting valid blobs`() {
+        val dir = Files.createTempDirectory("blob-corrupt-index").toFile()
+        val store = RecoverableBlobStore(dir, clock)
+        store.put("first", "one".toByteArray())
+        store.put("second", "two".toByteArray())
+        val blobs = dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet()
+        val index = dir.resolve("index.tsv")
+        val lines = index.readLines().toMutableList()
+        lines[0] = lines[0].replaceFirst("I1", "I9")
+        index.writeText(lines.joinToString("\n") + "\n")
+        assertThrows<IllegalStateException> { RecoverableBlobStore(dir, clock).recoverOnStartup() }
+        assertEquals(blobs, dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet())
+        dir.deleteRecursively()
+    }
+
+    @Test fun `middle journal corruption fails closed`() {
+        val dir = Files.createTempDirectory("blob-corrupt-journal").toFile()
+        val store = RecoverableBlobStore(dir, clock)
+        store.put("first", "one".toByteArray())
+        store.put("second", "two".toByteArray())
+        val journal = dir.resolve("journal.tsv")
+        val lines = journal.readLines().toMutableList()
+        lines[0] = lines[0].replaceFirst("J1", "J9")
+        journal.writeText(lines.joinToString("\n") + "\n")
+        val blobs = dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet()
+        assertThrows<IllegalStateException> { RecoverableBlobStore(dir, clock).recoverOnStartup() }
+        assertEquals(blobs, dir.listFiles { file -> file.extension == "blob" }!!.map { it.name }.toSet())
+    }
+
+    @Test fun `batch crash before durable index leaves every key absent`() {
+        val dir = Files.createTempDirectory("blob-batch-crash").toFile()
+        val once = AtomicBoolean()
+        assertThrows<IllegalStateException> {
+            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (point == "afterBlobWrite" && once.compareAndSet(false, true)) error("crash")
+            }).commitBatch(listOf(BlobBatchOperation.put("first", "one".toByteArray()), BlobBatchOperation.put("second", "two".toByteArray())))
+        }
+        val reopened = RecoverableBlobStore(dir, clock)
+        reopened.recoverOnStartup()
+        assertNull(reopened.read("first"))
+        assertNull(reopened.read("second"))
+        dir.deleteRecursively()
+    }
+
+    @Test fun `batch index commit crash promotes all keys together`() {
+        val dir = Files.createTempDirectory("blob-batch-promote").toFile()
+        val once = AtomicBoolean()
+        assertThrows<IllegalStateException> {
+            RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (point == "afterIndexReplace" && once.compareAndSet(false, true)) error("crash")
+            }).commitBatch(listOf(BlobBatchOperation.put("first", "one".toByteArray()), BlobBatchOperation.put("second", "two".toByteArray())))
+        }
+        val reopened = RecoverableBlobStore(dir, clock)
+        assertEquals(1, reopened.recoverOnStartup().committedCount)
+        assertArrayEquals("one".toByteArray(), reopened.read("first"))
+        assertArrayEquals("two".toByteArray(), reopened.read("second"))
+        dir.deleteRecursively()
+    }
 }

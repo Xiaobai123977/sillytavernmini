@@ -23,5 +23,30 @@ class GroupSummary private constructor(val id:GroupId,val name:String,val member
 class GroupDetail private constructor(val summary:GroupSummary,val disabledMemberIds:Set<CharacterId>,val allowSelfResponses:Boolean,val rawDocument:RawJsonDocument) { companion object { fun of(summary:GroupSummary,disabledMemberIds:Set<CharacterId>,allowSelfResponses:Boolean,rawDocument:RawJsonDocument)=GroupDetail(summary,freezeSet(disabledMemberIds),allowSelfResponses,rawDocument) } }
 data class ChatSessionSummary(val id:ChatId,val characterId:CharacterId?,val groupId:GroupId?,val title:String,val messageCount:Int,val revision:Long,val updatedAtEpochMs:Long)
 class ChatMessage private constructor(val id:MessageId,val role:String,val speakerName:String,val speakerCharacterId:CharacterId?,val text:String,val swipes:List<String>,val activeSwipeIndex:Int,val isSystem:Boolean,val createdAtEpochMs:Long,val extra:RawJsonDocument) { companion object { fun of(id:MessageId,role:String,speakerName:String,speakerCharacterId:CharacterId?,text:String,swipes:List<String>,activeSwipeIndex:Int,isSystem:Boolean,createdAtEpochMs:Long,extra:RawJsonDocument)=ChatMessage(id,role,speakerName,speakerCharacterId,text,freezeList(swipes),activeSwipeIndex,isSystem,createdAtEpochMs,extra) } }
-class ChatSessionSnapshot private constructor(val summary:ChatSessionSummary,val messages:List<ChatMessage>,val activePersonaId:PersonaId?,val boundWorldbookIds:List<WorldbookId>) { companion object { fun of(summary:ChatSessionSummary,messages:List<ChatMessage>,activePersonaId:PersonaId?,boundWorldbookIds:List<WorldbookId>)=ChatSessionSnapshot(summary,freezeList(messages),activePersonaId,freezeList(boundWorldbookIds)) } }
+class ChatSessionSnapshot private constructor(
+    val summary: ChatSessionSummary,
+    val messages: List<ChatMessage>,
+    val activePersonaId: PersonaId?,
+    val boundWorldbookIds: List<WorldbookId>,
+    val integritySlug: String? = null,
+    val chatMetadata: RawJsonDocument = RawJsonDocument.empty(),
+) {
+    companion object {
+        fun of(
+            summary: ChatSessionSummary,
+            messages: List<ChatMessage>,
+            activePersonaId: PersonaId?,
+            boundWorldbookIds: List<WorldbookId>,
+            integritySlug: String? = null,
+            chatMetadata: RawJsonDocument = RawJsonDocument.empty(),
+        ) = ChatSessionSnapshot(
+            summary,
+            freezeList(messages),
+            activePersonaId,
+            freezeList(boundWorldbookIds),
+            integritySlug,
+            chatMetadata,
+        )
+    }
+}
 data class SettingsSnapshot(val revision:Long,val rawDocument:RawJsonDocument)

@@ -1,6 +1,7 @@
 package com.stmini.core.storage.repository
 
 import com.stmini.core.model.*
+import com.stmini.core.storage.store.BlobBatchOperation
 import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.util.Collections
@@ -175,6 +176,10 @@ class JvmGroupRepository(
                 records = LinkedHashMap(saved.records)
                 _groups.value = saved.groups.toList()
             }
+
+            override fun commit() {
+                publish()
+            }
         })
     }
 
@@ -263,15 +268,18 @@ class JvmGroupRepository(
     }
 
     private fun persist(next: LinkedHashMap<String, GroupRecord>): DomainResult<Unit> = try {
-        val previous = store.snapshotContents()
-        try {
-            store.put(KEY, encodeGroups(next))
-        } catch (failure: Throwable) {
-            store.restoreContents(previous)
-            throw failure
+        val encoded = encodeGroups(next)
+        if (transactionRunner?.stage(store, KEY, encoded) != true) {
+            val previous = store.snapshotContents()
+            try {
+                store.put(KEY, encoded)
+            } catch (failure: Throwable) {
+                store.restoreContents(previous)
+                throw failure
+            }
         }
         records = next
-        publish()
+        if (transactionRunner?.hasActiveTransaction() != true) publish()
         DomainResult.Ok(Unit)
     } catch (failure: Throwable) {
         integrity("group_persist", failure)
@@ -288,59 +296,92 @@ class JvmGroupRepository(
 
 private data class ChatRecord(val id: String, val snapshot: ChatSessionSnapshot)
 
-private fun chatMetadata(snapshot: ChatSessionSnapshot): JsonObject = buildJsonObject {
+private fun chatHeader(snapshot: ChatSessionSnapshot): JsonObject {
+    val raw = snapshot.chatMetadata.root as? JsonObject ?: JsonObject(emptyMap())
+    val header = LinkedHashMap<String, JsonElement>()
+    val metadata = LinkedHashMap<String, JsonElement>()
+    if (raw["chat_metadata"] is JsonObject) {
+        header.putAll(raw)
+        metadata.putAll(raw["chat_metadata"] as JsonObject)
+    } else {
+        metadata.putAll(raw)
+    }
     val summary = snapshot.summary
-    put("id", summary.id.value)
-    put("characterId", summary.characterId?.value)
-    put("groupId", summary.groupId?.value)
-    put("title", summary.title)
-    put("messageCount", snapshot.messages.size)
-    put("revision", summary.revision)
-    put("updatedAtEpochMs", summary.updatedAtEpochMs)
-    put("activePersonaId", snapshot.activePersonaId?.value)
-    put("boundWorldbookIds", stringArray(snapshot.boundWorldbookIds.map { it.value }))
+    metadata["id"] = JsonPrimitive(summary.id.value)
+    summary.characterId?.value?.let { metadata["characterId"] = JsonPrimitive(it) } ?: metadata.remove("characterId")
+    summary.groupId?.value?.let { metadata["groupId"] = JsonPrimitive(it) } ?: metadata.remove("groupId")
+    metadata["title"] = JsonPrimitive(summary.title)
+    metadata["messageCount"] = JsonPrimitive(snapshot.messages.size)
+    metadata["revision"] = JsonPrimitive(summary.revision)
+    metadata["updatedAtEpochMs"] = JsonPrimitive(summary.updatedAtEpochMs)
+    snapshot.activePersonaId?.value?.let { metadata["activePersonaId"] = JsonPrimitive(it) } ?: metadata.remove("activePersonaId")
+    metadata["boundWorldbookIds"] = stringArray(snapshot.boundWorldbookIds.map { it.value })
+    snapshot.integritySlug?.let { metadata["integrity"] = JsonPrimitive(it) }
+    header["chat_metadata"] = JsonObject(metadata)
+    return JsonObject(header)
 }
 
-private fun chatMessageJson(message: ChatMessage): JsonObject = buildJsonObject {
-    put("id", message.id.value)
-    put("role", message.role)
-    put("speakerName", message.speakerName)
-    put("speakerCharacterId", message.speakerCharacterId?.value)
-    put("text", message.text)
-    put("swipes", stringArray(message.swipes))
-    put("activeSwipeIndex", message.activeSwipeIndex)
-    put("isSystem", message.isSystem)
-    put("createdAtEpochMs", message.createdAtEpochMs)
-    put("extra", message.extra.root)
+private fun chatMessageJson(message: ChatMessage): JsonObject {
+    val values = LinkedHashMap<String, JsonElement>()
+    (message.extra.root as? JsonObject)?.let { values.putAll(it) }
+    values["id"] = JsonPrimitive(message.id.value)
+    values["role"] = JsonPrimitive(message.role)
+    values["speakerName"] = JsonPrimitive(message.speakerName)
+    message.speakerCharacterId?.value?.let { values["speakerCharacterId"] = JsonPrimitive(it) } ?: values.remove("speakerCharacterId")
+    values["text"] = JsonPrimitive(message.text)
+    values["swipes"] = stringArray(message.swipes)
+    values["activeSwipeIndex"] = JsonPrimitive(message.activeSwipeIndex)
+    values["isSystem"] = JsonPrimitive(message.isSystem)
+    values["createdAtEpochMs"] = JsonPrimitive(message.createdAtEpochMs)
+    values["name"] = JsonPrimitive(message.speakerName)
+    values["is_user"] = JsonPrimitive(message.role.equals("user", ignoreCase = true))
+    values["mes"] = JsonPrimitive(message.text)
+    values["send_date"] = JsonPrimitive(java.time.Instant.ofEpochMilli(message.createdAtEpochMs).toString())
+    return JsonObject(values)
+}
+
+private fun encodeChat(record: ChatRecord): ByteArray {
+    val lines = ArrayList<String>()
+    lines += chatHeader(record.snapshot).toString()
+    record.snapshot.messages.forEach { lines += chatMessageJson(it).toString() }
+    return lines.joinToString("\n").toByteArray()
 }
 
 private fun encodeChats(records: Map<String, ChatRecord>): ByteArray {
     val lines = ArrayList<String>()
     records.values.forEach { record ->
-        lines += buildJsonObject { put("chat_metadata", chatMetadata(record.snapshot)) }.toString()
+        lines += chatHeader(record.snapshot).toString()
         record.snapshot.messages.forEach { lines += chatMessageJson(it).toString() }
     }
     return lines.joinToString("\n").toByteArray()
 }
 
-private fun chatMessage(element: JsonElement): ChatMessage {
+private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
     val root = element as? JsonObject ?: throw IllegalArgumentException("Chat message must be an object")
-    val swipes = root.stringList("swipes")
-    val activeSwipeIndex = root.int("activeSwipeIndex")
-    require(activeSwipeIndex >= 0 && (swipes.isEmpty() && activeSwipeIndex == 0 || swipes.isNotEmpty() && activeSwipeIndex < swipes.size)) {
-        "Invalid active swipe index"
-    }
+    val nestedExtra = root["extra"] as? JsonObject
+    val known = setOf("id", "role", "speakerName", "speakerCharacterId", "text", "swipes", "activeSwipeIndex", "isSystem", "createdAtEpochMs", "extra", "name", "is_user", "mes", "send_date")
+    val unknown = LinkedHashMap<String, JsonElement>()
+    root.forEach { (key, value) -> if (key !in known) unknown[key] = value }
+    nestedExtra?.forEach { (key, value) -> if (key !in unknown) unknown[key] = value }
+    val role = root.optionalString("role") ?: if (root["is_user"]?.jsonPrimitive?.booleanOrNull == true) "user" else "assistant"
+    val speaker = root.optionalString("speakerName") ?: root.optionalString("name") ?: ""
+    val text = root.optionalString("text") ?: root.optionalString("mes") ?: ""
+    val swipes = if (root["swipes"] == null) emptyList() else root.stringList("swipes")
+    val activeSwipeIndex = root["activeSwipeIndex"]?.jsonPrimitive?.intOrNull ?: 0
+    val createdAt = root["createdAtEpochMs"]?.jsonPrimitive?.longOrNull
+        ?: root["send_date"]?.jsonPrimitive?.content?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+        ?: 0L
     return ChatMessage.of(
-        id = MessageId(root.string("id")),
-        role = root.string("role"),
-        speakerName = root.string("speakerName"),
+        id = MessageId(root.optionalString("id") ?: "message-$ordinal"),
+        role = role,
+        speakerName = speaker,
         speakerCharacterId = root.optionalString("speakerCharacterId")?.let(::CharacterId),
-        text = root.string("text"),
+        text = text,
         swipes = swipes,
         activeSwipeIndex = activeSwipeIndex,
-        isSystem = root.boolean("isSystem"),
-        createdAtEpochMs = root.long("createdAtEpochMs"),
-        extra = RawJsonDocument.of(root["extra"] ?: throw IllegalArgumentException("Chat message extra is missing")),
+        isSystem = root["isSystem"]?.jsonPrimitive?.booleanOrNull ?: false,
+        createdAtEpochMs = createdAt,
+        extra = RawJsonDocument.fromJsonObject(JsonObject(unknown)),
     )
 }
 
@@ -348,10 +389,10 @@ private fun decodeChats(bytes: ByteArray): LinkedHashMap<String, ChatRecord> {
     val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
     if (text.isEmpty()) return LinkedHashMap()
     val lines = text.split('\n')
+    require(lines.none { it.isBlank() }) { "Blank chat record line" }
     val records = LinkedHashMap<String, ChatRecord>()
     var index = 0
     while (index < lines.size) {
-        require(lines[index].isNotBlank()) { "Blank chat header line" }
         val header = Json.parseToJsonElement(lines[index]) as? JsonObject
             ?: throw IllegalArgumentException("Chat header must be an object")
         val metadata = header["chat_metadata"] as? JsonObject
@@ -359,7 +400,7 @@ private fun decodeChats(bytes: ByteArray): LinkedHashMap<String, ChatRecord> {
         val id = metadata.string("id")
         val count = metadata.int("messageCount")
         require(count >= 0 && index + count < lines.size) { "Chat message count is invalid" }
-        val messages = (1..count).map { offset -> chatMessage(Json.parseToJsonElement(lines[index + offset])) }
+        val messages = (1..count).map { offset -> chatMessage(Json.parseToJsonElement(lines[index + offset]), offset) }
         require(messages.map { it.id.value }.toSet().size == messages.size) { "Duplicate chat message id" }
         val summary = ChatSessionSummary(
             id = ChatId(id),
@@ -370,16 +411,33 @@ private fun decodeChats(bytes: ByteArray): LinkedHashMap<String, ChatRecord> {
             revision = metadata.long("revision"),
             updatedAtEpochMs = metadata.long("updatedAtEpochMs"),
         )
-        require(summary.messageCount == messages.size) { "Chat message count mismatch" }
         require(records.put(id, ChatRecord(id, ChatSessionSnapshot.of(
             summary = summary,
             messages = messages,
             activePersonaId = metadata.optionalString("activePersonaId")?.let(::PersonaId),
             boundWorldbookIds = metadata.stringList("boundWorldbookIds").map(::WorldbookId),
+            integritySlug = metadata.optionalString("integrity"),
+            chatMetadata = RawJsonDocument.of(header),
         ))) == null) { "Duplicate chat id" }
         index += count + 1
     }
     return records
+}
+
+private fun incomingIntegritySlug(snapshot: ChatSessionSnapshot): String? {
+    if (snapshot.integritySlug != null) return snapshot.integritySlug
+    val root = snapshot.chatMetadata.root as? JsonObject ?: return null
+    val nested = root["chat_metadata"] as? JsonObject
+    return (nested ?: root).optionalString("integrity")
+}
+
+private fun existingChatIntegrityMatches(bytes: ByteArray?, incomingSlug: String): Boolean {
+    if (bytes == null || bytes.isEmpty()) return true
+    val firstLine = bytes.toString(Charsets.UTF_8).substringBefore('\n').removePrefix("\uFEFF")
+    val header = runCatching { Json.parseToJsonElement(firstLine) as? JsonObject }.getOrNull() ?: return false
+    val metadata = header["chat_metadata"] as? JsonObject
+    val existingSlug = metadata?.optionalString("integrity")
+    return existingSlug == null || existingSlug == incomingSlug
 }
 
 private fun validateChatSnapshot(snapshot: ChatSessionSnapshot): String? {
@@ -423,7 +481,21 @@ class JvmChatRepository(
     init {
         runCatching {
             store.recoverOnStartup()
-            store.read(KEY)?.let { records = decodeChats(it) }
+            val manifest = store.read(KEY)
+            if (manifest != null) {
+                val text = manifest.toString(Charsets.UTF_8)
+                if (text.startsWith("[")) {
+                    val ids = (Json.parseToJsonElement(text) as JsonArray).map { it.jsonPrimitive.content }
+                    ids.forEach { chatId ->
+                        val chatBytes = store.read(chatKey(chatId)) ?: error("Missing chat blob $chatId")
+                        val decoded = decodeChats(chatBytes)
+                        require(decoded.size == 1 && decoded.containsKey(chatId)) { "Invalid chat blob $chatId" }
+                        records.putAll(decoded)
+                    }
+                } else {
+                    records = decodeChats(manifest)
+                }
+            }
             publish()
         }.onFailure { loadError = it }
         transactionRunner?.register(object : JvmAssetTransactionRunner.Participant {
@@ -438,6 +510,10 @@ class JvmChatRepository(
                 store.restoreContents(saved.storeContents)
                 records = LinkedHashMap(saved.records)
                 _sessions.value = saved.sessions.toList()
+            }
+
+            override fun commit() {
+                publish()
             }
         })
     }
@@ -461,8 +537,28 @@ class JvmChatRepository(
         records[id.value]?.let { DomainResult.Ok(it.snapshot) } ?: notFound("chat", id.value)
     }
 
-    override suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?): DomainResult<ChatSessionSnapshot> = mutex.withLock {
-        loadError?.let { return@withLock integrity("chat_load", it) }
+    override suspend fun save(
+        snapshot: ChatSessionSnapshot,
+        expectedRevision: Long?,
+        forceOverwrite: Boolean,
+    ): DomainResult<ChatSessionSnapshot> = mutex.withLock {
+        val incomingSlug = incomingIntegritySlug(snapshot)
+        if (loadError != null) {
+            val existing = runCatching { existingChatBytes(snapshot.summary.id.value) }
+                .getOrElse { return@withLock integrity("chat_load", it) }
+            if (!forceOverwrite && incomingSlug != null && !existingChatIntegrityMatches(existing, incomingSlug)) {
+                return@withLock DomainResult.Err(DomainError.IntegrityFailed("chat_integrity", "Chat integrity check failed"))
+            }
+            records = LinkedHashMap()
+            loadError = null
+        }
+        if (!forceOverwrite && incomingSlug != null) {
+            val existing = runCatching { existingChatBytes(snapshot.summary.id.value) }
+                .getOrElse { return@withLock integrity("chat_load", it) }
+            if (!existingChatIntegrityMatches(existing, incomingSlug)) {
+                return@withLock DomainResult.Err(DomainError.IntegrityFailed("chat_integrity", "Chat integrity check failed"))
+            }
+        }
         validateChatSnapshot(snapshot)?.let { return@withLock validation(it) }
         val id = snapshot.summary.id.value
         val current = records[id]
@@ -477,7 +573,14 @@ class JvmChatRepository(
             revision = nextRevision,
             updatedAtEpochMs = clock.nowEpochMs(),
         )
-        val normalized = ChatSessionSnapshot.of(summary, snapshot.messages, snapshot.activePersonaId, snapshot.boundWorldbookIds)
+        val normalized = ChatSessionSnapshot.of(
+            summary,
+            snapshot.messages,
+            snapshot.activePersonaId,
+            snapshot.boundWorldbookIds,
+            snapshot.integritySlug ?: incomingSlug,
+            snapshot.chatMetadata,
+        )
         val updated = ChatRecord(id, normalized)
         val next = LinkedHashMap(records).apply { put(id, updated) }
         when (val persisted = persist(next)) {
@@ -493,16 +596,28 @@ class JvmChatRepository(
         persist(next)
     }
 
+    private fun existingChatBytes(id: String): ByteArray? {
+        store.read(chatKey(id))?.let { return it }
+        val legacy = store.read(KEY) ?: return null
+        return if (legacy.toString(Charsets.UTF_8).startsWith("[")) null else legacy
+    }
+
+    private fun chatKey(id: String): String = "$KEY.chat.$id"
+
     private fun persist(next: LinkedHashMap<String, ChatRecord>): DomainResult<Unit> = try {
-        val previous = store.snapshotContents()
-        try {
-            store.put(KEY, encodeChats(next))
-        } catch (failure: Throwable) {
-            store.restoreContents(previous)
-            throw failure
+        val existingKeys = store.snapshotContents().keys.filter { it.startsWith("$KEY.chat.") }.toSet()
+        val operations = ArrayList<BlobBatchOperation>()
+        next.values.forEach { record -> operations += BlobBatchOperation.put(chatKey(record.id), encodeChat(record)) }
+        (existingKeys - next.keys.map(::chatKey).toSet()).forEach { operations += BlobBatchOperation.delete(it) }
+        val manifest = JsonArray(next.keys.map(::JsonPrimitive)).toString().toByteArray()
+        operations += BlobBatchOperation.put(KEY, manifest)
+        if (transactionRunner?.hasActiveTransaction() == true) {
+            operations.forEach { operation -> transactionRunner.stage(store, operation.key, operation.bytes) }
+        } else {
+            store.commitBatch(operations)
         }
         records = next
-        publish()
+        if (transactionRunner?.hasActiveTransaction() != true) publish()
         DomainResult.Ok(Unit)
     } catch (failure: Throwable) {
         integrity("chat_persist", failure)
@@ -616,6 +731,10 @@ class JvmSettingsRepository(
                 _activeWorldbookState.value = saved.activeWorldbookState
                 _activePresetId.value = saved.activePresetId
             }
+
+            override fun commit() {
+                publish()
+            }
         })
     }
 
@@ -721,15 +840,18 @@ class JvmSettingsRepository(
     }
 
     private fun persist(next: SettingsState): DomainResult<Unit> = try {
-        val previous = store.snapshotContents()
-        try {
-            store.put(KEY, encodeSettings(next))
-        } catch (failure: Throwable) {
-            store.restoreContents(previous)
-            throw failure
+        val encoded = encodeSettings(next)
+        if (transactionRunner?.stage(store, KEY, encoded) != true) {
+            val previous = store.snapshotContents()
+            try {
+                store.put(KEY, encoded)
+            } catch (failure: Throwable) {
+                store.restoreContents(previous)
+                throw failure
+            }
         }
         state = next
-        publish()
+        if (transactionRunner?.hasActiveTransaction() != true) publish()
         DomainResult.Ok(Unit)
     } catch (failure: Throwable) {
         integrity("settings_persist", failure)

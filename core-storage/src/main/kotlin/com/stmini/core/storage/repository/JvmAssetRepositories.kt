@@ -29,7 +29,7 @@ private class JvmJsonAssetRepository<S, D>(
     private val kind: String,
     private val summaryOf: (StoredAsset) -> S,
     private val detailOf: (StoredAsset) -> D,
-    transactionRunner: JvmAssetTransactionRunner?,
+    private val transactionRunner: JvmAssetTransactionRunner?,
 ) {
     private data class RepositorySnapshot<S>(
         val assets: List<StoredAsset>,
@@ -51,6 +51,10 @@ private class JvmJsonAssetRepository<S, D>(
                 store.restoreContents(saved.storeContents)
                 assets = saved.assets
                 _items.value = saved.items
+            }
+
+            override fun commit() {
+                _items.value = assets.map(summaryOf)
             }
         })
     }
@@ -139,9 +143,14 @@ private class JvmJsonAssetRepository<S, D>(
 
     private fun persistAndPublish(next: List<StoredAsset>) {
         val normalized = next.sortedWith(compareByDescending<StoredAsset> { it.updatedAtEpochMs }.thenBy { it.id })
+        val encoded = encodeAssets(normalized).toByteArray(StandardCharsets.UTF_8)
+        if (transactionRunner?.stage(store, key, encoded) == true) {
+            assets = normalized
+            return
+        }
         val previous = store.snapshotContents()
         try {
-            store.put(key, encodeAssets(normalized).toByteArray(StandardCharsets.UTF_8))
+            store.put(key, encoded)
             assets = normalized
             _items.value = normalized.map(summaryOf)
         } catch (failure: Throwable) {
