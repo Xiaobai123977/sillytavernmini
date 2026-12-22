@@ -3,6 +3,9 @@ package com.stmini.core.llm
 import com.stmini.core.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class OkHttpLlmClientTest {
     private lateinit var server: MockWebServer
@@ -19,12 +23,11 @@ class OkHttpLlmClientTest {
     @AfterEach fun tearDown() { server.shutdown() }
 
     private fun client(kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE, mode: OpenAiWireMode? = OpenAiWireMode.CHAT_COMPLETIONS): Pair<OkHttpLlmClient, GenerationPlan> {
-        val p = provider("p1", server.url("/v1").toString(), kind)
         val configured = if (kind == ProviderKind.OPENAI_COMPATIBLE) provider("p1", server.url("/v1").toString(), kind) else provider("p1", server.url("").toString(), kind)
         store.values[configured.secretRef] = SecretMaterial.of("test-api-key")
         val repo = JvmAiConfigRepository(store, listOf(configured), listOf(pool()))
         val target = ResolvedExecutionTarget.of(PoolEntryId("pool1"), configured.id, kind, configured.baseUrl, mode, "model", configured.defaultHeaders, configured.additionalSensitiveHeaderNames, SecretMaterial.of("test-api-key"), SamplingConfig.of(maxOutputTokens = 50))
-        return OkHttpLlmClient(repo, store) to GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 3))
+        return OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))) to GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 3))
     }
 
     private fun request() = LlmRequest.of("session", listOf(LlmMessage("user", "hello")), SamplingConfig.of(), true)
@@ -77,7 +80,7 @@ class OkHttpLlmClientTest {
         assertEquals("/v1/responses", server.takeRequest().path)
     }
 
-    @Test fun anthropicMapsTextThinkingToolAndUsage() = runBlocking {
+    @Test fun anthropicMapsTextThinkingAndMultipleToolBlocks() = runBlocking {
         val (client, plan) = client(ProviderKind.ANTHROPIC, null)
         server.enqueue(MockResponse().setBody("""
             event: message_start
@@ -89,8 +92,23 @@ class OkHttpLlmClientTest {
             event: content_block_delta
             data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello"}}
 
+            event: content_block_start
+            data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool-1","name":"weather","input":{}}}
+
             event: content_block_delta
-            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}
+            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"Rome\"}"}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"tool-2","name":"lookup","input":{}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":"\"Paris\"}"}}
 
             event: message_delta
             data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
@@ -99,7 +117,20 @@ class OkHttpLlmClientTest {
         val events = client.stream(plan, request()).toList()
         assertTrue(events.contains(LlmStreamEvent.ThinkingDelta("reason")))
         assertTrue(events.contains(LlmStreamEvent.TextDelta("hello")))
-        assertTrue(events.any { it is LlmStreamEvent.ToolCallDelta })
+        assertEquals(
+            listOf(
+                LlmStreamEvent.ToolCallDelta(2, "tool-1", "weather", ""),
+                LlmStreamEvent.ToolCallDelta(2, "tool-1", "weather", "{\"city\":"),
+                LlmStreamEvent.ToolCallDelta(2, "tool-1", "weather", "\"Rome\"}"),
+                LlmStreamEvent.ToolCallDelta(4, "tool-2", "lookup", ""),
+                LlmStreamEvent.ToolCallDelta(4, "tool-2", "lookup", "{\"city\":"),
+                LlmStreamEvent.ToolCallDelta(4, "tool-2", "lookup", "\"Paris\"}"),
+            ),
+            events.filterIsInstance<LlmStreamEvent.ToolCallDelta>(),
+        )
+        val toolDeltas = events.filterIsInstance<LlmStreamEvent.ToolCallDelta>()
+        assertEquals("{\"city\":\"Rome\"}", toolDeltas.filter { it.index == 2 }.joinToString("") { it.argumentsDelta })
+        assertEquals("{\"city\":\"Paris\"}", toolDeltas.filter { it.index == 4 }.joinToString("") { it.argumentsDelta })
         assertEquals(4, events.filterIsInstance<LlmStreamEvent.Completed>().single().usage?.promptTokens)
         assertEquals("/v1/messages", server.takeRequest().path)
     }
@@ -129,7 +160,7 @@ class OkHttpLlmClientTest {
             store.values[p1.secretRef] = SecretMaterial.of("key1"); store.values[p2.secretRef] = SecretMaterial.of("key2")
             val repo = JvmAiConfigRepository(store, listOf(p1, p2), listOf(pool("a", "p1"), pool("b", "p2")))
             val targets = listOf(p1 to "a", p2 to "b").map { (p, id) -> ResolvedExecutionTarget.of(PoolEntryId(id), p.id, p.kind, p.baseUrl, p.apiWireMode, "model", emptyMap(), emptySet(), store.values[p.secretRef]!!, SamplingConfig.of()) }
-            val events = OkHttpLlmClient(repo, store).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
+            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
             assertTrue(events.contains(LlmStreamEvent.TextDelta("ok")))
             assertEquals(2, first.requestCount + second.requestCount)
         } finally { first.shutdown() }
@@ -144,11 +175,75 @@ class OkHttpLlmClientTest {
             store.values[p1.secretRef] = SecretMaterial.of("key1"); store.values[p2.secretRef] = SecretMaterial.of("key2")
             val repo = JvmAiConfigRepository(store, listOf(p1, p2), listOf(pool("a", "p1"), pool("b", "p2")))
             val targets = listOf(p1 to "a", p2 to "b").map { (p, id) -> ResolvedExecutionTarget.of(PoolEntryId(id), p.id, p.kind, p.baseUrl, p.apiWireMode, "model", emptyMap(), emptySet(), store.values[p.secretRef]!!, SamplingConfig.of()) }
-            val events = OkHttpLlmClient(repo, store).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
+            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
             assertTrue(events.contains(LlmStreamEvent.TextDelta("partial")))
             assertTrue(events.any { it is LlmStreamEvent.Failed && it.error.llmCode == LlmErrorCode.INCOMPLETE_STREAM })
             assertEquals(0, server.requestCount)
         } finally { first.shutdown() }
+    }
+
+    @Test fun diagnosticsRunGenerationProbeAndResolveFirstModelWhenUnspecified() = runBlocking {
+        val p = provider("p1", server.url("/v1").toString())
+        store.values[p.secretRef] = SecretMaterial.of("probe-key")
+        val repo = JvmAiConfigRepository(store, listOf(p))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"probe-model"}]}"""))
+        server.enqueue(MockResponse().setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+
+        val callEnds = AtomicInteger()
+        val monitoredClient = OkHttpClient.Builder().eventListener(object : EventListener() {
+            override fun callEnd(call: Call) {
+                callEnds.incrementAndGet()
+            }
+        }).build()
+        val result = OkHttpLlmClient(
+            repo, store, monitoredClient, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+        ).runDiagnostics(p.id)
+
+        val report = (result as DomainResult.Ok).value
+        val probe = report.steps.single { it.step == "generation_probe" }
+        assertTrue(probe.passed, probe.detail)
+        assertEquals("probe-model", report.modelId)
+        assertEquals("GET", server.takeRequest().method)
+        val generation = server.takeRequest()
+        assertEquals("POST", generation.method)
+        assertTrue(generation.body.readUtf8().contains("\"max_tokens\":1"))
+        assertEquals(2, callEnds.get())
+    }
+
+    @Test fun diagnosticsFailGenerationProbeWhenProviderRejectsGeneration() = runBlocking {
+        val p = provider("p1", server.url("/v1").toString())
+        store.values[p.secretRef] = SecretMaterial.of("probe-key")
+        val repo = JvmAiConfigRepository(store, listOf(p))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"probe-model"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("invalid request"))
+
+        val result = OkHttpLlmClient(
+            repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+        ).runDiagnostics(p.id, "chosen-model")
+
+        val report = (result as DomainResult.Ok).value
+        val probe = report.steps.single { it.step == "generation_probe" }
+        assertFalse(probe.passed)
+        assertEquals("chosen-model", report.modelId)
+        assertFalse(report.allPassed)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun diagnosticsFailGenerationProbeWhenNoModelCanBeResolved() = runBlocking {
+        val p = provider("p1", server.url("/v1").toString())
+        store.values[p.secretRef] = SecretMaterial.of("probe-key")
+        val repo = JvmAiConfigRepository(store, listOf(p))
+        server.enqueue(MockResponse().setBody("""{"data":[]}"""))
+
+        val report = (OkHttpLlmClient(
+            repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+        ).runDiagnostics(p.id) as DomainResult.Ok).value
+
+        val probe = report.steps.single { it.step == "generation_probe" }
+        assertFalse(probe.passed)
+        assertTrue(probe.detail.contains("No model"))
+        assertFalse(report.allPassed)
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun cancellationCancelsInFlightCall() = runBlocking {

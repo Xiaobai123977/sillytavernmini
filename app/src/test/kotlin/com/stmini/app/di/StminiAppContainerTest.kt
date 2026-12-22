@@ -1,5 +1,14 @@
 package com.stmini.app.di
 
+import com.stmini.core.llm.JvmAiConfigRepository
+import com.stmini.core.llm.JvmRequestLogRepository
+import com.stmini.core.llm.ModelConfigResolverImpl
+import com.stmini.core.llm.OkHttpLlmClient
+import com.stmini.core.model.DomainResult
+import com.stmini.core.model.PlanResolveRequest
+import com.stmini.core.model.PlanStatus
+import com.stmini.core.model.ProviderId
+import com.stmini.core.model.SecretMaterial
 import com.stmini.core.storage.repository.JvmCharacterRepository
 import com.stmini.core.storage.repository.JvmChatRepository
 import com.stmini.core.storage.repository.JvmGroupRepository
@@ -9,8 +18,12 @@ import com.stmini.core.storage.repository.JvmQuickReplyRepository
 import com.stmini.core.storage.repository.JvmRegexRepository
 import com.stmini.core.storage.repository.JvmSettingsRepository
 import com.stmini.core.storage.repository.JvmWorldbookRepository
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 
@@ -30,6 +43,25 @@ class StminiAppContainerTest {
             assertInstanceOf(JvmGroupRepository::class.java, container.groupRepository)
             assertInstanceOf(JvmChatRepository::class.java, container.chatRepository)
             assertInstanceOf(JvmSettingsRepository::class.java, container.settingsRepository)
+            assertInstanceOf(InMemorySecretStore::class.java, container.secretStore)
+            assertInstanceOf(JvmAiConfigRepository::class.java, container.aiConfigRepository)
+            assertInstanceOf(JvmRequestLogRepository::class.java, container.requestLogRepository)
+            assertInstanceOf(ModelConfigResolverImpl::class.java, container.modelConfigResolver)
+            assertInstanceOf(OkHttpLlmClient::class.java, container.llmClient)
+            assertTrue(container.privateRequestFilter.policy.enabled)
+            runBlocking {
+                val secret = SecretMaterial.of("container-test-secret")
+                container.secretStore.put("container-test", secret)
+                assertEquals("container-test-secret", container.secretStore.get("container-test")?.unsafeReveal())
+                assertTrue(container.secretStore.has("container-test"))
+                container.secretStore.delete("container-test")
+                assertFalse(container.secretStore.has("container-test"))
+                assertTrue(container.aiConfigRepository.providers.value.isEmpty())
+                assertTrue(container.requestLogRepository.recentLogs.value.isEmpty())
+                val plan = (container.modelConfigResolver.resolvePlan(PlanResolveRequest()) as DomainResult.Ok).value
+                assertEquals(PlanStatus.UNCONFIGURED, plan.status)
+                assertTrue(container.llmClient.fetchModels(ProviderId("missing-provider")) is DomainResult.Err)
+            }
             assertNotNull(container.recoverOnStartup())
         } finally {
             directory.deleteRecursively()

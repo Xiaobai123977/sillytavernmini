@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.*
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.EventListener
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,7 +15,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
@@ -26,9 +24,9 @@ class OkHttpLlmClient(
     private val secretStore: SecretStore,
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder().build(),
     private val clock: Clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() },
-    private val privateRequestFilter: PrivateRequestFilter? = null,
+    private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
 ) : LlmClient {
-    private val httpClient = privateRequestFilter?.clientBuilder()?.build() ?: okHttpClient
+    private val httpClient = privateRequestFilter.clientBuilder(okHttpClient).build()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = flow {
@@ -91,12 +89,7 @@ class OkHttpLlmClient(
         val key = secretStore.get(provider.secretRef)
             ?: return DomainResult.Err(DomainError.AuthOrConfig("missing_api_key", "Provider has no API key"))
         return try {
-            val result = when (provider.kind) {
-                ProviderKind.OPENAI_COMPATIBLE -> fetchJsonModels(provider, key.unsafeReveal())
-                ProviderKind.ANTHROPIC -> fetchJsonModels(provider, key.unsafeReveal())
-                ProviderKind.GEMINI -> fetchGeminiModels(provider, key.unsafeReveal())
-            }
-            DomainResult.Ok(result)
+            DomainResult.Ok(fetchModelsInternal(provider, key.unsafeReveal()))
         } catch (error: Throwable) {
             DomainResult.Err(mapException(error))
         }
@@ -105,35 +98,75 @@ class OkHttpLlmClient(
     override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?): DomainResult<ConnectivityDiagnosticReport> {
         val provider = configRepository.providers.value.firstOrNull { it.id == providerId }
             ?: return DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
-        val key = secretStore.get(provider.secretRef)
         val steps = ArrayList<DiagnosticStepResult>()
-        val started = clock.nowEpochMs()
+        val proxyHost = if (privateRequestFilter.policy.requestProxyEnabled) {
+            (httpClient.proxy?.address() as? java.net.InetSocketAddress)?.hostString
+        } else null
+        val dnsHost = proxyHost ?: provider.baseUrl.toHttpUrl().host
+        val dnsStart = clock.nowEpochMs()
         try {
-            val uri = provider.baseUrl.toHttpUrl()
-            val dnsStart = clock.nowEpochMs()
-            httpClient.dns.lookup(uri.host)
+            httpClient.dns.lookup(dnsHost)
             steps += DiagnosticStepResult("dns", true, clock.nowEpochMs() - dnsStart, "DNS resolved")
         } catch (error: Throwable) {
-            steps += DiagnosticStepResult("dns", false, clock.nowEpochMs() - started, safeDetail(error.message ?: "DNS failed"), "Check DNS or host configuration")
+            steps += DiagnosticStepResult("dns", false, clock.nowEpochMs() - dnsStart, safeDetail(error.message ?: "DNS failed"), "Check DNS or host configuration")
             return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
         }
-        val transportStart = clock.nowEpochMs()
+
+        val key = secretStore.get(provider.secretRef)
+        if (key == null) {
+            steps += DiagnosticStepResult("auth_models", false, 0, "Provider has no API key", "Configure provider credentials")
+            steps += DiagnosticStepResult("generation_probe", false, 0, "Skipped because provider credentials are unavailable", "Configure provider credentials before running a generation probe")
+            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+        }
+
+        val modelsStart = clock.nowEpochMs()
+        val models = try {
+            val result = fetchModelsInternal(provider, key.unsafeReveal())
+            steps += DiagnosticStepResult("tcp_tls", true, clock.nowEpochMs() - modelsStart, "Provider connection succeeded")
+            steps += DiagnosticStepResult("auth_models", true, clock.nowEpochMs() - modelsStart, "Authentication and model endpoint succeeded")
+            result
+        } catch (error: Throwable) {
+            val httpResponseReceived = error is HttpFailure || error is GoogleModels.HttpFailureException || error !is IOException
+            steps += DiagnosticStepResult("tcp_tls", httpResponseReceived, clock.nowEpochMs() - modelsStart, if (httpResponseReceived) "Provider returned an HTTP response" else safeDetail(error.message ?: "Transport failed"), if (httpResponseReceived) null else "Check TLS or connectivity")
+            steps += DiagnosticStepResult("auth_models", false, 0, safeDetail(error.message ?: "Model endpoint failed"), "Verify credentials and provider endpoint")
+            steps += DiagnosticStepResult("generation_probe", false, 0, "Skipped because model discovery failed", "Resolve the provider model endpoint before probing generation")
+            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+        }
+
+        val probeModelId = modelId ?: models.firstOrNull()?.id
+        if (probeModelId == null) {
+            steps += DiagnosticStepResult("generation_probe", false, 0, "No model is available for the generation probe", "Add or select a provider model before running this probe")
+            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, null, steps, false))
+        }
+
+        val probeStart = clock.nowEpochMs()
+        val target = ResolvedExecutionTarget.of(
+            PoolEntryId("diagnostic-probe"), provider.id, provider.kind, provider.baseUrl, provider.apiWireMode,
+            probeModelId, provider.defaultHeaders, provider.additionalSensitiveHeaderNames, key,
+            SamplingConfig.of(maxOutputTokens = 1),
+        )
+        val probeRequest = LlmRequest.of(
+            "diagnostic-probe", listOf(LlmMessage("user", "Reply with one token.")), SamplingConfig.of(maxOutputTokens = 1), true,
+        )
         try {
-            val request = Request.Builder().url(endpoint(provider.baseUrl, version(provider.kind), "models")).get().headers(headers(provider, key?.unsafeReveal(), includeAuth = true)).build()
+            val request = prepareRequest(target, probeRequest)
             httpClient.newCall(request).execute().use { response ->
-                steps += DiagnosticStepResult("tcp_tls", true, clock.nowEpochMs() - transportStart, "Transport connected")
-                if (!response.isSuccessful) {
-                    steps += DiagnosticStepResult("auth_models", false, 0, "HTTP ${response.code}", "Verify credentials and provider endpoint")
-                    return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+                if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
+                when (val result = parseStream(target, response) { }) {
+                    is LlmStreamEvent.Completed -> steps += DiagnosticStepResult("generation_probe", true, clock.nowEpochMs() - probeStart, "Generation probe completed for $probeModelId")
+                    is LlmStreamEvent.Failed -> steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, safeDetail(result.error.message), "Verify model access and generation settings")
+                    else -> steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, "Provider returned no completed generation response", "Verify the provider streaming response")
                 }
             }
         } catch (error: Throwable) {
-            steps += DiagnosticStepResult("tcp_tls", false, clock.nowEpochMs() - transportStart, safeDetail(error.message ?: "Transport failed"), "Check TLS or connectivity")
-            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+            steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, safeDetail(mapException(error).message), "Verify model access and provider connectivity")
         }
-        steps += DiagnosticStepResult("auth_models", true, 0, "Authentication and model endpoint succeeded")
-        steps += DiagnosticStepResult("generation_probe", true, 0, "Skipped by policy to avoid consuming provider output")
-        return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, steps.all { it.passed }))
+        return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, probeModelId, steps, steps.all { it.passed }))
+    }
+
+    private suspend fun fetchModelsInternal(provider: AiProviderConfig, apiKey: String): List<RemoteModelInfo> = when (provider.kind) {
+        ProviderKind.OPENAI_COMPATIBLE, ProviderKind.ANTHROPIC -> fetchJsonModels(provider, apiKey)
+        ProviderKind.GEMINI -> fetchGeminiModels(provider, apiKey)
     }
 
     private suspend fun executeCancellable(call: Call): Response = kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
@@ -170,13 +203,14 @@ class OkHttpLlmClient(
         var finishReason: String? = null
         var usage: TokenUsage? = null
         var streamFailure: LlmStreamEvent.Failed? = null
+        val anthropicToolBlocks = HashMap<Int, AnthropicToolBlock>()
         source.bufferedReader().useLines { lines ->
             var eventName: String? = null
             val data = StringBuilder()
             suspend fun flush() {
                 if (data.isEmpty()) return
                 val raw = data.toString()
-                val result = parseEvent(target, eventName, raw)
+                val result = parseEvent(target, eventName, raw, anthropicToolBlocks)
                 if (result.completed) {
                     completed = true
                     if (result.finishReason != null) finishReason = result.finishReason
@@ -206,15 +240,16 @@ class OkHttpLlmClient(
     }
 
     private data class Parsed(val events: List<LlmStreamEvent>, val completed: Boolean = false, val finishReason: String? = null, val usage: TokenUsage? = null)
+    private data class AnthropicToolBlock(val id: String?, val name: String?)
 
-    private fun parseEvent(target: ResolvedExecutionTarget, eventName: String?, rawData: String): Parsed {
+    private fun parseEvent(target: ResolvedExecutionTarget, eventName: String?, rawData: String, anthropicToolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
         val data = rawData.trim()
         if (data == "[DONE]") return Parsed(emptyList(), true)
         val element = runCatching { json.parseToJsonElement(data) }.getOrElse { return Parsed(listOf(failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed SSE payload", false))) }
         if (eventName == "error" || element.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "error") return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error", false)))
         return when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> parseOpenAi(target, eventName, element)
-            ProviderKind.ANTHROPIC -> parseAnthropic(target, eventName, element)
+            ProviderKind.ANTHROPIC -> parseAnthropic(target, eventName, element, anthropicToolBlocks)
             ProviderKind.GEMINI -> parseGemini(target, element)
         }
     }
@@ -255,16 +290,28 @@ class OkHttpLlmClient(
         return Parsed(events, choice?.stringOrNull("finish_reason") != null, choice?.stringOrNull("finish_reason"), usage)
     }
 
-    private fun parseAnthropic(target: ResolvedExecutionTarget, event: String?, root: JsonElement): Parsed {
+    private fun parseAnthropic(target: ResolvedExecutionTarget, event: String?, root: JsonElement, toolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
         val obj = root.jsonObject
         val type = event ?: obj.stringOrNull("type")
         return when (type) {
+            "content_block_start" -> {
+                val index = obj.intOrNull("index") ?: return Parsed(emptyList())
+                val block = obj["content_block"]?.jsonObject ?: return Parsed(emptyList())
+                if (block.stringOrNull("type") != "tool_use") return Parsed(emptyList())
+                val tool = AnthropicToolBlock(block.stringOrNull("id"), block.stringOrNull("name"))
+                toolBlocks[index] = tool
+                Parsed(listOf(LlmStreamEvent.ToolCallDelta(index, tool.id, tool.name, "")))
+            }
             "content_block_delta" -> {
                 val delta = obj["delta"]?.jsonObject ?: return Parsed(emptyList())
                 when (delta.stringOrNull("type")) {
                     "text_delta" -> Parsed(listOf(LlmStreamEvent.TextDelta(delta.stringOrNull("text").orEmpty())))
                     "thinking_delta" -> Parsed(listOf(LlmStreamEvent.ThinkingDelta(delta.stringOrNull("thinking").orEmpty())))
-                    "input_json_delta" -> Parsed(listOf(LlmStreamEvent.ToolCallDelta(0, null, null, delta.stringOrNull("partial_json").orEmpty())))
+                    "input_json_delta" -> {
+                        val index = obj.intOrNull("index") ?: 0
+                        val tool = toolBlocks[index]
+                        Parsed(listOf(LlmStreamEvent.ToolCallDelta(index, tool?.id, tool?.name, delta.stringOrNull("partial_json").orEmpty())))
+                    }
                     else -> Parsed(emptyList())
                 }
             }
@@ -294,9 +341,9 @@ class OkHttpLlmClient(
     }
 
     private suspend fun fetchJsonModels(provider: AiProviderConfig, apiKey: String): List<RemoteModelInfo> {
-        val url = endpoint(provider.baseUrl, if (provider.kind == ProviderKind.OPENAI_COMPATIBLE) "v1" else "v1", "models")
+        val url = endpoint(provider.baseUrl, "v1", "models")
         val request = Request.Builder().url(url).get().headers(headers(provider, apiKey, true)).build()
-        okHttpClient.newCall(request).execute().use { response ->
+        httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
             val root = json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
             val array = (root["data"] ?: root["models"])?.jsonArray ?: throw IllegalStateException("invalid models field")
@@ -308,29 +355,12 @@ class OkHttpLlmClient(
     }
 
     private suspend fun fetchGeminiModels(provider: AiProviderConfig, apiKey: String): List<RemoteModelInfo> {
-        val result = ArrayList<RemoteModelInfo>()
-        val seen = HashSet<String>()
-        var token: String? = null
-        do {
-            val builder = endpoint(provider.baseUrl, "v1beta", "models").newBuilder().addQueryParameter("key", apiKey).addQueryParameter("pageSize", "1000")
-            token?.let { builder.addQueryParameter("pageToken", it) }
-            httpClient.newCall(Request.Builder().url(builder.build()).get().headers(headers(provider, apiKey, false)).build()).execute().use { response ->
-                if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
-                val root = json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
-                val models = root["models"]?.jsonArray ?: throw IllegalStateException("invalid models field")
-                models.forEach { item ->
-                    val obj = item.jsonObject
-                    if (obj["supportedGenerationMethods"]?.jsonArray?.any { it.jsonPrimitive.contentOrNull == "generateContent" } == true) {
-                        val name = obj.stringOrNull("name") ?: throw IllegalStateException("invalid name")
-                        result += RemoteModelInfo(name.removePrefix("models/"), name)
-                    }
-                }
-                val next = root.stringOrNull("nextPageToken")
-                if (next != null && next.isNotEmpty() && !seen.add(next)) throw IllegalStateException("repeated page token")
-                token = next?.takeIf { it.isNotEmpty() }
-            }
-        } while (token != null)
-        return result
+        val modelsUrl = endpoint(provider.baseUrl, "v1beta", "models")
+            .newBuilder()
+            .addQueryParameter("key", apiKey)
+            .build()
+            .toString()
+        return GoogleModels.fetch(modelsUrl, httpClient, headers(provider, apiKey, includeAuth = false))
     }
 
     private fun openAiChatBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
@@ -389,7 +419,7 @@ class OkHttpLlmClient(
     private fun safeDetail(message: String) = message.replace(Regex("(?i)(bearer\\s+|key[=:]\\s*)[^\\s,]+"), "[REDACTED]")
     private fun failed(code: LlmErrorCode, message: String, retryable: Boolean) = LlmStreamEvent.Failed(DomainError.LlmFailure(code, retryable = retryable, allowCredentialFailover = code == LlmErrorCode.RATE_LIMITED || code == LlmErrorCode.SERVER_ERROR, message = message))
     private fun mapHttpFailure(status: Int, body: String?): DomainError.LlmFailure = when (status) { 401, 403 -> DomainError.LlmFailure(LlmErrorCode.AUTH_FAILED, status, false, false, "Provider authentication failed"); 429 -> DomainError.LlmFailure(LlmErrorCode.RATE_LIMITED, status, true, true, "Provider rate limited the request"); in 500..599 -> DomainError.LlmFailure(LlmErrorCode.SERVER_ERROR, status, true, true, "Provider server error"); else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, "Provider rejected the request") }
-    private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is java.net.UnknownHostException -> DomainError.LlmFailure(LlmErrorCode.DNS_FAILED, retryable = true, allowCredentialFailover = false, message = "DNS lookup failed"); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = safeDetail(error.message ?: "Provider request failed")) }
+    private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is GoogleModels.HttpFailureException -> mapHttpFailure(error.statusCode, error.message); is java.net.UnknownHostException -> DomainError.LlmFailure(LlmErrorCode.DNS_FAILED, retryable = true, allowCredentialFailover = false, message = "DNS lookup failed"); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = safeDetail(error.message ?: "Provider request failed")) }
 
     private class HttpFailure(val status: Int, val body: String?) : IOException("HTTP $status")
     companion object { private val JSON = "application/json".toMediaType() }

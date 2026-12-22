@@ -6,6 +6,31 @@ import java.net.InetAddress
 import org.junit.jupiter.api.function.Executable
 
 class PrivateRequestFilterTest {
+    @Test fun disabledPolicyAllowsPrivateAddressesAndDnsAnswers() {
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))
+        filter.checkAddress("127.0.0.1")
+        val address = InetAddress.getByName("192.168.1.8")
+        assertEquals(listOf(address), filter.checkResolved("internal.example", listOf(address)))
+    }
+
+    @Test fun proxyEnabledDelegatesConfiguredProxyRoutingWithoutInstallingDnsFilter() {
+        val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", 3128))
+        val base = okhttp3.OkHttpClient.Builder().proxy(proxy).build()
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true, requestProxyEnabled = true))
+        val built = filter.clientBuilder(base).build()
+        assertEquals(proxy, built.proxy)
+        assertEquals(base.dns, built.dns)
+    }
+
+    @Test fun enabledPolicyStillFiltersWhenProxyIsNotConfiguredOrDirectOnly() {
+        val base = okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build()
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true, requestProxyEnabled = true))
+        assertNotSame(base.dns, filter.clientBuilder(base).build().dns)
+        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable {
+            filter.checkResolved("internal.example", listOf(InetAddress.getByName("192.168.1.8")))
+        })
+    }
+
     @Test fun allowsDirectPrivateIpOnlyWhenWhitelisted() {
         val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(allowedRanges = listOf("127.0.0.0/8")))
         filter.checkAddress("127.0.0.1")

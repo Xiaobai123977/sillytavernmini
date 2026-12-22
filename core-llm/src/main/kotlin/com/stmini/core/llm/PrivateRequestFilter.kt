@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.Proxy
 import java.util.Locale
 
 /** SSRF policy matching SillyTavern's private request agent, with DNS pinning. */
@@ -31,6 +32,7 @@ class PrivateRequestFilter(
     fun isAllowed(address: String): Boolean = allowlist.any { it.matches(parseAddress(address)) }
 
     fun checkAddress(address: String, strict: Boolean = false) {
+        if (!policy.enabled) return
         val normalized = parseAddress(address)
         val kind = classify(normalized)
         if (kind != null && (strict || !isAllowed(address))) {
@@ -40,7 +42,8 @@ class PrivateRequestFilter(
 
     /** Checks every DNS answer. The returned list is the set used by OkHttp for the socket. */
     fun checkResolved(host: String, addresses: List<InetAddress>, strict: Boolean = false): List<InetAddress> {
-        if (host.lowercase(Locale.ROOT) in bypass) return addresses
+        if (!policy.enabled) return addresses
+        if (!strict && host.lowercase(Locale.ROOT) in bypass) return addresses
         if (addresses.isEmpty()) {
             if (policy.allowUnresolvedHosts && !strict) return addresses
             throw PrivateRequestBlockedException("Unable to resolve host: $host")
@@ -49,9 +52,20 @@ class PrivateRequestFilter(
         return addresses
     }
 
-    fun dns(strict: Boolean = false): Dns = FilteringDns(this, strict)
+    fun dns(strict: Boolean = false): Dns = if (policy.enabled) dns(strict, Dns.SYSTEM) else Dns.SYSTEM
 
-    fun clientBuilder(strict: Boolean = false): OkHttpClient.Builder = OkHttpClient.Builder().dns(dns(strict))
+    fun clientBuilder(strict: Boolean = false): OkHttpClient.Builder = OkHttpClient.Builder().apply {
+        if (policy.enabled) dns(dns(strict))
+    }
+
+    /** Builds on the supplied client so its timeouts, interceptors, proxy, TLS and EventListener remain active. */
+    fun clientBuilder(baseClient: OkHttpClient, strict: Boolean = false): OkHttpClient.Builder = baseClient.newBuilder().apply {
+        val proxyType = baseClient.proxy?.type()
+        val proxyOwnsRouting = policy.enabled && policy.requestProxyEnabled && (proxyType == Proxy.Type.HTTP || proxyType == Proxy.Type.SOCKS)
+        if (policy.enabled && !proxyOwnsRouting) dns(dns(strict, baseClient.dns))
+    }
+
+    private fun dns(strict: Boolean, delegate: Dns): Dns = FilteringDns(this, strict, delegate)
 
     private fun parseAddress(raw: String): InetAddress {
         val value = raw.trim().removePrefix("[").removeSuffix("]")
@@ -112,10 +126,11 @@ class PrivateRequestFilter(
     private class FilteringDns(
         private val filter: PrivateRequestFilter,
         private val strict: Boolean,
+        private val delegate: Dns,
     ) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = try {
-                Dns.SYSTEM.lookup(hostname)
+                delegate.lookup(hostname)
             } catch (error: Exception) {
                 if (filter.policy.allowUnresolvedHosts && !strict) return emptyList()
                 throw PrivateRequestBlockedException("Unable to resolve host: $hostname", error)

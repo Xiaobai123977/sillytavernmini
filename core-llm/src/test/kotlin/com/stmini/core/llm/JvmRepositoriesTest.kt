@@ -9,9 +9,22 @@ class TestSecretStore : SecretStore {
     val values = LinkedHashMap<String, SecretMaterial>()
     var failPut = false
     var failDelete = false
+    val failPutRefs = mutableSetOf<String>()
+    val failDeleteRefs = mutableSetOf<String>()
+    val failDeleteAfterRemoveRefs = mutableSetOf<String>()
+    val operations = mutableListOf<String>()
     override suspend fun get(ref: String) = values[ref]
-    override suspend fun put(ref: String, secret: SecretMaterial) { if (failPut) error("put failed"); values[ref] = secret }
-    override suspend fun delete(ref: String) { if (failDelete) error("delete failed"); values.remove(ref) }
+    override suspend fun put(ref: String, secret: SecretMaterial) {
+        operations += "put:$ref"
+        if (failPut || ref in failPutRefs) error("put failed for $ref")
+        values[ref] = secret
+    }
+    override suspend fun delete(ref: String) {
+        operations += "delete:$ref"
+        if (failDelete || ref in failDeleteRefs) error("delete failed for $ref")
+        values.remove(ref)
+        if (ref in failDeleteAfterRemoveRefs) error("delete failed after removal for $ref")
+    }
     override suspend fun has(ref: String) = values.containsKey(ref)
 }
 
@@ -46,6 +59,83 @@ class JvmRepositoriesTest {
         assertEquals(1, repository.providers.value.size)
         assertEquals(1, repository.poolEntries.value.size)
         assertEquals("api-key", store.values["secret-p1"]?.unsafeReveal())
+    }
+
+    @Test fun deleteProviderRollsBackOnlyDeletedSecretsInReverseOrder() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        store.values[p.secretRef] = SecretMaterial.of("provider-key")
+        store.values["override-a"] = SecretMaterial.of("override-key-a")
+        store.values["override-b"] = SecretMaterial.of("override-key-b")
+        val first = AiPoolEntry.of(PoolEntryId("pool-a"), p.id, "model-a", "A", priority = 0, overrideSecretRef = "override-a", hasOverrideApiKey = true)
+        val second = AiPoolEntry.of(PoolEntryId("pool-b"), p.id, "model-b", "B", priority = 1, overrideSecretRef = "override-b", hasOverrideApiKey = true)
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(first, second))
+        store.failDeleteRefs += "override-b"
+
+        val failed = repository.deleteProvider(p.id, true)
+
+        assertEquals("secret_cleanup_failed", (failed as DomainResult.Err).error.code)
+        assertEquals(
+            listOf("delete:${p.secretRef}", "delete:override-a", "delete:override-b", "put:override-a", "put:${p.secretRef}"),
+            store.operations,
+        )
+        assertEquals("provider-key", store.values[p.secretRef]?.unsafeReveal())
+        assertEquals("override-key-a", store.values["override-a"]?.unsafeReveal())
+        assertEquals("override-key-b", store.values["override-b"]?.unsafeReveal())
+        assertEquals(1, repository.providers.value.size)
+        assertEquals(2, repository.poolEntries.value.size)
+    }
+
+    @Test fun deleteProviderRestoresSecretRemovedByThrowingDelete() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        store.values[p.secretRef] = SecretMaterial.of("provider-key")
+        store.values["override-a"] = SecretMaterial.of("override-key-a")
+        store.values["override-b"] = SecretMaterial.of("override-key-b")
+        val first = AiPoolEntry.of(PoolEntryId("pool-a"), p.id, "model-a", "A", priority = 0, overrideSecretRef = "override-a", hasOverrideApiKey = true)
+        val second = AiPoolEntry.of(PoolEntryId("pool-b"), p.id, "model-b", "B", priority = 1, overrideSecretRef = "override-b", hasOverrideApiKey = true)
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(first, second))
+        store.failDeleteAfterRemoveRefs += "override-b"
+
+        val failed = repository.deleteProvider(p.id, true)
+
+        assertEquals("secret_cleanup_failed", (failed as DomainResult.Err).error.code)
+        assertEquals(
+            listOf("put:override-b", "put:override-a", "put:${p.secretRef}"),
+            store.operations.filter { it.startsWith("put:") },
+        )
+        assertEquals("provider-key", store.values[p.secretRef]?.unsafeReveal())
+        assertEquals("override-key-a", store.values["override-a"]?.unsafeReveal())
+        assertEquals("override-key-b", store.values["override-b"]?.unsafeReveal())
+        assertEquals(1, repository.providers.value.size)
+        assertEquals(2, repository.poolEntries.value.size)
+    }
+
+    @Test fun deleteProviderReportsRollbackPutFailureAndContinuesRestoringOtherSecrets() = runBlocking {
+        val store = TestSecretStore()
+        val p = provider()
+        store.values[p.secretRef] = SecretMaterial.of("provider-key")
+        store.values["override-a"] = SecretMaterial.of("override-key-a")
+        store.values["override-b"] = SecretMaterial.of("override-key-b")
+        val first = AiPoolEntry.of(PoolEntryId("pool-a"), p.id, "model-a", "A", priority = 0, overrideSecretRef = "override-a", hasOverrideApiKey = true)
+        val second = AiPoolEntry.of(PoolEntryId("pool-b"), p.id, "model-b", "B", priority = 1, overrideSecretRef = "override-b", hasOverrideApiKey = true)
+        val repository = JvmAiConfigRepository(store, listOf(p), listOf(first, second))
+        store.failDeleteRefs += "override-b"
+        store.failPutRefs += "override-a"
+
+        val failed = repository.deleteProvider(p.id, true)
+        val error = (failed as DomainResult.Err).error
+
+        assertEquals("secret_cleanup_rollback_failed", error.code)
+        assertTrue(error.message.contains("override-a"))
+        assertTrue(error.message.contains("put failed for override-a"))
+        assertTrue(error.message.contains("Manual secret-store recovery"))
+        assertEquals(listOf("put:override-a", "put:${p.secretRef}"), store.operations.filter { it.startsWith("put:") })
+        assertNull(store.values["override-a"])
+        assertEquals("provider-key", store.values[p.secretRef]?.unsafeReveal())
+        assertEquals("override-key-b", store.values["override-b"]?.unsafeReveal())
+        assertEquals(1, repository.providers.value.size)
+        assertEquals(2, repository.poolEntries.value.size)
     }
 
     @Test fun requestLogsPaginateAndRedactBuiltInAndCustomHeaders() = runBlocking {
