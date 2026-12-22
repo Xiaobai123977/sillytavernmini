@@ -504,7 +504,7 @@ class ChatFacadeImpl(
     }
 
     private suspend fun saveSnapshot(current: ChatSessionSnapshot, messages: List<ChatMessage>): DomainResult<ChatSessionSnapshot> {
-        val next = ChatSessionSnapshot.of(current.summary, messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata)
+        val next = ChatSessionSnapshot.of(current.summary.copy(messageCount = messages.size), messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata)
         return chats.save(next, current.summary.revision)
     }
 

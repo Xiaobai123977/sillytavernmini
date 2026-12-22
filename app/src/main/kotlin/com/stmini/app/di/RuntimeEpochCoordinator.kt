@@ -24,8 +24,7 @@ class RuntimeEpochCoordinator(
         val value = epoch.toLongOrNull() ?: throw IllegalArgumentException("Runtime epoch must be a numeric scope epoch")
         bridge.revokeEpoch(value)
         scopedVariables.revokeEpoch(value)
-        // ExtensionDocumentStoreImpl has no epoch-revocation operation. Hooks can clear
-        // namespace state owned by an integration that supplies its own document policy.
+        extensionDocuments.revokeEpoch(value)
         contextBridge.revokeEpoch(value)
         hooks.toList().forEach { it(value) }
     }

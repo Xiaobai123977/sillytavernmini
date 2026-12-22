@@ -39,7 +39,7 @@ class XiaobaiXRouter(
     }
 
     companion object {
-        private val ALLOWED_METHODS = setOf("context", "worldbook", "generate", "state", "varevent")
+        private val ALLOWED_METHODS = setOf("context", "worldbook", "generate", "state", "vars", "resolve", "varevent")
         private val EXCLUDED = setOf("ebook", "xiaobai_os", "assistant_agent", "cloud_tasks")
     }
 }

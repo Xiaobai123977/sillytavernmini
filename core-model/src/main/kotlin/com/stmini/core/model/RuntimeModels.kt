@@ -29,6 +29,10 @@ class ScopeKey private constructor(
             return ScopeKey(kind, chatId, messageId, swipeId, characterId, presetId, scriptId, extensionId, scopeId)
         }
     }
+
+    override fun equals(other: Any?): Boolean = other is ScopeKey && kind == other.kind && chatId == other.chatId && messageId == other.messageId && swipeId == other.swipeId && characterId == other.characterId && presetId == other.presetId && scriptId == other.scriptId && extensionId == other.extensionId && scopeId == other.scopeId
+    override fun hashCode(): Int = listOf(kind, chatId, messageId, swipeId, characterId, presetId, scriptId, extensionId, scopeId).hashCode()
+    override fun toString(): String = "ScopeKey(kind=$kind, scopeId=${scopeId ?: extensionId ?: scriptId ?: chatId?.value})"
 }
 
 sealed interface MessageIndexTarget {

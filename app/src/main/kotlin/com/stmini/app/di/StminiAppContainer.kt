@@ -18,7 +18,11 @@ import java.util.UUID
 import kotlinx.serialization.json.*
 
 /** Explicit application composition root. Android-specific bindings can be added here later. */
-class StminiAppContainer(filesDirectory: File) {
+class StminiAppContainer(
+    filesDirectory: File,
+    modelConfigResolverOverride: ModelConfigResolver? = null,
+    llmClientOverride: LlmClient? = null,
+) {
     private val clock = SystemClock
     private val ids = UuidIdGenerator
     val blobStore = RecoverableBlobStore(File(filesDirectory, "storage"), clock)
@@ -35,9 +39,9 @@ class StminiAppContainer(filesDirectory: File) {
     val secretStore: SecretStore = InMemorySecretStore()
     val aiConfigRepository: AiConfigRepository = JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
-    val modelConfigResolver: ModelConfigResolver = ModelConfigResolverImpl(aiConfigRepository, secretStore, clock)
+    val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock)
     val privateRequestFilter = PrivateRequestFilter()
-    val llmClient: LlmClient = OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter)
+    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter)
 
     val characterFacade: CharacterFacade = CharacterFacadeImpl(characterRepository, settingsRepository, assetTransactionRunner)
     val resourceFacade: ResourceFacade = ResourceFacadeImpl(worldbookRepository, presetRepository, regexRepository, quickReplyRepository, personaRepository, settingsRepository, assetTransactionRunner)
@@ -112,7 +116,30 @@ class StminiAppContainer(filesDirectory: File) {
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
             val id = params["worldbookId"]?.jsonPrimitive?.contentOrNull ?: params["worldbook_id"]?.jsonPrimitive?.contentOrNull
             if (id == null) DomainResult.Err(DomainError.Validation("missing_worldbook_id", "worldbookId is required"))
-            else worldbookRepository.exportJson(WorldbookId(id)).mapDocument(RawJsonDocument::fromJsonString)
+            else xiaobaiWorldbookBridge.export(WorldbookId(id)).mapDocument(RawJsonDocument::fromJsonString)
+        },
+        "xiaobai.worldbook.export" to { request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val id = params["worldbookId"]?.jsonPrimitive?.contentOrNull ?: params["worldbook_id"]?.jsonPrimitive?.contentOrNull
+            if (id == null) DomainResult.Err(DomainError.Validation("missing_worldbook_id", "worldbookId is required"))
+            else xiaobaiWorldbookBridge.export(WorldbookId(id)).mapDocument(RawJsonDocument::fromJsonString)
+        },
+        "xiaobai.worldbook.import" to worldbookImport@{ request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val raw = params["document"]?.jsonPrimitive?.contentOrNull ?: return@worldbookImport DomainResult.Err(DomainError.Validation("missing_worldbook_document", "document is required"))
+            xiaobaiWorldbookBridge.import(raw, params["name"]?.jsonPrimitive?.contentOrNull).mapDocument { detail -> RawJsonDocument.fromJsonObject(buildJsonObject { put("worldbookId", detail.summary.id.value); put("document", detail.rawDocument.root) }) }
+        },
+        "xiaobai.vars.get" to varsGet@{ request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val path = params["path"]?.jsonPrimitive?.contentOrNull ?: return@varsGet DomainResult.Err(DomainError.Validation("missing_variable_path", "path is required"))
+            val scope = ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId)
+            xiaobaiVarResolver.resolve(scope, request.scopeEpoch, path).mapDocument { RawJsonDocument.of(it ?: JsonNull) }
+        },
+        "xiaobai.resolve" to resolveText@{ request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val text = params["text"]?.jsonPrimitive?.contentOrNull ?: return@resolveText DomainResult.Err(DomainError.Validation("missing_resolve_text", "text is required"))
+            val scope = ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId)
+            xiaobaiVarResolver.replaceMacros(scope, request.scopeEpoch, text).mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("text", it) }) }
         },
         "xiaobai.generate" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
@@ -126,7 +153,29 @@ class StminiAppContainer(filesDirectory: File) {
         },
         "xiaobai.varevent.parse" to { request ->
             val source = (request.params.root as? JsonObject)?.get("source")?.jsonPrimitive?.contentOrNull.orEmpty()
-            DomainResult.Ok(RawJsonDocument.of(JsonArray(vareventEngine.parse(source).map { JsonPrimitive(it.id) })))
+            val parsed = vareventEngine.parse(source)
+            if (parsed.any { "js_execute" in it.actions }) DomainResult.Err(CapabilityUnsupportedError("xiaobai.varevent.js_execute", "JavaScript varevent actions require browser execution"))
+            else DomainResult.Ok(RawJsonDocument.of(JsonArray(parsed.map { JsonPrimitive(it.id) })))
+        },
+        "xiaobai.varevent.evaluate" to vareventEvaluator@{ request ->
+            val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+            val source = params["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val parsed = vareventEngine.parse(source)
+            if (parsed.any { "js_execute" in it.actions }) return@vareventEvaluator DomainResult.Err(CapabilityUnsupportedError("xiaobai.varevent.js_execute", "JavaScript varevent actions require browser execution"))
+            val scope = ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId)
+            val values = linkedMapOf<String, JsonElement?>()
+            for (path in parsed.flatMap { it.variableTargets }.distinct()) {
+                when (val resolved = xiaobaiVarResolver.resolve(scope, request.scopeEpoch, path)) {
+                    is DomainResult.Err -> return@vareventEvaluator resolved
+                    is DomainResult.Ok -> values[path] = resolved.value
+                }
+            }
+            when (val evaluated = vareventEngine.evaluate(parsed) { path -> values[path] }) {
+                is DomainResult.Err -> evaluated
+                is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(JsonArray(evaluated.value.map { item -> buildJsonObject {
+                    put("id", item.event.id); put("matched", item.matched); item.display?.let { display -> put("display", display) }
+                } })))
+            }
         },
     ))
     val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->

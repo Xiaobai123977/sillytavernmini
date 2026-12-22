@@ -264,7 +264,7 @@ class FacadeImplementationsTest {
         val chats = TestChatRepository()
         val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
-        val firstCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val firstCompleted = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.sendUserMessage(session.summary.id, "first", "first-save") is DomainResult.Ok)
         withTimeout(5000) { firstCompleted.await() }
         val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last { it.role == "assistant" }
@@ -276,7 +276,7 @@ class FacadeImplementationsTest {
             threw = true
         }
         assertTrue(threw)
-        val secondCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val secondCompleted = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
         withTimeout(5000) { secondCompleted.await() }
     }

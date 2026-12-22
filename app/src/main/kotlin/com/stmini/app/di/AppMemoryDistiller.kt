@@ -49,12 +49,27 @@ class AppMemoryDistiller(
     }
 
     suspend fun compact(scope: String): DomainResult<CompactionReport> {
-        val chatId = ChatId(scope.removePrefix("chat:"))
-        val result = distill(chatId)
-        return when (result) {
-            is DomainResult.Err -> result
-            is DomainResult.Ok -> DomainResult.Ok(CompactionReport(scope, 0, null))
+        val normalizedScope = if (scope.startsWith("chat:")) scope else "chat:$scope"
+        val chatId = ChatId(normalizedScope.removePrefix("chat:"))
+        val before = when (val result = store.listAtoms(MemoryScopeKind.CHAT, chatId.value)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
         }
+        val distilled = distill(chatId)
+        if (distilled is DomainResult.Err) return distilled
+        val after = when (val result = store.listAtoms(MemoryScopeKind.CHAT, chatId.value)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        val previousById = before.associateBy { it.id }
+        val nextById = after.associateBy { it.id }
+        val changedIds = (before.map { it.id } + after.map { it.id }).distinct().filter { id ->
+            val previous = previousById[id]
+            val next = nextById[id]
+            previous == null || next == null || previous.version != next.version || previous.text != next.text
+        }
+        val createdId = changedIds.firstOrNull { previousById[it] == null && nextById[it] != null }
+        return DomainResult.Ok(CompactionReport(normalizedScope, changedIds.size, createdId))
     }
 
     private fun List<ChatMessage>.takeWhileInclusive(id: MessageId?): List<ChatMessage> = if (id == null) this else takeWhile { it.id != id } + firstOrNull { it.id == id }.let { listOfNotNull(it) }

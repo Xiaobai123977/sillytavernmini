@@ -1,5 +1,9 @@
 package com.stmini.app.di
 
+import com.stmini.core.model.*
+import kotlinx.coroutines.flow.flow
+import java.util.concurrent.atomic.AtomicInteger
+
 import com.stmini.core.engine.facade.AiGatewayFacadeImpl
 import com.stmini.core.engine.facade.CharacterFacadeImpl
 import com.stmini.core.engine.facade.ChatFacadeImpl
@@ -30,6 +34,7 @@ import com.stmini.core.model.Clock
 import com.stmini.core.model.IdGenerator
 import com.stmini.core.model.WorldbookId
 import com.stmini.core.model.PresetKind
+import com.stmini.core.storage.memory.JvmMemoryStore
 import com.stmini.core.storage.store.BlobFaultInjector
 import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.core.model.PlanResolveRequest
@@ -50,6 +55,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -61,6 +68,87 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
+    @Test
+    fun `stscript host routes character preset group and chat facade commands`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-stscript-host-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val created = container.appStscriptHostBridge.execute("char-create", ScriptCommandContext.of("char-create", listOf("Host character")))
+            assertTrue(created is DomainResult.Ok)
+            val characterId = CharacterId((created as DomainResult.Ok).value.output!!)
+            assertTrue(container.appStscriptHostBridge.execute("char-get", ScriptCommandContext.of("char-get", listOf(characterId.value))) is DomainResult.Ok)
+            assertTrue(container.appStscriptHostBridge.execute("char-update", ScriptCommandContext.of("char-update", listOf(characterId.value, "Renamed host character"))) is DomainResult.Ok)
+            assertEquals("Renamed host character", (container.characterFacade.getCharacter(characterId) as DomainResult.Ok).value.summary.name)
+            val directChat = (container.chatFacade.createSession(characterId) as DomainResult.Ok).value
+            val sent = container.appStscriptHostBridge.execute("send", ScriptCommandContext.of("send", listOf("hello from script")))
+            assertTrue(sent is DomainResult.Ok, (sent as? DomainResult.Err)?.error?.message ?: "unexpected STscript send result")
+            assertTrue(container.chatRepository.get(directChat.summary.id) is DomainResult.Ok)
+
+            val preset = (container.resourceFacade.createPreset("Host preset", PresetKind.OPENAI) as DomainResult.Ok).value
+            assertTrue(container.appStscriptHostBridge.execute("instruct-on", ScriptCommandContext.of("instruct-on", listOf(preset.summary.id.value))) is DomainResult.Ok)
+            val activePreset = container.appStscriptHostBridge.execute("instruct-state", ScriptCommandContext.of("instruct-state")) as DomainResult.Ok
+            assertEquals(preset.summary.id.value, activePreset.value.output)
+
+            val group = (container.groupFacade.createGroup("Host group", listOf(characterId)) as DomainResult.Ok).value
+            assertTrue(container.chatFacade.createGroupSession(group.summary.id) is DomainResult.Ok)
+            val count = container.appStscriptHostBridge.execute("member-count", ScriptCommandContext.of("member-count")) as DomainResult.Ok
+            assertEquals("1", count.value.output)
+            val disabled = container.appStscriptHostBridge.execute("member-disable", ScriptCommandContext.of("member-disable", listOf(characterId.value)))
+            assertTrue(disabled is DomainResult.Ok)
+            assertTrue((container.groupFacade.getGroup(group.summary.id) as DomainResult.Ok).value.disabledMemberIds.contains(characterId))
+        } finally {
+            directory.deleteRecursively()
+        }
+    } }
+
+    @Test
+    fun `fake model distillation and turn hook persist atoms and compaction reports changed count`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-distill-e2e-").toFile()
+        try {
+            val clock = object : Clock { override fun nowEpochMs() = 50_000L }
+            val plan = GenerationPlan.of(PlanStatus.READY, listOf(ResolvedExecutionTarget.of(
+                PoolEntryId("memory-pool"), ProviderId("memory-provider"), ProviderKind.OPENAI_COMPATIBLE,
+                "https://memory.example", OpenAiWireMode.CHAT_COMPLETIONS, "memory-model", emptyMap(), emptySet(),
+                SecretMaterial.of("test-secret"), SamplingConfig.of())), AiRoutingConfig())
+            val resolver = object : ModelConfigResolver {
+                override suspend fun resolvePlan(request: PlanResolveRequest) = DomainResult.Ok(plan)
+            }
+            val generation = AtomicInteger()
+            val fakeLlm = object : LlmClient {
+                override fun stream(plan: GenerationPlan, request: LlmRequest) = flow {
+                    val index = generation.incrementAndGet()
+                    emit(LlmStreamEvent.StructuredOutputDelta("""{"atoms":[{"id":"new","kind":"fact","text":"remembered-$index"}]}"""))
+                    emit(LlmStreamEvent.Completed(ProviderId("memory-provider"), PoolEntryId("memory-pool"), "memory-model", "stop", null))
+                }
+                override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+                override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+            }
+            val container = StminiAppContainer(directory, resolver, fakeLlm)
+            val character = (container.characterFacade.createCharacter("Distillation test") as DomainResult.Ok).value
+            val chat = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
+            val message = ChatMessage.of(MessageId("distill-message"), "user", "You", null, "I like tea", listOf("I like tea"), 0, false, 10L, RawJsonDocument.empty())
+            val seeded = ChatSessionSnapshot.of(chat.summary.copy(messageCount = 1), listOf(message), chat.activePersonaId, chat.boundWorldbookIds)
+            val persistedChat = (container.chatRepository.save(seeded, chat.summary.revision) as DomainResult.Ok).value
+
+            val initialDistill = container.memoryFacade.distillMemories(persistedChat.summary.id, message.id)
+            assertTrue(initialDistill is DomainResult.Ok, (initialDistill as? DomainResult.Err)?.error?.toString() ?: "unexpected distill result")
+            val hook = container.memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook
+            assertTrue(hook.onTurnCompleted(persistedChat.summary.id, character.summary.id, persistedChat) is DomainResult.Ok)
+            val report = container.memoryFacade.triggerCompaction("chat:${persistedChat.summary.id.value}")
+            assertTrue(report is DomainResult.Ok)
+            assertTrue((report as DomainResult.Ok).value.compactedCount > 0)
+            assertNotNull(report.value.createdEntryId)
+
+            val reloaded = JvmMemoryStore(container.blobStore, container.assetTransactionRunner, clock)
+            val atoms = reloaded.listAtoms(MemoryScopeKind.CHAT, persistedChat.summary.id.value)
+            assertTrue(atoms is DomainResult.Ok)
+            assertTrue((atoms as DomainResult.Ok).value.size >= 3)
+            assertEquals(3, generation.get())
+        } finally {
+            directory.deleteRecursively()
+        }
+    } }
+
     @Test
     fun `chat facade atomically forks and deletes memory checkpoints`() = runBlocking { withTimeout(10_000) {
         val directory = Files.createTempDirectory("stmini-chat-memory-").toFile()
@@ -226,6 +314,38 @@ class StminiAppContainerTest {
             assertEquals(BridgeResponseStatus.OK, routedState.status)
             assertTrue(routedState.payload?.root.toString().contains("saved"))
 
+            val extensionScope = ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = "default")
+            val variableWrite = container.scopedVariableRepository.write(extensionScope, 9, 0, RawJsonDocument.fromJsonString("{\"user\":{\"name\":\"Mira\",\"level\":3}}"))
+            assertTrue(variableWrite is DomainResult.Ok)
+            suspend fun routeX(method: String, params: String) = container.xiaobaiXRouter.route(auth, BridgeRequestEnvelope.of(
+                "x-$method", "frame-1", method, 9, 0, RawJsonDocument.fromJsonString(params), tokenGeneration = handle.tokenGeneration))
+            val variableResult = routeX("xiaobai.vars.get", "{\"path\":\"user.level\"}")
+            assertEquals(BridgeResponseStatus.OK, variableResult.status)
+            assertEquals("3", variableResult.payload?.root.toString())
+            val resolvedMacro = routeX("xiaobai.resolve", "{\"text\":\"level={{xbgetvar::user.level}}\"}")
+            assertTrue(resolvedMacro.payload?.root.toString().contains("level=3"))
+
+            val worldbookImport = routeX("xiaobai.worldbook.import", "{\"name\":\"Bridge book\",\"document\":\"{\\\"entries\\\":[{\\\"id\\\":\\\"e1\\\",\\\"content\\\":\\\"one\\\"}],\\\"originalData\\\":{\\\"source\\\":true}}\"}")
+            assertEquals(BridgeResponseStatus.OK, worldbookImport.status)
+            val importedId = (worldbookImport.payload?.root as? kotlinx.serialization.json.JsonObject)?.get("worldbookId")?.jsonPrimitive?.contentOrNull
+            assertNotNull(importedId)
+            val worldbookExport = routeX("xiaobai.worldbook.get", "{\"worldbookId\":\"$importedId\"}")
+            assertTrue(worldbookExport.payload?.root.toString().contains("originalData"))
+
+            val vareventSource = """<varevent>[event.high]
+condition: var("user.level") >= 2
+display: "High level"
+</varevent>"""
+            val evaluated = routeX("xiaobai.varevent.evaluate", kotlinx.serialization.json.JsonObject(mapOf("source" to kotlinx.serialization.json.JsonPrimitive(vareventSource))).toString())
+            assertEquals(BridgeResponseStatus.OK, evaluated.status)
+            assertTrue(evaluated.payload?.root.toString().contains("High level"))
+            val jsSource = """<varevent>[event.js]
+js_execute: "alert(1)"
+</varevent>"""
+            val jsUnsupported = routeX("xiaobai.varevent.evaluate", kotlinx.serialization.json.JsonObject(mapOf("source" to kotlinx.serialization.json.JsonPrimitive(jsSource))).toString())
+            assertEquals(BridgeResponseStatus.DENIED, jsUnsupported.status)
+            assertEquals("capability_unsupported", jsUnsupported.errorCode)
+
             val noModel = container.memoryFacade.distillMemories(ChatId("unconfigured-chat"), null)
             assertTrue(noModel is DomainResult.Err)
             assertEquals("memory_model_unavailable", (noModel as DomainResult.Err).error.code)
@@ -242,6 +362,8 @@ class StminiAppContainerTest {
             assertEquals(listOf(9L), cleanupEpochs)
             assertEquals(0, container.webViewBridge.activeFrameCount())
             assertEquals(0, container.xiaobaiContextBridge.pendingCount("frame-1", 9))
+            assertTrue(container.extensionDocumentStore.read("default", XiaobaiStateService.STATE3_NAMESPACE, 9) is DomainResult.Err)
+            assertTrue(container.extensionDocumentStore.read("default", XiaobaiStateService.STATE3_NAMESPACE, 10) is DomainResult.Ok)
 
             val atom = RecallAtom.of("memory-1", MemoryScopeKind.GLOBAL, "global", RecallKind.FACT, "Tea is preferred", createdAtEpochMs = 1, updatedAtEpochMs = 1)
             assertTrue(container.memoryFacade.saveRecallAtom(atom, null) is DomainResult.Ok)

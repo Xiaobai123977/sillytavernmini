@@ -55,8 +55,16 @@ class RecallCoordinator(
         val kind = scopeKind(scope)
         val id = scopeId(scope)
         val profile = when (val result = store.getProfile(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+        when (val initialized = store.saveProfile(profile, null)) {
+            is DomainResult.Ok -> Unit
+            is DomainResult.Err -> if (initialized.error !is DomainError.Conflict) return initialized
+        }
         val atoms = when (val result = store.listAtoms(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         val globalProfile = if (allowGlobal) when (val result = store.getProfile(MemoryScopeKind.GLOBAL, "global")) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } else null
+        if (globalProfile != null) when (val initialized = store.saveProfile(globalProfile, null)) {
+            is DomainResult.Ok -> Unit
+            is DomainResult.Err -> if (initialized.error !is DomainError.Conflict) return initialized
+        }
         val globalAtoms = if (allowGlobal) when (val result = store.listAtoms(MemoryScopeKind.GLOBAL, "global")) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } else emptyList()
         val parsed = when (val result = gardenerImpl.parse(responseJson, scope, profile, atoms, checkpoint, globalProfile, globalAtoms, allowGlobal, transcript)) {
             is DomainResult.Err -> return result
