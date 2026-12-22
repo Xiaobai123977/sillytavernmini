@@ -35,4 +35,16 @@ class MemoryGardenerTest {
         val result = gardener.parse("""{"atoms":[{"id":"new","text":"one"},{"id":"new","text":"two"},{"id":"new","text":"three"}]}""", "chat:c", profile, emptyList(), checkpoint)
         assertTrue(result is DomainResult.Err)
     }
+
+    @Test fun `prompt includes writable global atoms and omits locked global atoms`() {
+        val global = RecallAtom.of("global", "global", RecallKind.FACT, "Global preference", createdAtEpochMs = 1, updatedAtEpochMs = 1)
+        val locked = RecallAtom.of("locked-global", "global", RecallKind.FACT, "Private invariant", locked = true, createdAtEpochMs = 1, updatedAtEpochMs = 1)
+        val result = gardener.parse(
+            """{"atoms":[]}""", "chat:c", profile, emptyList(), checkpoint,
+            RecallProfile.of("global", core = "Shared core"), listOf(global, locked), true, "transcript",
+        ) as DomainResult.Ok
+        assertTrue(result.value.prompt.contains("Writable global cards"))
+        assertTrue(result.value.prompt.contains("Global preference"))
+        assertFalse(result.value.prompt.contains("Private invariant"))
+    }
 }

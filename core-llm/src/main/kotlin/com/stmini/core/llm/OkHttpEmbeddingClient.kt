@@ -41,11 +41,16 @@ class OkHttpEmbeddingClient(
         if (provider.kind == ProviderKind.OPENAI_COMPATIBLE) {
             return execute(provider, identity.modelTag, apiKey, openAiRequest(provider, identity.modelTag, texts, apiKey), identity, texts.size) { root ->
                 val data = root.jsonObject["data"] as? JsonArray ?: throw InvalidEmbeddingResponse("Missing embedding data")
-                data.map { element ->
+                val indexed = data.map { element ->
                     val item = element.jsonObject
                     val index = item["index"]?.jsonPrimitive?.content?.toIntOrNull() ?: throw InvalidEmbeddingResponse("Missing embedding index")
                     index to parseVector(item["embedding"])
-                }.sortedBy { it.first }.map { it.second }
+                }
+                val expectedIndices = (0 until texts.size).toSet()
+                if (indexed.size != texts.size || indexed.map { it.first }.toSet() != expectedIndices) {
+                    throw InvalidEmbeddingResponse("Embedding indices do not match input positions")
+                }
+                indexed.sortedBy { it.first }.map { it.second }
             }
         }
         return execute(provider, identity.modelTag, apiKey, geminiRequest(provider, identity.modelTag, texts, apiKey), identity, texts.size) { root ->

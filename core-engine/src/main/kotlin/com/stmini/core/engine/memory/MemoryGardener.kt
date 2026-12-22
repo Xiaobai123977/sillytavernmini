@@ -14,10 +14,11 @@ class MemoryGardener(private val ids: IdGenerator, private val clock: Clock) {
         val prompt: String,
     )
 
-    fun buildPrompt(scope: String, transcript: String, profile: RecallProfile, atoms: List<RecallAtom>, globalProfile: RecallProfile? = null, globalCapacityLeft: Int = 200): String = buildString {
+    fun buildPrompt(scope: String, transcript: String, profile: RecallProfile, atoms: List<RecallAtom>, globalProfile: RecallProfile? = null, globalCapacityLeft: Int = 200, globalAtoms: List<RecallAtom> = emptyList()): String = buildString {
         appendLine("Role scope: $scope. Current core: ${profile.core}")
         if (globalProfile != null) appendLine("Global scope: global. Current globalCore: ${globalProfile.core}. Global capacity left: $globalCapacityLeft.")
         appendLine("Writable cards: ${Json.encodeToString(JsonArray.serializer(), JsonArray(atoms.filterNot { it.locked }.map(::atomJson)))}")
+        if (globalAtoms.isNotEmpty()) appendLine("Writable global cards: ${Json.encodeToString(JsonArray.serializer(), JsonArray(globalAtoms.filterNot { it.locked }.map(::atomJson)))}")
         appendLine("Only return changed fields. Required atoms array, empty for no changes. Each change has id (existing or new), scope, kind (FACT/PREFERENCE/EVENT/RELATION), text, triggers, alwaysOn, or delete:true. Prefer merging. Role capacity left: ${profile.capacity - atoms.count { it.scope == scope }}.")
         appendLine("Respect locked cards. Never delete or modify them. Keep atom text at 200 characters, triggers at 12 items and 60 characters each, role profile core at 250 characters, monologue at 200 characters, and global atoms within capacity.")
         appendLine("Transcript:")
@@ -71,7 +72,7 @@ class MemoryGardener(private val ids: IdGenerator, private val clock: Clock) {
         val nextGlobal = if (expectedGlobal != null && root["globalCore"] != null) RecallProfile.of("global", null, null, expectedGlobal.version + 1,
             expectedGlobal.accessPolicy, expectedGlobal.capacity, expectedGlobal.distillationEnabled, expectedGlobal.distillationIntervalMessages,
             root.getValue("globalCore").jsonPrimitive.content, "", expectedGlobal.extra) else null
-        DomainResult.Ok(Distillation(nextProfile, upserts, deletes, nextGlobal, globalUpserts, globalDeletes, buildPrompt(scope, transcript, profile, existingAtoms, expectedGlobal, globalCapacity)))
+        DomainResult.Ok(Distillation(nextProfile, upserts, deletes, nextGlobal, globalUpserts, globalDeletes, buildPrompt(scope, transcript, profile, existingAtoms, expectedGlobal, globalCapacity, globalAtoms)))
     } catch (failure: Throwable) {
         DomainResult.Err(DomainError.Validation("invalid_distillation", failure.message ?: "Invalid distillation response"))
     }

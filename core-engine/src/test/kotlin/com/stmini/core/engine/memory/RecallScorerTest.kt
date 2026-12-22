@@ -13,13 +13,14 @@ class RecallScorerTest {
         assertEquals(listOf("pin"), rows.map { it.atom.id })
     }
 
-    @Test fun `CJK bigrams and Latin trigger boundaries match`() {
+    @Test fun `BASS CJK and Latin triggers use case insensitive substring matching`() {
         val cjk = atom("cjk", "喜欢猫咪", listOf("猫"))
         val latin = atom("latin", "The user likes tea", listOf("New York"))
+        val substring = atom("substring", "A place in the north", listOf("York"))
         val scorer = RecallScorer()
         assertEquals("cjk", scorer.lexical("猫", listOf(cjk)).single().atom.id)
-        assertEquals("latin", scorer.lexical("I visited New York today", listOf(latin)).single().atom.id)
-        assertTrue(scorer.lexical("Yorkshire", listOf(latin)).isEmpty())
+        assertEquals("latin", scorer.lexical("i visited NEW YORK today", listOf(latin)).single().atom.id)
+        assertEquals("substring", scorer.lexical("Yorkshire", listOf(substring)).single().atom.id)
     }
 
     @Test fun `hybrid vector scores include vector-only candidates deterministically`() {

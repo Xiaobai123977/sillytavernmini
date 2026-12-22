@@ -132,16 +132,25 @@ class JvmMemoryStore(
             if (globalProfile.version != (currentGlobal?.version ?: 0L) + 1L) return@withLock conflict("recall_profile", globalProfile.scope)
         }
         if (!checkpointRevisionMatches(state.checkpoints[checkpoint.chatId.value], expectedCheckpointRevision)) return@withLock conflict("memory_checkpoint", checkpoint.chatId.value)
+        val expectedById = expectedAtoms.associateBy { it.id }
+        if (expectedById.size != expectedAtoms.size) return@withLock invalid("Distillation contains duplicate expected atom ids")
         if (expectedAtoms.any { expected -> state.atoms[expected.id]?.let { sameAtom(it, expected) } != true }) return@withLock conflict("recall_atom", "distillation")
         val deletes = deleteAtomIds.toSet() + globalDeleteAtomIds
-        if (deletes.any { id -> state.atoms[id] == null || expectedAtoms.none { it.id == id } && id !in globalDeleteAtomIds }) return@withLock conflict("recall_atom", "distillation")
+        for (id in deletes) {
+            val current = state.atoms[id] ?: return@withLock conflict("recall_atom", id)
+            val expected = expectedById[id] ?: return@withLock conflict("recall_atom", id)
+            if (!sameAtom(current, expected)) return@withLock conflict("recall_atom", id)
+        }
         val writes = upsertAtoms + globalUpsertAtoms
         if (writes.map { it.id }.toSet().size != writes.size) return@withLock invalid("Distillation contains duplicate atom ids")
         for (atom in writes) {
             val old = state.atoms[atom.id]
-            if (old != null && atom.id !in deletes && expectedAtoms.none { it.id == atom.id } && globalDeleteAtomIds.none { it == atom.id }) return@withLock conflict("recall_atom", atom.id)
-            if (old != null && old.scope != atom.scope) return@withLock invalid("A recall atom cannot change scope")
-            if (old == null && atom.version != 1L || old != null && atom.id !in deletes && expectedAtoms.none { it.id == atom.id } && atom.version != old.version + 1L) return@withLock conflict("recall_atom", atom.id)
+            if (old != null) {
+                val expected = expectedById[atom.id] ?: return@withLock conflict("recall_atom", atom.id)
+                if (!sameAtom(old, expected)) return@withLock conflict("recall_atom", atom.id)
+                if (old.scope != atom.scope) return@withLock invalid("A recall atom cannot change scope")
+                if (atom.version != old.version + 1L) return@withLock conflict("recall_atom", atom.id)
+            } else if (atom.version != 1L) return@withLock conflict("recall_atom", atom.id)
         }
         val next = copyState(state)
         deletes.forEach(next.atoms::remove)

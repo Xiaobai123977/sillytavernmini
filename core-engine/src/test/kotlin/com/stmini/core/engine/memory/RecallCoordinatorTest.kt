@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test
 private class MemoryStoreStub : MemoryStore {
     val atoms = linkedMapOf<String, RecallAtom>()
     var profile = RecallProfile.of("chat:c")
+    var globalProfile = RecallProfile.of("global")
+    var lastExpectedAtoms: List<RecallAtom> = emptyList()
     var durableCommits = 0
     override suspend fun list(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<PageResult<RecallAtom>> {
         val rows = listAtoms(scopeKind, scopeId).value
@@ -18,14 +20,18 @@ private class MemoryStoreStub : MemoryStore {
     override suspend fun save(atom: RecallAtom, expectedRevision: Long?) = DomainResult.Ok(atom.also { atoms[it.id] = it })
     override suspend fun delete(atomId: String, expectedRevision: Long?): DomainResult<Unit> { atoms.remove(atomId); return DomainResult.Ok(Unit) }
     override suspend fun listAtoms(scopeKind: MemoryScopeKind, scopeId: String) = DomainResult.Ok(atoms.values.filter { it.scopeKind == scopeKind && it.scopeId == scopeId })
-    override suspend fun getProfile(scopeKind: MemoryScopeKind, scopeId: String) = DomainResult.Ok(if (scopeKind == MemoryScopeKind.CHAT) profile else RecallProfile.of("global"))
-    override suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?) = DomainResult.Ok(profile.also { if (it.scope == "chat:c") this.profile = it })
+    override suspend fun getProfile(scopeKind: MemoryScopeKind, scopeId: String) = DomainResult.Ok(if (scopeKind == MemoryScopeKind.CHAT) profile else globalProfile)
+    override suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?) = DomainResult.Ok(profile.also {
+        if (it.scope == "chat:c") this.profile = it else if (it.scope == "global") this.globalProfile = it
+    })
     override suspend fun getCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?> = DomainResult.Ok(null)
     override suspend fun saveCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?) = DomainResult.Ok(checkpoint)
     override suspend fun commitCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?) = DomainResult.Ok(checkpoint)
     override suspend fun commitDistillation(profile: RecallProfile, expectedProfileVersion: Long?, expectedAtoms: List<RecallAtom>, upsertAtoms: List<RecallAtom>, deleteAtomIds: List<String>, checkpoint: MemoryCheckpoint, expectedCheckpointRevision: Long?, globalProfile: RecallProfile?, expectedGlobalVersion: Long?, globalUpsertAtoms: List<RecallAtom>, globalDeleteAtomIds: Set<String>): DomainResult<MemoryCheckpoint> {
         durableCommits++
+        lastExpectedAtoms = expectedAtoms
         this.profile = profile
+        globalProfile?.let { this.globalProfile = it }
         deleteAtomIds.forEach(atoms::remove)
         globalDeleteAtomIds.forEach(atoms::remove)
         (upsertAtoms + globalUpsertAtoms).forEach { atoms[it.id] = it }
@@ -69,6 +75,22 @@ class RecallCoordinatorTest {
         assertTrue(result is DomainResult.Ok)
         assertEquals(1, store.durableCommits)
         assertEquals(1, store.atoms.size)
+    }
+
+    @Test fun `global atom update commits through recall coordinator with a full snapshot`() = runBounded {
+        val store = MemoryStoreStub()
+        val existing = RecallAtom.of("global-1", "global", RecallKind.FACT, "Old global fact", version = 1, createdAtEpochMs = 1, updatedAtEpochMs = 1)
+        store.atoms[existing.id] = existing
+        val coordinator = RecallCoordinator(store, gardener = MemoryGardener(IdsStub(), ClockStub))
+        val checkpoint = MemoryCheckpoint(ChatId("c"), "summary", "m1", 1, 2)
+        val result = coordinator.distillAndCommit(
+            "chat:c", """{"atoms":[{"id":"global-1","scope":"global","text":"Updated global fact"}]}""",
+            "transcript", checkpoint, null, allowGlobal = true,
+        )
+        assertTrue(result is DomainResult.Ok)
+        assertEquals("Updated global fact", store.atoms.getValue("global-1").text)
+        assertEquals(2L, store.atoms.getValue("global-1").version)
+        assertEquals(existing, store.lastExpectedAtoms.single { it.id == existing.id })
     }
 
     @Test fun `vector rebuild reports partial failures`() = runBounded {

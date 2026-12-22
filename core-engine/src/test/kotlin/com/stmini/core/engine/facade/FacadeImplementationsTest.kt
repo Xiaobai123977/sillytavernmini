@@ -388,6 +388,26 @@ class FacadeImplementationsTest {
     }
 
     @Test
+    fun `post-turn DomainResult Err still emits completed and preserves assistant reply`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        val hook = object : ChatMemoryHook {
+            override suspend fun recallContext(chatId: ChatId, characterId: CharacterId?, query: String): DomainResult<String> = DomainResult.Ok("")
+            override suspend fun onTurnCompleted(chatId: ChatId, characterId: CharacterId?, snapshot: ChatSessionSnapshot): DomainResult<Unit> =
+                DomainResult.Err(DomainError.IntegrityFailed("distillation_failed", "simulated distillation failure"))
+        }
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default), memoryHook = hook)
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.sendUserMessage(session.summary.id, "Hello", "memory-err") is DomainResult.Ok)
+        withTimeout(2000) { completed.await() }
+        val stored = (chats.get(session.summary.id) as DomainResult.Ok).value
+        assertEquals("answer-1", stored.messages.last().text)
+        assertTrue(stored.messages.last().role == "assistant")
+        assertTrue(facade.streamState.value is GenerationStreamState.Completed)
+    }
+
+    @Test
     fun `memory recall exceptions leave normal generation uninterrupted`() = runBlocking {
         val character = character()
         val chats = TestChatRepository()

@@ -57,6 +57,17 @@ class OkHttpEmbeddingClientTest {
         assertTrue(log.succeeded)
     }
 
+    @Test fun openAiRejectsDuplicateAndOutOfRangeEmbeddingIndices() = runBlocking {
+        listOf(
+            """{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}""",
+            """{"data":[{"index":0,"embedding":[1,2]},{"index":2,"embedding":[3,4]}]}""",
+        ).forEach { payload ->
+            server.enqueue(MockResponse().setBody(payload))
+            val result = client().embed(listOf("first", "second"), identity)
+            assertEquals(LlmErrorCode.INVALID_RESPONSE_FORMAT, ((result as DomainResult.Err).error as DomainError.LlmFailure).llmCode)
+        }
+    }
+
     @Test fun geminiBatchEmbeddingsParseValues() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"embeddings":[{"values":[1,2]},{"values":[3,4]}]}"""))
         val result = client(ProviderKind.GEMINI).embed(listOf("a", "b"), identity)

@@ -63,7 +63,7 @@ class RecallCoordinator(
             is DomainResult.Ok -> result.value
         }
         val committed = try {
-            store.commitDistillation(parsed.profile, profile.version, atoms, parsed.upsertAtoms, parsed.deleteAtomIds, checkpoint,
+            store.commitDistillation(parsed.profile, profile.version, atoms + globalAtoms, parsed.upsertAtoms, parsed.deleteAtomIds, checkpoint,
                 expectedCheckpointRevision, parsed.globalProfile, globalProfile?.version, parsed.globalUpsertAtoms, parsed.globalDeleteAtomIds)
         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Throwable) {
             return DomainResult.Err(DomainError.IntegrityFailed("memory_commit_failed", failure.message ?: "Memory commit failed"))

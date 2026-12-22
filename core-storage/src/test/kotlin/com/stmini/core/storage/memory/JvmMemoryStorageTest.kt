@@ -77,6 +77,82 @@ class JvmMemoryStorageTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun `distillation rejects unchanged versions for existing upserts`() = runBlocking {
+        val dir = Files.createTempDirectory("memory-version-conflict").toFile()
+        try {
+            val memory = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
+            val oldAtom = atom("old", "chat:chat-a")
+            assertTrue(memory.save(oldAtom, null) is DomainResult.Ok)
+            assertTrue(memory.saveProfile(profile("chat:chat-a", 1), null) is DomainResult.Ok)
+            val checkpoint = MemoryCheckpoint(ChatId("chat-a"), "before", "m1", 1, 2)
+            assertTrue(memory.commitCheckpoint(checkpoint, null) is DomainResult.Ok)
+            val result = memory.commitDistillation(
+                profile("chat:chat-a", 2), 1, listOf(oldAtom), listOf(oldAtom), emptyList(),
+                checkpoint.copy(summary = "after", createdAtEpochMs = 3), 2, null, null, emptyList(), emptySet(),
+            )
+            assertTrue(result is DomainResult.Err)
+            assertTrue((result as DomainResult.Err).error is DomainError.Conflict)
+            assertEquals("old", (memory.get("old") as DomainResult.Ok).value.text)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `concurrent global deletion detects a stale expected snapshot`() = runBlocking {
+        assertConcurrentGlobalConflict(delete = true)
+    }
+
+    @Test fun `concurrent global upsert detects a stale expected snapshot`() = runBlocking {
+        assertConcurrentGlobalConflict(delete = false)
+    }
+
+    private suspend fun assertConcurrentGlobalConflict(delete: Boolean) {
+        val dir = Files.createTempDirectory("memory-global-conflict").toFile()
+        try {
+            val memory = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
+            val expectedGlobal = atom("global-1", "global", "before")
+            assertTrue(memory.save(expectedGlobal, null) is DomainResult.Ok)
+            assertTrue(memory.save(atom("global-1", "global", "concurrent", version = 2), 1) is DomainResult.Ok)
+            assertTrue(memory.saveProfile(profile("chat:chat-a", 1), null) is DomainResult.Ok)
+            val checkpoint = MemoryCheckpoint(ChatId("chat-a"), "before", "m1", 1, 2)
+            val result = memory.commitDistillation(
+                profile("chat:chat-a", 2), 1, listOf(expectedGlobal), emptyList(), emptyList(),
+                checkpoint, null, null, null,
+                if (delete) emptyList() else listOf(atom("global-1", "global", "model", version = 2)),
+                if (delete) setOf("global-1") else emptySet(),
+            )
+            assertTrue(result is DomainResult.Err)
+            assertTrue((result as DomainResult.Err).error is DomainError.Conflict)
+            assertEquals("concurrent", (memory.get("global-1") as DomainResult.Ok).value.text)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `distillation crash recovery reload keeps all state unchanged`() = runBlocking {
+        val dir = Files.createTempDirectory("memory-distill-crash").toFile()
+        try {
+            val armed = AtomicBoolean(false)
+            val failed = AtomicBoolean(false)
+            val store = RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
+                if (armed.get() && point == "beforeIndexCommit" && failed.compareAndSet(false, true)) error("injected crash")
+            })
+            val memory = JvmMemoryStore(store, JvmAssetTransactionRunner(), clock)
+            val oldAtom = atom("old", "chat:chat-a", "before")
+            assertTrue(memory.save(oldAtom, null) is DomainResult.Ok)
+            assertTrue(memory.saveProfile(profile("chat:chat-a", 1, "before"), null) is DomainResult.Ok)
+            val checkpoint = MemoryCheckpoint(ChatId("chat-a"), "before", "m1", 1, 2)
+            assertTrue(memory.commitCheckpoint(checkpoint, null) is DomainResult.Ok)
+            armed.set(true)
+            val result = memory.commitDistillation(
+                profile("chat:chat-a", 2, "after"), 1, listOf(oldAtom), listOf(atom("new", "chat:chat-a")), listOf("old"),
+                checkpoint.copy(summary = "after", createdAtEpochMs = 3), 2, null, null, emptyList(), emptySet(),
+            )
+            assertTrue(result is DomainResult.Err)
+            val reloaded = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
+            assertEquals(setOf("old"), (reloaded.listAtoms(MemoryScopeKind.CHAT, "chat-a") as DomainResult.Ok).value.map { it.id }.toSet())
+            assertEquals("before", (reloaded.get("old") as DomainResult.Ok).value.text)
+            assertEquals("before", (reloaded.getProfile(MemoryScopeKind.CHAT, "chat-a") as DomainResult.Ok).value.core)
+            assertEquals(checkpoint, (reloaded.getCheckpoint(ChatId("chat-a")) as DomainResult.Ok).value)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun `chat deletion and checkpoint clear rollback as one durable transaction`() = runBlocking {
         assertCoordinatorRollback(fork = false)
     }

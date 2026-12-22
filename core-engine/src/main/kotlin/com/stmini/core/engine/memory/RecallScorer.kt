@@ -98,8 +98,6 @@ class RecallScorer(
 
     private fun triggerMatches(query: String, trigger: String): Boolean {
         if (trigger.isEmpty()) return false
-        val first = trigger.codePointAt(0)
-        val cjk = Character.UnicodeScript.of(first) in setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL)
-        return if (cjk) query.contains(trigger) else Regex("(^|[^\\p{L}\\p{N}])${Regex.escape(trigger)}($|[^\\p{L}\\p{N}])").containsMatchIn(query)
+        return query.contains(trigger)
     }
 }
