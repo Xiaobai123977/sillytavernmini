@@ -22,6 +22,24 @@ class UpstreamPromptConvertersTest {
     @Test fun `tools false removes calls and maps tool role to user`() { val result = PromptConverters.mergeMessages(listOf(PromptMessage("assistant", JsonPrimitive("calling"), toolCalls = JsonArray(listOf(JsonObject(emptyMap())))), PromptMessage("tool", JsonPrimitive("result"), toolCallId = "1")), names); assertNull(result[0].toolCalls); assertTrue(result.any { it.role == "user" && body(it).contains("result") }) }
     @Test fun `merge preserves image URL multimodal parts`() { val image = buildJsonObject { put("type", "image_url"); put("image_url", buildJsonObject { put("url", "data:image/png;base64,abc") }) }; val result = PromptConverters.mergeMessages(listOf(PromptMessage("user", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", "Look at this") }, image)))), names); assertTrue(result[0].content is JsonArray); assertTrue(result[0].content.jsonArray.any { it is JsonObject && it["type"]?.jsonPrimitive?.content == "image_url" }) }
 
+    @Test fun `merging consecutive same-role multimodal messages retains structured media`() {
+        fun image(url: String) = buildJsonObject { put("type", "image_url"); put("image_url", buildJsonObject { put("url", url) }) }
+        fun multimodal(text: String, url: String) = PromptMessage("user", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", text) }, image(url))))
+        val result = PromptConverters.mergeMessages(listOf(multimodal("first", "https://one/image.png"), multimodal("second", "https://two/image.png")))
+        assertEquals(1, result.size)
+        val parts = result.single().content.jsonArray
+        assertEquals(listOf("first", "second"), parts.filterIsInstance<JsonObject>().filter { it["type"]?.jsonPrimitive?.content == "text" }.map { it["text"]!!.jsonPrimitive.content })
+        assertEquals(listOf("https://one/image.png", "https://two/image.png"), parts.filterIsInstance<JsonObject>().filter { it["type"]?.jsonPrimitive?.content == "image_url" }.map { it["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content })
+    }
+
+    @Test fun `squash merges adjacent unnamed system messages throughout the list and preserves exclusions`() {
+        fun system(content: String, identifier: String? = null, name: String? = null) = PromptMessage("system", JsonPrimitive(content), name, extra = if (identifier == null) JsonObject(emptyMap()) else buildJsonObject { put("identifier", identifier) })
+        val result = PromptConverters.squashSystemMessages(listOf(
+            msg("user", "hello"), system("one"), system("two"), system("", "empty"), system("named", name = "example"), system("protected", "newChat"), system("three"), system("four"), msg("assistant", "reply")
+        ))
+        assertEquals(listOf("user:hello", "system:one\ntwo", "system:named", "system:protected", "system:three\nfour", "assistant:reply"), result.map { "${it.role}:${it.content.jsonPrimitive.content}" })
+    }
+
     @Test fun `Claude extracts leading system prompt`() { val result = PromptConverters.convertClaudeMessages(listOf(msg("system", "System instruction"), msg("user", "Hello")), useSystemPrompt = true, names = names); assertEquals(1, result.systemPrompt.size); assertEquals("System instruction", result.systemPrompt[0]["text"]!!.jsonPrimitive.content); assertEquals("user", result.messages[0].role) }
     @Test fun `Claude inserts placeholder if all messages are system`() { val result = PromptConverters.convertClaudeMessages(listOf(msg("system", "Only system")), useSystemPrompt = true, names = names); assertEquals(1, result.messages.size); assertEquals("user", result.messages[0].role) }
     @Test fun `Claude converts remaining system role to user`() { val result = PromptConverters.convertClaudeMessages(listOf(msg("user", "Hi"), msg("system", "Mid-prompt system"), msg("assistant", "Reply")), names = names); assertFalse(result.messages.any { it.role == "system" }) }

@@ -35,22 +35,19 @@ object PromptConverters {
     /** SillyTavern mergeMessages, including strict, placeholders, single, tool and multimodal handling. */
     fun mergeMessages(input: List<PromptMessage>, names: PromptNames = PromptNames(), strict: Boolean = false,
                       placeholders: Boolean = false, single: Boolean = false, tools: Boolean = false): List<PromptMessage> {
-        val converted = input.map { original ->
+        val mediaTokens = linkedMapOf<String, JsonElement>()
+        val converted = input.mapIndexed { messageIndex, original ->
             val message = original.copy()
-            var content = message.content
-            if (content is JsonArray) {
-                content = JsonArray(content.map { part ->
-                    if (part !is JsonObject) return@map JsonPrimitive("")
-                    when (part["type"]?.jsonPrimitive?.contentOrNull) {
-                        "text" -> part["text"] ?: JsonPrimitive("")
-                        "image_url", "video_url", "audio_url" -> part
-                        else -> JsonPrimitive("")
-                    }
-                }.filterNot { it is JsonPrimitive && !it.isString && it.content.isEmpty() })
-                val flattened = content.map { if (it is JsonObject) "\u0000${it}" else text(it) }.joinToString("\n\n")
-                content = JsonPrimitive(flattened)
-            }
-            var body = text(content)
+            var body = if (message.content is JsonArray) {
+                message.content.jsonArray.mapIndexedNotNull { partIndex, part ->
+                    if (part is JsonObject && part["type"]?.jsonPrimitive?.contentOrNull == "text") text(part["text"] ?: JsonPrimitive(""))
+                    else if (part is JsonObject && part["type"]?.jsonPrimitive?.contentOrNull in setOf("image_url", "video_url", "audio_url")) {
+                        val token = "__ST_MEDIA_${messageIndex}_${partIndex}__"
+                        mediaTokens[token] = part
+                        token
+                    } else null
+                }.joinToString("\n\n")
+            } else text(message.content)
             if (message.role == "system" && message.name == "example_assistant" && names.charName.isNotEmpty() && !body.startsWith("${names.charName}: ") && !names.startsWithGroupName(body)) body = "${names.charName}: $body"
             if (message.role == "system" && message.name == "example_user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
             if (message.name != null && message.role != "system") body = prefixed(body, message.name)
@@ -60,11 +57,7 @@ object PromptConverters {
                 if (role == "user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
                 role = "user"
             }
-            val jsonContent: JsonElement = if (body.contains('\u0000')) {
-                val pieces = body.split("\n\n")
-                JsonArray(pieces.map { piece -> if (piece.startsWith('\u0000')) Json.parseToJsonElement(piece.drop(1)) else buildJsonObject { put("type", "text"); put("text", piece) } })
-            } else JsonPrimitive(body)
-            message.copy(role = role, content = jsonContent, name = null,
+            message.copy(role = role, content = JsonPrimitive(body), name = null,
                 toolCalls = if (tools) message.toolCalls else null, toolCallId = if (tools) message.toolCallId else null)
         }
         val merged = mutableListOf<PromptMessage>()
@@ -75,6 +68,16 @@ object PromptConverters {
             } else merged += message
         }
         if (merged.isEmpty()) merged += PromptMessage("user", JsonPrimitive(PLACEHOLDER))
+        if (mediaTokens.isNotEmpty()) {
+            for (index in merged.indices) {
+                val body = text(merged[index].content)
+                if (mediaTokens.keys.none(body::contains)) continue
+                val parts = body.split("\n\n").map { segment ->
+                    mediaTokens[segment] ?: buildJsonObject { put("type", "text"); put("text", segment) }
+                }
+                merged[index] = merged[index].copy(content = JsonArray(parts))
+            }
+        }
         if (!strict) return merged
         val strictMessages = merged.mapIndexed { index, message -> if (index > 0 && message.role == "system") message.copy(role = "user") else message }.toMutableList()
         if (placeholders && strictMessages.isNotEmpty()) {
@@ -84,17 +87,22 @@ object PromptConverters {
         return mergeMessages(strictMessages, names, strict = false, placeholders = placeholders, tools = tools)
     }
 
-    fun squashSystemMessages(messages: List<PromptMessage>, extractLeading: Boolean = true): Pair<String, List<PromptMessage>> {
-        if (!extractLeading) return "" to messages
-        val count = messages.takeWhile { it.role == "system" }.size
-        return messages.take(count).joinToString("\n\n") { text(it.content) } to messages.drop(count)
-    }
-
-    /** OpenAI normalization keeps multimodal and tool fields intact and extracts consecutive leading system messages when asked. */
-    fun convertOpenAIMessages(messages: List<PromptMessage>, extractSystemPrompt: Boolean = false): ClaudePrompt {
-        val (system, remainder) = squashSystemMessages(messages, extractSystemPrompt)
-        val normalized = (if (extractSystemPrompt) remainder else messages).map { it.copy(content = it.content) }
-        return ClaudePrompt(normalized, if (system.isEmpty()) emptyList() else listOf(buildJsonObject { put("type", "text"); put("text", system) }))
+    fun squashSystemMessages(messages: List<PromptMessage>): List<PromptMessage> {
+        val excludedIdentifiers = setOf("newMainChat", "newChat", "groupNudge")
+        val squashed = mutableListOf<PromptMessage>()
+        for (message in messages) {
+            val body = text(message.content)
+            if (message.role == "system" && body.isEmpty()) continue
+            val identifier = message.extra["identifier"]?.jsonPrimitive?.contentOrNull
+            val eligible = message.role == "system" && message.name == null && identifier !in excludedIdentifiers
+            val previous = squashed.lastOrNull()
+            val previousIdentifier = previous?.extra?.get("identifier")?.jsonPrimitive?.contentOrNull
+            val previousEligible = previous?.role == "system" && previous.name == null && previousIdentifier !in excludedIdentifiers
+            if (eligible && previousEligible) {
+                squashed[squashed.lastIndex] = previous.copy(content = JsonPrimitive("${text(previous.content)}\n$body"))
+            } else squashed += message
+        }
+        return squashed
     }
 
     /** Anthropic Messages API conversion, ported from upstream convertClaudeMessages. */
