@@ -18,7 +18,7 @@ class XiaobaiContextBridge(
 ) {
     init { require(maxPendingPerFrame > 0) }
 
-    data class ContextEvent(val name: String, val payload: Map<String, String> = emptyMap(), val sequence: Long = 0)
+    data class ContextEvent(val name: String, val payload: Map<String, String> = emptyMap(), val sequence: Long = 0, val eventId: String? = null)
     private data class Key(val frameId: String, val epoch: Long)
     private class FrameState(
         var generation: Long,
@@ -26,6 +26,7 @@ class XiaobaiContextBridge(
         var recreating: Boolean = false,
         var draining: Boolean = false,
         var active: Boolean = true,
+        var delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null,
         var job: Job? = null,
         val pending: ArrayDeque<ContextEvent> = ArrayDeque(),
     )
@@ -35,10 +36,11 @@ class XiaobaiContextBridge(
     private var nextSequence = 1L
     private var nextGeneration = 1L
 
-    fun registerFrame(frameId: String, scopeEpoch: Long, recreating: Boolean = false): Unit {
+    fun registerFrame(frameId: String, scopeEpoch: Long, recreating: Boolean = false,
+                      delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null): Unit {
         val key = Key(frameId, scopeEpoch)
         val old = synchronized(lock) {
-            frames.put(key, FrameState(nextGeneration++, recreating = recreating))
+            frames.put(key, FrameState(nextGeneration++, recreating = recreating, delivery = delivery))
         }
         old?.let {
             synchronized(lock) { it.active = false }
@@ -58,13 +60,13 @@ class XiaobaiContextBridge(
     }
 
     /** Returns false when no frame is registered or the bounded queue is full. */
-    suspend fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap()): Boolean {
+    suspend fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap(), eventId: String? = null): Boolean {
         require(name in EVENT_NAMES) { "Unsupported XiaobaiX context event '$name'" }
         val key = Key(frameId, scopeEpoch)
         val job = synchronized(lock) {
             val state = frames[key] ?: return false
             if (!state.active || state.pending.size >= maxPendingPerFrame) return false
-            state.pending.addLast(ContextEvent(name, LinkedHashMap(payload), nextSequence++))
+            state.pending.addLast(ContextEvent(name, LinkedHashMap(payload), nextSequence++, eventId))
             if (!state.ready || state.recreating || state.draining) return@synchronized null
             startDrainLocked(key, state)
         }
@@ -110,7 +112,7 @@ class XiaobaiContextBridge(
                     val state = frames[key]
                     if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
                 }
-                deliver(key.frameId, event)
+                (expectedState.delivery ?: deliver)(key.frameId, event)
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
                     val state = frames[key]

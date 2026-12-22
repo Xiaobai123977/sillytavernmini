@@ -337,5 +337,57 @@ class RuntimeImplementationsTest {
         }
     }
 
+    @Test fun oneTimeApprovalIsConsumedAndPersistedGrantIsLiveRevocable() = run {
+        val store = ExtensionApprovalStoreImpl()
+        val bridge = WebViewBridgeImpl(store, grantedCapabilities = { emptySet() }, handler = { _, _ -> DomainResult.Ok(RawJsonDocument.fromJsonString("{\"ok\":true}")) })
+        val spec = FrameRegistration.of("approval-frame", FrameKind.HOST, "https://host.test", 91, runtimeId = "runtime")
+        val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
+        bridge.bindWindowProxy(spec.frameId, "proxy")
+        val auth = BridgeAuthContext.of("proxy", "runtime", spec.frameId, handle.frameToken, "https://host.test")
+        fun request(method: String) = "{\"requestId\":\"$method\",\"frameId\":\"approval-frame\",\"scopeEpoch\":91,\"baseRevision\":0,\"method\":\"$method\",\"params\":{}}".toByteArray()
+        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
+        val pending = (store.listPending() as DomainResult.Ok).value.single()
+        store.resolve(pending.requestId, true, false, pending.revision, 2)
+        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
+        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
+
+        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
+        val durable = (store.listPending() as DomainResult.Ok).value.single { it.capability == "durable" }
+        store.resolve(durable.requestId, true, true, durable.revision, 3)
+        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
+        val approved = (store.listPersisted() as DomainResult.Ok).value.single { it.capability == "durable" }
+        store.revokePersistedGrant(approved.requestId, approved.revision, 4)
+        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
+    }
+
+    @Test fun permanentlyExcludedMethodNeverCreatesApproval() = run {
+        val store = ExtensionApprovalStoreImpl()
+        val bridge = WebViewBridgeImpl(store, grantedCapabilities = { emptySet() })
+        val spec = FrameRegistration.of("excluded-frame", FrameKind.HOST, "https://host.test", 92, runtimeId = "runtime")
+        val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
+        bridge.bindWindowProxy(spec.frameId, "proxy")
+        val auth = BridgeAuthContext.of("proxy", "runtime", spec.frameId, handle.frameToken, "https://host.test")
+        val raw = "{\"requestId\":\"excluded\",\"frameId\":\"excluded-frame\",\"scopeEpoch\":92,\"method\":\"xiaobai.ebook.get\",\"params\":{}}"
+        assertEquals(BridgeResponseStatus.DENIED, bridge.handleAuthenticatedMessage(auth, raw.toByteArray()).status)
+        assertTrue((store.listPending() as DomainResult.Ok).value.isEmpty())
+    }
+
+    @Test fun globalScopeIdentityIsStableAcrossHostsAndRevocationOnlyExpiresOldHost() = run {
+        val repo = ScopedVariableRepositoryImpl()
+        val global = ScopeKey.of(VariableScopeKind.GLOBAL)
+        val legacyGlobal = ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "anything")
+        assertEquals(global, legacyGlobal)
+        repo.write(global, 1, 0, RawJsonDocument.fromJsonString("{\"value\":1}"))
+        val hostB = repo.read(legacyGlobal, 2) as DomainResult.Ok
+        assertEquals("1", hostB.value.data.root.jsonObject["value"].toString())
+        repo.revokeEpoch(1)
+        assertTrue(repo.read(global, 1) is DomainResult.Err)
+        val expiredWrite = repo.write(global, 1, 1, RawJsonDocument.empty()) as DomainResult.Ok
+        assertTrue(expiredWrite.value is VariableCommitResult.ExpiredEpoch)
+        val hostBWrite = repo.write(global, 2, 1, RawJsonDocument.fromJsonString("{\"value\":2}")) as DomainResult.Ok
+        assertTrue(hostBWrite.value is VariableCommitResult.Committed)
+    }
+
     private fun BridgeAuthContext.copyFor(windowProxyId: String = this.windowProxyId) = BridgeAuthContext.of(windowProxyId, runtimeId, frameId, frameToken, sourceOrigin, tokenGeneration, authMode)
+
 }

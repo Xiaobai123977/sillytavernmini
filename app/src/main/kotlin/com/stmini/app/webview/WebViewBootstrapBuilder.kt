@@ -80,7 +80,7 @@ object WebViewBootstrapBuilder {
             frame.setAttribute('sandbox', 'allow-scripts');
             frame.referrerPolicy = 'no-referrer';
             frame.style.cssText = 'display:block;width:100%;height:80px;border:0';
-            const entry = {frame, documentId:options.documentId, proof:options.proof};
+            const entry = {frame, documentId:options.documentId, proof:options.proof, eventIds:new Set(), eventOrder:[]};
             frame.addEventListener('load', () => {
               if (!live(frameId, entry) || entry.loaded) return drop(frameId, entry);
               entry.loaded = true;
@@ -139,6 +139,18 @@ object WebViewBootstrapBuilder {
                 case 'height':
                   if (entry && live(frameId, entry) && entry.documentId === message.documentId &&
                       entry.binding?.tokenGeneration === message.tokenGeneration) entry.frame.style.height = message.height + 'px';
+                  break;
+                case 'event':
+                  if (entry && live(frameId, entry) && entry.documentId === message.documentId &&
+                      entry.binding?.tokenGeneration === message.tokenGeneration) {
+                    const eventId = typeof message.eventId === 'string' ? message.eventId : '';
+                    if (eventId && entry.eventIds.has(eventId)) break;
+                    if (eventId) {
+                      entry.eventIds.add(eventId); entry.eventOrder.push(eventId);
+                      if (entry.eventOrder.length > 128) entry.eventIds.delete(entry.eventOrder.shift());
+                    }
+                    entry.channel.postMessage({kind:'event', eventId, sequence:message.sequence, name:message.name, payload:message.payload});
+                  }
                   break;
                 case 'response':
                   if (message.documentId == null) hosts.receive(message.response);
@@ -203,7 +215,7 @@ object WebViewBootstrapBuilder {
           const client = createClient(request => {
             if (!binding) throw new Error('Card bridge is unavailable');
             call(postPort, port, {kind:'request', request});
-          });
+          }, event => window.dispatchEvent(new CustomEvent('xiaobai:event', {detail:event})));
           const report = () => {
             if (!binding || heightTimer !== undefined) return;
             heightTimer = setTimeout(() => {
@@ -249,7 +261,7 @@ object WebViewBootstrapBuilder {
     private fun scriptString(value: String) = JsonPrimitive(value).toString().replace("<", "\\u003c")
 
     private const val clientApi = """
-          function createClient(send) {
+          function createClient(send, onEvent = () => {}) {
             let sequence = 0;
             const pending = new Map();
             return {
@@ -264,6 +276,7 @@ object WebViewBootstrapBuilder {
                 });
               },
               receive(response) {
+                if (response?.kind === 'event') { onEvent(response); return; }
                 const item = pending.get(response?.requestId);
                 if (!item) { if (response?.status !== 'OK') console.error('Bridge response', response); return; }
                 clearTimeout(item.timer);
@@ -283,9 +296,17 @@ object WebViewBootstrapBuilder {
               read(key) { return local.get(key)?.value; },
               write(key, value, method='tavern.variables.update', params={}) {
                 const before = local.get(key);
-                const optimistic = {value, failed:false, before};
+                const optimistic = {value, revision:before?.revision ?? 0, failed:false, before};
                 local.set(key, optimistic);
-                const commit = lastCommit.then(() => request(method, params)).then(result => {
+                const commit = lastCommit.then(() => {
+                  const baseRevision = local.get(key)?.revision ?? 0;
+                  return request(method, params, baseRevision);
+                }).then(result => {
+                  if (result?.conflict || result?.expiredEpoch || typeof result?.revision !== 'number') {
+                    throw Object.assign(new Error(result?.expiredEpoch ? 'Scope epoch expired' : 'Write was not committed'), {code:result?.expiredEpoch ? 'EXPIRED_EPOCH' : 'CONFLICT', response:result});
+                  }
+                  optimistic.revision = result.revision;
+                  optimistic.failed = false;
                   optimistic.before = null;
                   return result;
                 }).catch(error => {

@@ -1,7 +1,7 @@
 package com.stmini.core.model
 
 enum class FrameKind { HOST, MESSAGE_FRAME, BACKGROUND_SCRIPT }
-enum class BridgeResponseStatus { OK, DENIED, EXPIRED_EPOCH, APPROVAL_REQUIRED, PROTOCOL_ERROR, TIMEOUT, INTERNAL_ERROR }
+enum class BridgeResponseStatus { OK, DENIED, EXPIRED_EPOCH, APPROVAL_REQUIRED, CONFLICT, PROTOCOL_ERROR, TIMEOUT, INTERNAL_ERROR }
 enum class BridgeMessageKind { REQUEST, RESPONSE, EVENT, PORT_CLOSED }
 enum class OriginAuthMode { STANDARD_ORIGIN, OPAQUE_WINDOW_PROXY }
 
@@ -37,12 +37,12 @@ internal fun normalizeOrigin(origin: String): String {
 
 class FrameRegistration private constructor(
     val frameId: String, val kind: FrameKind, val expectedOrigin: String, val scopeEpoch: Long,
-    val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val requestedCapabilities: Set<String>,
+    val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?, val requestedCapabilities: Set<String>,
     val runtimeId: String, val authMode: OriginAuthMode, val tokenGeneration: Long,
 ) {
     companion object {
         fun of(frameId: String, kind: FrameKind, expectedOrigin: String, scopeEpoch: Long, chatId: ChatId? = null,
-            messageId: MessageId? = null, swipeIndex: Int? = null, requestedCapabilities: Set<String> = emptySet(),
+            messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null, requestedCapabilities: Set<String> = emptySet(),
             runtimeId: String = "default", authMode: OriginAuthMode = OriginAuthMode.STANDARD_ORIGIN,
             tokenGeneration: Long = 1): FrameRegistration {
             require(frameId.length <= 128)
@@ -53,7 +53,7 @@ class FrameRegistration private constructor(
                 "Opaque origins require OPAQUE_WINDOW_PROXY and standard origins require STANDARD_ORIGIN"
             }
             return FrameRegistration(frameId, kind, normalized, scopeEpoch, chatId, messageId, swipeIndex,
-                freezeSet(requestedCapabilities), runtimeId, authMode, tokenGeneration)
+                extensionId?.takeIf { it.isNotBlank() }, freezeSet(requestedCapabilities), runtimeId, authMode, tokenGeneration)
         }
     }
 }
@@ -77,16 +77,16 @@ class FrameHandle private constructor(
 class BridgeRequestEnvelope private constructor(
     val requestId: String, val frameId: String, val method: String, val scopeEpoch: Long, val baseRevision: Long,
     val params: RawJsonDocument, val protocolVersion: Int, val runtimeId: String, val messageKind: BridgeMessageKind,
-    val targetRevisions: Map<String, Long>, val chatId: ChatId?, val messageId: MessageId?, val swipeId: String?,
+    val targetRevisions: Map<String, Long>, val chatId: ChatId?, val messageId: MessageId?, val swipeId: String?, val extensionId: String?,
     val tokenGeneration: Long,
 ) {
     companion object {
         fun of(requestId: String, frameId: String, method: String, scopeEpoch: Long, baseRevision: Long,
                params: RawJsonDocument, protocolVersion: Int = 1, runtimeId: String = "default",
                messageKind: BridgeMessageKind = BridgeMessageKind.REQUEST, targetRevisions: Map<String, Long> = emptyMap(),
-               chatId: ChatId? = null, messageId: MessageId? = null, swipeId: String? = null,
+               chatId: ChatId? = null, messageId: MessageId? = null, swipeId: String? = null, extensionId: String? = null,
                tokenGeneration: Long = 1) = BridgeRequestEnvelope(requestId, frameId, method, scopeEpoch, baseRevision,
-            params, protocolVersion, runtimeId, messageKind, freezeMap(targetRevisions), chatId, messageId, swipeId,
+            params, protocolVersion, runtimeId, messageKind, freezeMap(targetRevisions), chatId, messageId, swipeId, extensionId,
             tokenGeneration.also { require(it > 0) })
     }
 }

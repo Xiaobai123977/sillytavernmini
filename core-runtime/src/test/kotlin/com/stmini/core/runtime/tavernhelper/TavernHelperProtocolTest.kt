@@ -215,6 +215,22 @@ class TavernHelperProtocolTest {
     }
 
     @Test
+    fun `variable write conflicts are returned as errors with authoritative revision`() = runBlocking {
+        withTimeout(10_000) {
+            val repository = ScopedVariableRepositoryImpl()
+            val router = TavernHelperRouter(variables = TavernVariableService(repository))
+            val auth = BridgeAuthContext.of("proxy", "runtime", "frame", "token", "https://example.com")
+            fun request(revision: Long) = BridgeRequestEnvelope.of(
+                "write-$revision", "frame", "tavern.variables.replace", 7, revision,
+                doc("{\"scope\":\"global\",\"variables\":{\"value\":$revision}}"), runtimeId = "runtime")
+            assertTrue(router.route(auth, request(0)) is DomainResult.Ok)
+            val conflict = router.route(auth, request(0))
+            assertTrue(conflict is DomainResult.Err)
+            assertEquals("conflict", (conflict as DomainResult.Err).error.code)
+        }
+    }
+
+    @Test
     fun `router explicitly rejects excluded update and developer methods`() = runBlocking {
         withTimeout(10_000) {
             val router = TavernHelperRouter()

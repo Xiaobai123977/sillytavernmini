@@ -442,6 +442,28 @@ class StminiAppContainerTest {
     } }
 
     @Test
+    fun `card frame remains bound to chat A after active chat switches to chat B`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-card-chat-scope-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val character = (container.characterFacade.createCharacter("Chat scope") as DomainResult.Ok).value
+            val chatA = (container.chatFacade.createSession(character.summary.id, "chat A") as DomainResult.Ok).value
+            val chatB = (container.chatFacade.createSession(character.summary.id, "chat B") as DomainResult.Ok).value
+            assertTrue(container.chatFacade.openSession(chatA.summary.id) is DomainResult.Ok)
+            val registration = FrameRegistration.of("card-chat-a", FrameKind.MESSAGE_FRAME, "https://host.stmini.local", 501,
+                chatId = chatA.summary.id, requestedCapabilities = setOf("tavern.variables.get"), runtimeId = "runtime", authMode = OriginAuthMode.STANDARD_ORIGIN)
+            val handle = (container.webViewBridge.registerFrame(registration) as DomainResult.Ok).value
+            assertTrue(container.webViewBridge.bindWindowProxy(registration.frameId, "proxy"))
+            val auth = BridgeAuthContext.of("proxy", "runtime", registration.frameId, handle.frameToken, "https://host.stmini.local", handle.tokenGeneration, OriginAuthMode.STANDARD_ORIGIN)
+            fun call(chatId: ChatId) = "{\"requestId\":\"read-${chatId.value}\",\"frameId\":\"card-chat-a\",\"scopeEpoch\":501,\"baseRevision\":0,\"method\":\"tavern.variables.get\",\"params\":{\"scope\":\"chat\",\"chat_id\":\"${chatId.value}\"}}"
+            assertEquals(BridgeResponseStatus.OK, container.webViewBridge.handleAuthenticatedMessage(auth, call(chatA.summary.id).toByteArray()).status)
+            assertTrue(container.chatFacade.openSession(chatB.summary.id) is DomainResult.Ok)
+            assertEquals(BridgeResponseStatus.DENIED, container.webViewBridge.handleAuthenticatedMessage(auth, call(chatA.summary.id).toByteArray()).status)
+            assertEquals(BridgeResponseStatus.DENIED, container.webViewBridge.handleAuthenticatedMessage(auth, call(chatB.summary.id).toByteArray()).status)
+        } finally { directory.deleteRecursively() }
+    } }
+
+    @Test
     fun `authenticated bridge routes variables and XiaobaiX capabilities`() = runBlocking { withTimeout(10_000) {
         val directory = Files.createTempDirectory("stmini-bridge-").toFile()
         try {

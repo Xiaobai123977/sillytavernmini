@@ -3,12 +3,15 @@ package com.stmini.app.webview
 import com.stmini.core.model.BridgeAuthContext
 import com.stmini.core.model.BridgeResponseEnvelope
 import com.stmini.core.model.BridgeResponseStatus
+import com.stmini.core.model.ChatId
+import com.stmini.core.model.MessageId
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.FrameHandle
 import com.stmini.core.model.FrameKind
 import com.stmini.core.model.FrameRegistration
 import com.stmini.core.model.OriginAuthMode
 import com.stmini.core.runtime.WebViewBridgeImpl
+import com.stmini.core.runtime.xiaobaix.XiaobaiContextBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
@@ -21,6 +24,7 @@ internal class NativeFrameSession(
     private val blobs: BlobUrlRegistry,
     private val heights: HeightReportTracker,
     private val log: (String, Exception) -> Unit,
+    private val contextBridge: XiaobaiContextBridge? = null,
 ) {
     internal class Frame(val registration: FrameRegistration, var handle: FrameHandle, var proxy: String) {
         val id get() = registration.frameId
@@ -36,11 +40,16 @@ internal class NativeFrameSession(
             put("frameToken", handle.frameToken)
             put("tokenGeneration", handle.tokenGeneration)
             put("authMode", handle.authMode.name)
+            put("chatId", registration.chatId?.value)
+            put("messageId", registration.messageId?.value)
+            put("swipeIndex", registration.swipeIndex)
+            put("extensionId", registration.extensionId)
         }
     }
 
     val runtimeId = UUID.randomUUID().toString()
     val hostId = "$runtimeId:host"
+    var contextEventSink: suspend (frameId: String, event: XiaobaiContextBridge.ContextEvent) -> Unit = { _, _ -> }
     private val frames = linkedMapOf<String, Frame>()
     var closed = false
         private set
@@ -48,14 +57,17 @@ internal class NativeFrameSession(
     fun cardId(floorId: String): String = "$runtimeId:card:$floorId"
     operator fun get(frameId: String): Frame? = frames[frameId]
 
-    suspend fun register(id: String, kind: FrameKind, capabilities: Set<String>): Frame {
+    suspend fun register(id: String, kind: FrameKind, capabilities: Set<String>, chatId: ChatId? = null,
+                         messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null): Frame {
         check(!closed)
         val opaque = kind == FrameKind.MESSAGE_FRAME
         val spec = FrameRegistration.of(id, kind, if (opaque) "null" else HOST_ORIGIN, epoch,
+            chatId = chatId, messageId = messageId, swipeIndex = swipeIndex, extensionId = extensionId,
             requestedCapabilities = capabilities, runtimeId = runtimeId,
             authMode = if (opaque) OriginAuthMode.OPAQUE_WINDOW_PROXY else OriginAuthMode.STANDARD_ORIGIN)
         val frame = Frame(spec, bridge.registerFrame(spec).requireOk(), UUID.randomUUID().toString())
         frames[id] = frame
+        contextBridge?.registerFrame(id, epoch, delivery = { frameId, event -> contextEventSink(frameId, event) })
         if (!bridge.bindWindowProxy(id, frame.proxy)) {
             remove(id)
             error("Native frame binding failed")
@@ -73,6 +85,7 @@ internal class NativeFrameSession(
             frame.rotateOnActivate = false
         }
         frame.documentId = documentId
+        contextBridge?.markRecreating(frame.id, epoch)
         blobs.removeFrame(frame.id)
         heights.removeFrame(frame.id)
     }
@@ -86,10 +99,13 @@ internal class NativeFrameSession(
         return true
     }
 
+    suspend fun markReady(frame: Frame): Int = if (frames[frame.id] === frame && frame.activated) contextBridge?.markReady(frame.id, epoch) ?: 0 else 0
+
     suspend fun remove(id: String) {
         val frame = frames.remove(id) ?: return
         frame.activated = false
         try { bridge.unregisterFrame(id).requireOk() } finally {
+            contextBridge?.unregisterFrame(id)
             blobs.removeFrame(id)
             heights.removeFrame(id)
         }
@@ -127,6 +143,10 @@ internal class NativeFrameSession(
             put("params", params)
             put("frameId", frame.id)
             put("scopeEpoch", epoch)
+            put("chatId", frame.registration.chatId?.value)
+            put("messageId", frame.registration.messageId?.value)
+            put("swipeId", frame.registration.swipeIndex?.toString())
+            put("extensionId", frame.registration.extensionId)
             put("baseRevision", baseRevision)
         }
         return try { bridge.handleAuthenticatedMessage(auth, envelope.toString().toByteArray()) }

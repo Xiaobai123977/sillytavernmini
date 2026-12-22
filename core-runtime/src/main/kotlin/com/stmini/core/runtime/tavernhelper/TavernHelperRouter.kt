@@ -38,9 +38,9 @@ class TavernHelperRouter(
                 JsonObject(mapOf("variables" to snapshot.data.root, "revision" to JsonPrimitive(snapshot.revision), "scopeEpoch" to JsonPrimitive(snapshot.scopeEpoch)))
             }
             "replace" -> service.replaceVariables(scope, request.scopeEpoch, request.baseRevision, rawObject(params["variables"] ?: params["data"]))
-                .toPayload(::commitJson)
+                .toCommitPayload()
             "insertOrAssign" -> service.insertOrAssignVariables(scope, request.scopeEpoch, request.baseRevision, rawObject(params["variables"] ?: params["data"]))
-                .toPayload(::commitJson)
+                .toCommitPayload()
             "update" -> {
                 val operations = (params["operations"] as? JsonArray).orEmpty()
                 val result = service.updateVariablesWith(scope, request.scopeEpoch, request.baseRevision) { old ->
@@ -55,7 +55,7 @@ class TavernHelperRouter(
                     }
                     RawJsonDocument.of(root)
                 }
-                result.toPayload(::commitJson)
+                result.toCommitPayload()
             }
             else -> unsupported(request.method)
         }
@@ -118,8 +118,8 @@ class TavernHelperRouter(
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
         return when (request.method.removePrefix("tavern.scripts.")) {
             "get" -> service.readTrees().toPayload { JsonArray(it.map { tree -> tree.root }) }
-            "replace" -> service.replaceTrees((params["trees"] as? JsonArray)?.map(RawJsonDocument::of) ?: emptyList(), request.baseRevision).toPayload(::commitJson)
-            "patch" -> service.patchScript(params["script_id"]?.jsonPrimitive?.contentOrNull ?: return validation("missing_script_id", "script_id is required"), rawObject(params["fields"]), request.baseRevision).toPayload(::commitJson)
+            "replace" -> service.replaceTrees((params["trees"] as? JsonArray)?.map(RawJsonDocument::of) ?: emptyList(), request.baseRevision).toCommitPayload()
+            "patch" -> service.patchScript(params["script_id"]?.jsonPrimitive?.contentOrNull ?: return validation("missing_script_id", "script_id is required"), rawObject(params["fields"]), request.baseRevision).toCommitPayload()
             else -> unsupported(request.method)
         }
     }
@@ -171,6 +171,21 @@ class TavernHelperRouter(
         is VariableCommitResult.Committed -> JsonObject(mapOf("revision" to JsonPrimitive(result.snapshot.revision), "scopeEpoch" to JsonPrimitive(result.snapshot.scopeEpoch), "data" to result.snapshot.data.root))
         is VariableCommitResult.Conflict -> JsonObject(mapOf("conflict" to JsonPrimitive(true), "revision" to JsonPrimitive(result.current.revision), "data" to result.current.data.root))
         is VariableCommitResult.ExpiredEpoch -> JsonObject(mapOf("expiredEpoch" to JsonPrimitive(true), "scopeEpoch" to JsonPrimitive(result.currentEpoch)))
+    }
+
+    private suspend fun DomainResult<VariableCommitResult>.toCommitPayload(): DomainResult<RawJsonDocument> = when (this) {
+        is DomainResult.Err -> this
+        is DomainResult.Ok -> when (val result = value) {
+            is VariableCommitResult.Committed -> DomainResult.Ok(RawJsonDocument.of(JsonObject(mapOf(
+                "revision" to JsonPrimitive(result.snapshot.revision),
+                "scopeEpoch" to JsonPrimitive(result.snapshot.scopeEpoch),
+                "data" to result.snapshot.data.root,
+            ))))
+            is VariableCommitResult.Conflict -> DomainResult.Err(DomainError.Conflict.of(
+                "variable", result.current.scopeKey.toString(), setOf("revision"), "Variable revision changed"))
+            is VariableCommitResult.ExpiredEpoch -> DomainResult.Err(DomainError.AuthOrConfig(
+                "expired_epoch", "Scope epoch ${result.currentEpoch} expired"))
+        }
     }
 
     private fun unsupported(capability: String): DomainResult<RawJsonDocument> = DomainResult.Err(CapabilityUnsupportedError(capability))

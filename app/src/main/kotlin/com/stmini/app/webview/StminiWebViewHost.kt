@@ -16,6 +16,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.stmini.app.di.RuntimeEpochCoordinator
 import com.stmini.core.model.BridgeResponseEnvelope
+import com.stmini.core.model.ChatId
+import com.stmini.core.model.MessageId
 import com.stmini.core.model.BridgeResponseStatus
 import com.stmini.core.model.ExtensionFacade
 import com.stmini.core.model.FrameKind
@@ -36,9 +38,11 @@ class StminiWebViewHost internal constructor(
     private val epochs: RuntimeEpochCoordinator,
     private val newSession: (revokeBlob: (String) -> Unit) -> HostRuntime,
     private val hostCapabilities: Set<String>,
+    private val currentChatId: () -> ChatId? = { null },
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
-    private data class Card(val id: String, val documentId: String, val proof: String, val capabilities: Set<String>) {
+    private data class Card(val id: String, val documentId: String, val proof: String, val capabilities: Set<String>,
+                            val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?) {
         val path get() = "/card/$documentId"
         var frame: NativeFrameSession.Frame? = null
     }
@@ -68,6 +72,18 @@ class StminiWebViewHost internal constructor(
     }
 
     init {
+        session.contextEventSink = { frameId, event ->
+            withContext(dispatcher) {
+                val card = cards[frameId] ?: return@withContext
+                if (!closing && card.frame?.activated == true) send(buildJsonObject {
+                    put("kind", "event"); put("frameId", frameId); put("documentId", card.documentId)
+                    put("tokenGeneration", card.frame?.handle?.tokenGeneration)
+                    put("eventId", event.eventId ?: "${session.runtimeId}:${event.sequence}")
+                    put("sequence", event.sequence); put("name", event.name)
+                    put("payload", buildJsonObject { event.payload.forEach { (key, value) -> put(key, value) } })
+                })
+            }
+        }
         WebViewSettingsPolicy().applyTo(view.settings)
         view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         view.webViewClient = object : WebViewClient() {
@@ -127,25 +143,28 @@ class StminiWebViewHost internal constructor(
     }
 
     /** Install or recreate a card. An existing floor keeps its native frame and rotates its token. */
-    fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet()) {
+    fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet(),
+                chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null) {
         checkMain()
         check(!closing)
         require(floorId.matches(Regex("[A-Za-z0-9_-]{1,64}")) && floorId != "host")
         require(html.length <= 512 * 1024 && summary.length <= 4096)
         val grants = capabilities.toSet()
+        val trustedChatId = chatId ?: currentChatId()
         lifecycle {
             val change = floors.put(floorId, summary)
             for (retired in change.retired) retire(retired.id, retired.summary)
             for (evicted in change.evicted) retire(evicted)
             val id = session.cardId(floorId)
             val existing = session[id]
-            // Capabilities are immutable on a registration.
-            if (existing != null && existing.registration.requestedCapabilities != grants) session.remove(id)
+            // Capabilities and the trusted resource range are immutable on a registration.
+            if (existing != null && (existing.registration.requestedCapabilities != grants || existing.registration.chatId != trustedChatId ||
+                    existing.registration.messageId != messageId || existing.registration.swipeIndex != swipeIndex || existing.registration.extensionId != extensionId)) session.remove(id)
             val documentId = UUID.randomUUID().toString()
             cards.remove(id)?.let { resources.remove(it.path) }
             session[id]?.let { session.installDocument(it, documentId) }
             // A new frame stays unregistered until the shell verifies the sandbox, window and document proof.
-            val card = Card(id, documentId, UUID.randomUUID().toString(), grants)
+            val card = Card(id, documentId, UUID.randomUUID().toString(), grants, trustedChatId, messageId, swipeIndex, extensionId)
             resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
                 .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, card.proof, html))
             cards[id] = card
@@ -230,10 +249,12 @@ class StminiWebViewHost internal constructor(
                 val card = cardFor(message) ?: return@lifecycle
                 val origin = message.string("sourceOrigin")
                 if (origin != "null" || card.frame != null) return@lifecycle invalid("Invalid card activation", card)
-                val frame = session[card.id] ?: session.register(card.id, FrameKind.MESSAGE_FRAME, card.capabilities).also {
+                val frame = session[card.id] ?: session.register(card.id, FrameKind.MESSAGE_FRAME, card.capabilities,
+                    card.chatId, card.messageId, card.swipeIndex, card.extensionId).also {
                     session.installDocument(it, card.documentId)
                 }
                 check(session.activate(frame, origin))
+                session.markReady(frame)
                 card.frame = frame
                 resources.remove(card.path) // The bootstrap and its proof are served only for the initial load.
                 send(buildJsonObject {

@@ -97,29 +97,43 @@ class StminiAppContainer(
     val xiaobaiStateService = XiaobaiStateService(extensionDocumentStore, scopedVariableRepository)
     val xiaobaiWorldbookBridge = XiaobaiWorldbookBridge(worldbookRepository)
     val xiaobaiVarResolver = XiaobaiVarResolver(scopedVariableRepository)
-    private var activeEpoch = 0L
-    val xiaobaiCallGenerateBridge = XiaobaiCallGenerateBridge({ activeEpoch }) { _, request ->
-        val chatId = chatFacade.activeSession.value?.summary?.id ?: throw IllegalStateException("No active chat")
+    private var bridgeForGeneration: WebViewBridgeImpl? = null
+    val xiaobaiCallGenerateBridge = XiaobaiCallGenerateBridge({ -1L }, scopeEpochValidator = { epoch -> bridgeForGeneration?.isEpochActive(epoch) == true }, generation = { _, request ->
+        val chatId = (request as? JsonObject)?.get("__boundChatId")?.jsonPrimitive?.contentOrNull?.let(::ChatId)
+            ?: chatFacade.activeSession.value?.summary?.id ?: throw IllegalStateException("No active chat")
+        if (chatFacade.activeSession.value?.summary?.id != chatId) throw IllegalStateException("Bound chat is no longer active")
         val prompt = (request as? JsonObject)?.get("prompt")?.jsonPrimitive?.contentOrNull.orEmpty()
         when (val sent = chatFacade.sendUserMessage(chatId, prompt, "xiaobai-${ids.nextId("request")}")) {
             is DomainResult.Err -> throw IllegalStateException(sent.error.message)
-            is DomainResult.Ok -> JsonObject(mapOf("messageId" to JsonPrimitive(sent.value.value)))
+            is DomainResult.Ok -> JsonObject(mapOf("status" to JsonPrimitive("committed"), "messageId" to JsonPrimitive(sent.value.value), "chatId" to JsonPrimitive(chatId.value)))
         }
-    }
+    })
     val xiaobaiContextBridge = XiaobaiContextBridge { _, _ -> }
     val vareventEngine = VareventEngine()
     val xiaobaiXRouter = XiaobaiXRouter(mapOf(
         "xiaobai.state.get" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
             val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
-            xiaobaiStateService.readNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId, namespace, request.scopeEpoch)
+            xiaobaiStateService.readNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.extensionId ?: request.runtimeId, namespace, request.scopeEpoch)
                 .mapDocument { RawJsonDocument.of(it.value ?: JsonNull) }
         },
         "xiaobai.state.set" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
             val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
-            xiaobaiStateService.writeNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId, namespace, request.scopeEpoch,
-                request.baseRevision, RawJsonDocument.of(params["value"] ?: JsonNull)).mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("revision", (it as? VariableCommitResult.Committed)?.snapshot?.revision ?: request.baseRevision) }) }
+            val write = xiaobaiStateService.writeNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.extensionId ?: request.runtimeId, namespace, request.scopeEpoch,
+                request.baseRevision, RawJsonDocument.of(params["value"] ?: JsonNull))
+            when (write) {
+                is DomainResult.Err -> write
+                is DomainResult.Ok -> when (val commit = write.value) {
+                    is VariableCommitResult.Committed -> DomainResult.Ok(RawJsonDocument.fromJsonObject(buildJsonObject {
+                        put("status", "committed"); put("revision", commit.snapshot.revision)
+                    }))
+                    is VariableCommitResult.Conflict -> DomainResult.Err(DomainError.Conflict.of(
+                        "xiaobai_state", namespace, setOf("revision"), "Xiaobai state revision changed"))
+                    is VariableCommitResult.ExpiredEpoch -> DomainResult.Err(DomainError.AuthOrConfig(
+                        "expired_epoch", "Xiaobai state scope epoch ${commit.currentEpoch} expired"))
+                }
+            }
         },
         "xiaobai.worldbook.get" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
@@ -152,8 +166,13 @@ class StminiAppContainer(
         },
         "xiaobai.generate" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
-            activeEpoch = request.scopeEpoch
-            xiaobaiCallGenerateBridge.callGenerate(request.scopeEpoch, params).mapDocument(RawJsonDocument::of)
+            val boundChat = bridgeForGeneration?.frameRegistration(request.frameId)?.chatId
+            if (boundChat != null && chatFacade.activeSession.value?.summary?.id != boundChat) {
+                DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
+            } else {
+                val trustedParams = if (boundChat == null) params else JsonObject(params + ("__boundChatId" to JsonPrimitive(boundChat.value)))
+                xiaobaiCallGenerateBridge.callGenerate(request.scopeEpoch, trustedParams).mapDocument(RawJsonDocument::of)
+            }
         },
         "xiaobai.context.get" to { request -> DomainResult.Ok(RawJsonDocument.fromJsonObject(buildJsonObject { put("frameId", request.frameId); put("scopeEpoch", request.scopeEpoch); put("events", JsonArray(XiaobaiContextBridge.EVENT_NAMES.sorted().map(::JsonPrimitive))) })) },
         "xiaobai.context.ready" to { request ->
@@ -188,13 +207,16 @@ class StminiAppContainer(
         },
     ))
     val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
-        if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
+        val frameRegistration = bridgeForGeneration?.frameRegistration(auth.frameId)
+        if (frameRegistration?.chatId != null && chatFacade.activeSession.value?.summary?.id != frameRegistration.chatId) {
+            DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
+        } else if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
         else when (val response = xiaobaiXRouter.route(auth, request)) {
             else -> if (response.status == BridgeResponseStatus.OK) response.payload?.let { DomainResult.Ok(it) }
                 ?: DomainResult.Err(DomainError.IntegrityFailed("empty_bridge_payload", "Bridge returned an empty success payload"))
                 else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
         }
-    })
+    }).also { bridgeForGeneration = it }
     val extensionFacade: ExtensionFacade = ExtensionFacadeImpl(webViewBridge, extensionApprovalStore)
     val appStscriptHostBridge = AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade)
     val stscriptExecutor = StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge)
@@ -206,12 +228,13 @@ class StminiAppContainer(
         WebView(context), extensionFacade, runtimeEpochCoordinator,
         newSession = { revoke -> createWebViewRuntime(revoke) { message, error -> Log.e("StminiWebViewHost", message, error) } },
         hostCapabilities = SAFE_READ_ONLY_CAPABILITIES,
+        currentChatId = { chatFacade.activeSession.value?.summary?.id },
     )
 
     internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {
         val blobs = BlobUrlRegistry(revokeObjectUrl = revoke)
         val heights = HeightReportTracker()
-        val session = NativeFrameSession(webViewBridge, webViewEpochs.incrementAndGet(), blobs, heights, log)
+        val session = NativeFrameSession(webViewBridge, webViewEpochs.incrementAndGet(), blobs, heights, log, xiaobaiContextBridge)
         return StminiWebViewHost.HostRuntime(session, blobs, heights)
     }
 

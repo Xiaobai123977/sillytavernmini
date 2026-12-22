@@ -1,6 +1,6 @@
 package com.stmini.app.webview
 
-/** Records high-water marks even for reports suppressed by the resize debounce. */
+/** Records high-water marks and exposes a trailing-edge flush for reports suppressed by throttling. */
 class HeightReportTracker(
     private val minHeightPx: Int = 80,
     private val maxHeightPx: Int = 4096,
@@ -10,28 +10,60 @@ class HeightReportTracker(
 ) {
     data class Key(val frameId: String, val tokenGeneration: Long, val scopeEpoch: Long)
     data class Report(val key: Key, val height: Int, val sequence: Long, val contentRevision: Long)
-    private data class State(var sequence: Long, var revision: Long, var appliedHeight: Int, var appliedAt: Long)
+    private data class State(var sequence: Long, var revision: Long, var appliedHeight: Int, var appliedAt: Long, var pending: Report? = null)
     private val states = mutableMapOf<Key, State>()
 
     init { require(minHeightPx in 0..maxHeightPx && hysteresisPx >= 0 && minIntervalMs >= 0) }
 
     @Synchronized
     fun accept(report: Report): Report? {
-        if (report.key.frameId.isBlank() || report.key.tokenGeneration <= 0 || report.key.scopeEpoch < 0 ||
-            report.sequence <= 0 || report.contentRevision < 0) return null
+        if (!isValid(report)) return null
         val height = report.height.coerceIn(minHeightPx, maxHeightPx)
+        val normalized = report.copy(height = height)
         val now = nowMs()
         val previous = states[report.key]
-        if (previous != null) {
-            if (report.contentRevision < previous.revision ||
-                report.contentRevision == previous.revision && report.sequence <= previous.sequence) return null
-            previous.sequence = report.sequence
-            previous.revision = report.contentRevision
-            if (kotlin.math.abs(height.toLong() - previous.appliedHeight) < hysteresisPx || now - previous.appliedAt < minIntervalMs) return null
+        if (previous == null) {
+            states[report.key] = State(report.sequence, report.contentRevision, height, now)
+            return normalized
         }
-        states[report.key] = State(report.sequence, report.contentRevision, height, now)
-        return report.copy(height = height)
+        if (report.contentRevision < previous.revision || report.contentRevision == previous.revision && report.sequence <= previous.sequence) return null
+        previous.sequence = report.sequence
+        previous.revision = report.contentRevision
+        val latest = previous.pending?.takeIf { it.contentRevision > normalized.contentRevision ||
+            it.contentRevision == normalized.contentRevision && it.sequence > normalized.sequence } ?: normalized
+        if (now - previous.appliedAt < minIntervalMs || kotlin.math.abs(latest.height - previous.appliedHeight) < hysteresisPx) {
+            previous.pending = latest
+            return null
+        }
+        previous.pending = null
+        previous.appliedHeight = latest.height
+        previous.appliedAt = now
+        previous.sequence = latest.sequence
+        previous.revision = latest.contentRevision
+        return latest
     }
+
+    /** Applies the latest suppressed legal report once the throttle interval has elapsed. */
+    @Synchronized
+    fun flush(key: Key, force: Boolean = false): Report? {
+        val state = states[key] ?: return null
+        val pending = state.pending ?: return null
+        val now = nowMs()
+        if (!force && now - state.appliedAt < minIntervalMs) return null
+        if (kotlin.math.abs(pending.height - state.appliedHeight) < hysteresisPx) {
+            state.pending = null
+            return null
+        }
+        state.pending = null
+        state.appliedHeight = pending.height
+        state.appliedAt = now
+        state.sequence = pending.sequence
+        state.revision = pending.contentRevision
+        return pending
+    }
+
+    private fun isValid(report: Report) = report.key.frameId.isNotBlank() && report.key.tokenGeneration > 0 && report.key.scopeEpoch >= 0 &&
+        report.sequence > 0 && report.contentRevision >= 0
 
     @Synchronized fun removeFrame(frameId: String) { states.keys.removeAll { it.frameId == frameId } }
     @Synchronized fun revokeEpoch(epoch: Long) { states.keys.removeAll { it.scopeEpoch == epoch } }

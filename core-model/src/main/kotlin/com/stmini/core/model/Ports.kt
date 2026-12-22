@@ -177,11 +177,14 @@ interface ExtensionApprovalStore {
     suspend fun get(requestId: String): DomainResult<ExtensionApprovalRequest?>
     suspend fun listPending(): DomainResult<List<ExtensionApprovalRequest>>
     suspend fun listPersisted(): DomainResult<List<ExtensionApprovalRequest>>
+    suspend fun findGrant(frameId: String, runtimeId: String, capability: String, scopeEpoch: Long): DomainResult<ExtensionApprovalRequest?> = DomainResult.Ok(null)
     suspend fun resolve(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long, resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest>
     /** Expires all pending requests and approved requests with persist=false for this epoch. Persisted grants survive. */
     suspend fun revokeEpoch(scopeEpoch: Long, revokedAtEpochMs: Long): DomainResult<Int>
     /** Explicitly revokes one durable user grant after an atomic revision check. */
     suspend fun revokePersistedGrant(requestId: String, expectedRevision: Long, revokedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest>
+    suspend fun consumeOneTimeGrant(requestId: String, expectedRevision: Long, consumedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> =
+        DomainResult.Err(DomainError.Validation("one_time_approval_unsupported", "One-time approvals are not supported by this store"))
     suspend fun delete(requestId: String): DomainResult<Unit>
 }
 

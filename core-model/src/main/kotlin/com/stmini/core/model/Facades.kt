@@ -167,14 +167,14 @@ interface ChatFacade {
 }
 
 class ExtensionApprovalRequest private constructor(
-    val requestId: String, val frameId: String, val capability: String, val summary: String,
+    val requestId: String, val frameId: String, val runtimeId: String, val capability: String, val summary: String,
     val createdAtEpochMs: Long, val scopeEpoch: Long, val status: ExtensionApprovalStatus,
     val revision: Long, val persist: Boolean, val resolvedAtEpochMs: Long?,
 ) {
     private fun transition(next: ExtensionApprovalStatus, persist: Boolean, resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
         if (status != ExtensionApprovalStatus.PENDING) return DomainResult.Err(
             DomainError.Conflict.of("extension_approval", requestId, setOf("status", "revision"), "Approval request is already resolved"))
-        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, runtimeId, capability, summary, createdAtEpochMs,
             scopeEpoch, next, revision + 1, persist, resolvedAtEpochMs))
     }
     fun approve(persist: Boolean, resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.APPROVED, persist, resolvedAtEpochMs)
@@ -184,20 +184,27 @@ class ExtensionApprovalRequest private constructor(
             return DomainResult.Err(DomainError.Conflict.of("extension_approval", requestId,
                 setOf("status", "revision"), "Only pending or non-persisted approvals can expire"))
         }
-        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, runtimeId, capability, summary, createdAtEpochMs,
             scopeEpoch, ExtensionApprovalStatus.EXPIRED, revision + 1, false, resolvedAtEpochMs))
     }
     fun revokePersistedGrant(resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
         if (status != ExtensionApprovalStatus.APPROVED || !persist) return DomainResult.Err(
             DomainError.Conflict.of("extension_approval", requestId, setOf("status", "revision"), "Approval is not a persisted grant"))
-        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, runtimeId, capability, summary, createdAtEpochMs,
+            scopeEpoch, ExtensionApprovalStatus.EXPIRED, revision + 1, false, resolvedAtEpochMs))
+    }
+    /** Consumes a persist=false approval exactly once. */
+    fun consume(resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
+        if (status != ExtensionApprovalStatus.APPROVED || persist) return DomainResult.Err(
+            DomainError.Conflict.of("extension_approval", requestId, setOf("status", "revision"), "Approval is not a one-time grant"))
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, runtimeId, capability, summary, createdAtEpochMs,
             scopeEpoch, ExtensionApprovalStatus.EXPIRED, revision + 1, false, resolvedAtEpochMs))
     }
     companion object {
         fun createPending(requestId: String, frameId: String, capability: String, summary: String,
-                          createdAtEpochMs: Long, scopeEpoch: Long = 0): ExtensionApprovalRequest {
-            require(requestId.isNotBlank() && frameId.isNotBlank() && capability.isNotBlank())
-            return ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+                          createdAtEpochMs: Long, scopeEpoch: Long = 0, runtimeId: String = "default"): ExtensionApprovalRequest {
+            require(requestId.isNotBlank() && frameId.isNotBlank() && capability.isNotBlank() && runtimeId.isNotBlank())
+            return ExtensionApprovalRequest(requestId, frameId, runtimeId, capability, summary, createdAtEpochMs,
                 scopeEpoch, ExtensionApprovalStatus.PENDING, 1, false, null)
         }
     }

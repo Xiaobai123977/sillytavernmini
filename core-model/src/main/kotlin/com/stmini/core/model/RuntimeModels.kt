@@ -26,7 +26,8 @@ class ScopeKey private constructor(
             require(kind == VariableScopeKind.CHARACTER || characterId == null)
             require(kind == VariableScopeKind.PRESET || presetId == null)
             require(kind == VariableScopeKind.GLOBAL || scopeId == null) { "scopeId is only valid for GLOBAL" }
-            return ScopeKey(kind, chatId, messageId, swipeId, characterId, presetId, scriptId, extensionId, scopeId)
+            val normalizedScopeId = if (kind == VariableScopeKind.GLOBAL) "global" else scopeId
+            return ScopeKey(kind, chatId, messageId, swipeId, characterId, presetId, scriptId, extensionId, normalizedScopeId)
         }
     }
 
