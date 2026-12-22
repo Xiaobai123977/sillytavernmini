@@ -1,0 +1,68 @@
+package com.stmini.core.runtime
+
+import com.stmini.core.model.*
+import kotlinx.serialization.json.*
+
+/** Detects known extension features from card structure and executable markup from string values. */
+class CapabilityManifestDetector {
+    private val known = setOf("tavern_helper", "th_scripts", "LittleWhiteBox", "lwb-state3", "LittleWhiteBox_state2", "regex_scripts", "world", "varevent", "mvu")
+    private val implemented = setOf("regex_scripts")
+
+    fun detect(raw: RawJsonDocument): CapabilityManifest {
+        val root = raw.root as? JsonObject
+        val data = root?.get("data") as? JsonObject ?: root
+        val extensions = data?.get("extensions") as? JsonObject
+        val caps = linkedSetOf<String>()
+        val formats = linkedMapOf<String, String>()
+        extensions?.keys?.filter { it in known }?.forEach(caps::add)
+        extensions?.get("th_scripts")?.let { formats["th_scripts"] = format(it) }
+        val urls = linkedSetOf<String>()
+        var markup = false
+        fun inspect(element: JsonElement) {
+            when (element) {
+                is JsonObject -> {
+                    element.keys.forEach { key ->
+                        when {
+                            key in known -> caps += key
+                            key.equals("world", ignoreCase = true) -> caps += "world"
+                            key.equals("varevent", ignoreCase = true) -> caps += "varevent"
+                        }
+                    }
+                    element.values.forEach(::inspect)
+                }
+                is JsonArray -> element.forEach(::inspect)
+                is JsonPrimitive -> if (element.isString) {
+                    val text = element.content
+                    if (Regex("<\\s*(html|script|iframe)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                        if (Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "varevent" else markup = true
+                    }
+                    Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).forEach { urls += it.value }
+                }
+            }
+        }
+        inspect(raw.root)
+        if (markup) caps += "html_script"
+        if (urls.isNotEmpty()) caps += "external_urls"
+        val unsupported = caps.filterNot { it in implemented }.toSet()
+        val level = when {
+            caps.isEmpty() -> CapabilityLevel.L0
+            caps.any { it in setOf("mvu", "world", "LittleWhiteBox", "lwb-state3", "LittleWhiteBox_state2") } -> CapabilityLevel.L3
+            caps.any { it in setOf("html_script", "th_scripts", "tavern_helper") } -> CapabilityLevel.L2
+            else -> CapabilityLevel.L1
+        }
+        return CapabilityManifest.of(level, caps, unsupported, formats, urls.toList())
+    }
+
+    private fun format(element: JsonElement): String = when (element) {
+        is JsonPrimitive -> if (element.isString) "string" else "scalar"
+        is JsonObject -> "object"
+        is JsonArray -> {
+            val types = element.map { item -> when (item) {
+                is JsonPrimitive -> if (item.isString) "string" else "scalar"
+                is JsonObject -> "object"
+                is JsonArray -> "array"
+            } }.toSet()
+            when { types.isEmpty() -> "array_empty"; types.size > 1 -> "array_mixed"; else -> "array_${types.single()}" }
+        }
+    }
+}
