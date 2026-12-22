@@ -135,13 +135,34 @@ class WebViewBridgeImpl(
             if (persisted is DomainResult.Ok && persisted.value.any { it.frameId == frameId && it.capability == capability }) {
                 // Durable grants are authorization inputs even if the initial handle predates them.
             } else {
+                val authorizationStatus = synchronized(stateLock) {
+                    when {
+                        snapshot.spec.scopeEpoch in revokedEpochs || snapshot.spec.scopeEpoch !in activeEpochs -> BridgeResponseStatus.EXPIRED_EPOCH
+                        frames[auth.frameId]?.let { it.handle.tokenGeneration != auth.tokenGeneration } == true -> BridgeResponseStatus.EXPIRED_EPOCH
+                        frames[auth.frameId]?.let { current ->
+                            !current.closed && current.proxyId == auth.windowProxyId && current.handle.frameToken == auth.frameToken
+                        } != true -> BridgeResponseStatus.DENIED
+                        else -> null
+                    }
+                }
+                if (authorizationStatus != null) return response(requestId, authorizationStatus, "Frame or scope authorization expired")
                 val request = ExtensionApprovalRequest.createPending(idGenerator.nextId("approval"), frameId, capability, "Capability requested by $method", System.currentTimeMillis(), snapshot.spec.scopeEpoch)
                 val created = approvals.create(request)
-                if (synchronized(stateLock) { snapshot.spec.scopeEpoch in revokedEpochs }) {
-                    approvals.revokeEpoch(snapshot.spec.scopeEpoch, System.currentTimeMillis())
-                    return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
-                }
                 val id = (created as? DomainResult.Ok)?.value?.requestId
+                val postCreateStatus = synchronized(stateLock) {
+                    when {
+                        snapshot.spec.scopeEpoch in revokedEpochs || snapshot.spec.scopeEpoch !in activeEpochs -> BridgeResponseStatus.EXPIRED_EPOCH
+                        frames[auth.frameId]?.let { it.handle.tokenGeneration != auth.tokenGeneration } == true -> BridgeResponseStatus.EXPIRED_EPOCH
+                        frames[auth.frameId]?.let { current ->
+                            !current.closed && current.proxyId == auth.windowProxyId && current.handle.frameToken == auth.frameToken
+                        } != true -> BridgeResponseStatus.DENIED
+                        else -> null
+                    }
+                }
+                if (postCreateStatus != null) {
+                    if (id != null) approvals.delete(id)
+                    return response(requestId, postCreateStatus, "Frame or scope authorization expired")
+                }
                 return if (created is DomainResult.Ok) BridgeResponseEnvelope(requestId, BridgeResponseStatus.APPROVAL_REQUIRED, approvalRequestId = id)
                     else response(requestId, BridgeResponseStatus.INTERNAL_ERROR, "Approval request could not be created")
             }
