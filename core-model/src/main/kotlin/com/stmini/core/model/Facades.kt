@@ -166,7 +166,29 @@ interface ChatFacade {
     suspend fun previewPrompt(chatId: ChatId, draftInput: String? = null): DomainResult<PromptPreviewSnapshot>
 }
 
-data class ExtensionApprovalRequest(val requestId: String, val frameId: String, val capability: String, val summary: String, val createdAtEpochMs: Long, val scopeEpoch: Long = 0, val status: ExtensionApprovalStatus = ExtensionApprovalStatus.PENDING, val revision: Long = 0)
+class ExtensionApprovalRequest private constructor(
+    val requestId: String, val frameId: String, val capability: String, val summary: String,
+    val createdAtEpochMs: Long, val scopeEpoch: Long, val status: ExtensionApprovalStatus,
+    val revision: Long, val persist: Boolean, val resolvedAtEpochMs: Long?,
+) {
+    private fun transition(next: ExtensionApprovalStatus, persist: Boolean, resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
+        if (status != ExtensionApprovalStatus.PENDING) return DomainResult.Err(
+            DomainError.Conflict.of("extension_approval", requestId, setOf("status", "revision"), "Approval request is already resolved"))
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+            scopeEpoch, next, revision + 1, persist, resolvedAtEpochMs))
+    }
+    fun approve(persist: Boolean, resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.APPROVED, persist, resolvedAtEpochMs)
+    fun deny(resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.DENIED, false, resolvedAtEpochMs)
+    fun expire(resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.EXPIRED, false, resolvedAtEpochMs)
+    companion object {
+        fun createPending(requestId: String, frameId: String, capability: String, summary: String,
+                          createdAtEpochMs: Long, scopeEpoch: Long = 0): ExtensionApprovalRequest {
+            require(requestId.isNotBlank() && frameId.isNotBlank() && capability.isNotBlank())
+            return ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+                scopeEpoch, ExtensionApprovalStatus.PENDING, 1, false, null)
+        }
+    }
+}
 enum class ExtensionApprovalStatus { PENDING, APPROVED, DENIED, EXPIRED }
 data class ExtensionRuntimeSnapshot(val activeFrameCount: Int, val securityPolicy: BridgeSecurityPolicy, val settings: RawJsonDocument)
 
@@ -176,8 +198,13 @@ interface ExtensionFacade {
     val bridgePort: WebViewBridgePort
     suspend fun updateSettings(patch: FieldPatch): DomainResult<ExtensionRuntimeSnapshot>
     suspend fun updateSettings(patch: FieldPatch, expectedRevision: Long?): DomainResult<ExtensionRuntimeSnapshot> = updateSettings(patch)
-    suspend fun resolveApproval(requestId: String, allow: Boolean, persist: Boolean = false): DomainResult<Unit>
-    suspend fun resolveApproval(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long?): DomainResult<Unit> = resolveApproval(requestId, allow, persist)
+    suspend fun resolveApproval(requestId: String, allow: Boolean, persist: Boolean = false): DomainResult<Unit> {
+        val request = pendingApprovals.value.firstOrNull { it.requestId == requestId }
+            ?: return DomainResult.Err(DomainError.NotFound("extension_approval", requestId, "Approval request was not found"))
+        return resolveApproval(requestId, allow, persist, request.revision)
+    }
+    /** Implementations must check this revision atomically with the state transition. */
+    suspend fun resolveApproval(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long): DomainResult<Unit>
     suspend fun updateBridgeSecurityPolicy(policy: BridgeSecurityPolicy): DomainResult<BridgeSecurityPolicy>
     suspend fun updateBridgeSecurityPolicy(policy: BridgeSecurityPolicy, expectedRevision: Long?): DomainResult<BridgeSecurityPolicy> = updateBridgeSecurityPolicy(policy)
 }
@@ -187,20 +214,21 @@ data class MemoryRecallHit(val entryId: String, val score: Double, val snippet: 
 data class CompactionReport(val scopeId: String, val compactedCount: Int, val createdEntryId: String?)
 data class MemoryCenterSnapshot(val totalEntries: Int, val embeddingEnabled: Boolean, val config: RawJsonDocument)
 
-interface MemoryFacade {
+interface MemoryFacade : RecallMemoryFacade {
     val summary: StateFlow<MemoryCenterSnapshot>
     suspend fun listMemories(scopeId: String, page: PageRequest): DomainResult<PageResult<MemoryEntrySummary>>
     suspend fun previewRecall(scopeId: String, query: String, topK: Int = 8): DomainResult<List<MemoryRecallHit>>
     suspend fun triggerCompaction(scopeId: String): DomainResult<CompactionReport>
     suspend fun deleteMemory(entryId: String): DomainResult<Unit>
     suspend fun updateMemoryConfig(patch: FieldPatch): DomainResult<MemoryCenterSnapshot>
-    suspend fun listRecallAtoms(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<PageResult<RecallAtom>> = unsupportedMemory()
-    suspend fun saveRecallAtom(atom: RecallAtom, expectedRevision: Long? = null): DomainResult<RecallAtom> = unsupportedMemory()
-    suspend fun deleteRecallAtom(atomId: String, expectedRevision: Long? = null): DomainResult<Unit> = unsupportedMemory()
-    suspend fun getRecallProfile(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<RecallProfile> = unsupportedMemory()
-    suspend fun saveRecallProfile(profile: RecallProfile, expectedRevision: Long? = null): DomainResult<RecallProfile> = unsupportedMemory()
-    suspend fun getMemoryCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?> = unsupportedMemory()
-    suspend fun distillMemories(chatId: ChatId, throughMessageId: MessageId? = null): DomainResult<MemoryCheckpoint> = unsupportedMemory()
 }
 
-private fun <T> unsupportedMemory(): DomainResult<T> = DomainResult.Err(DomainError.Validation("memory_contract_unavailable", "BASS recall contract is not implemented by this facade"))
+interface RecallMemoryFacade {
+    suspend fun listRecallAtoms(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<PageResult<RecallAtom>>
+    suspend fun saveRecallAtom(atom: RecallAtom, expectedRevision: Long? = null): DomainResult<RecallAtom>
+    suspend fun deleteRecallAtom(atomId: String, expectedRevision: Long? = null): DomainResult<Unit>
+    suspend fun getRecallProfile(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<RecallProfile>
+    suspend fun saveRecallProfile(profile: RecallProfile, expectedRevision: Long? = null): DomainResult<RecallProfile>
+    suspend fun getMemoryCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?>
+    suspend fun distillMemories(chatId: ChatId, throughMessageId: MessageId? = null): DomainResult<MemoryCheckpoint>
+}

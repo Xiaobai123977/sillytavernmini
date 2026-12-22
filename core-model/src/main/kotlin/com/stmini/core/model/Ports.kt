@@ -150,6 +150,8 @@ interface WebViewBridgePort {
     suspend fun unregisterFrame(frameId: String): DomainResult<Unit>
     suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit>
     suspend fun handleRawMessage(frameId: String, frameToken: String, sourceOrigin: String, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope
+    suspend fun handleAuthenticatedMessage(auth: BridgeAuthContext, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope =
+        handleRawMessage(auth.frameId, auth.frameToken, auth.sourceOrigin, rawUtf8Bytes)
 }
 
 interface ScopedVariableRepository {
@@ -166,7 +168,13 @@ interface ExtensionDocumentStore {
 
 interface ExtensionApprovalStore {
     val approvals: StateFlow<List<ExtensionApprovalRequest>>
-    suspend fun resolve(requestId: String, expectedRevision: Long?, status: ExtensionApprovalStatus): DomainResult<ExtensionApprovalRequest>
+    suspend fun create(request: ExtensionApprovalRequest): DomainResult<ExtensionApprovalRequest>
+    suspend fun get(requestId: String): DomainResult<ExtensionApprovalRequest?>
+    suspend fun listPending(): DomainResult<List<ExtensionApprovalRequest>>
+    suspend fun listPersisted(): DomainResult<List<ExtensionApprovalRequest>>
+    suspend fun resolve(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long, resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest>
+    suspend fun revokeEpoch(scopeEpoch: Long, revokedAtEpochMs: Long): DomainResult<Int>
+    suspend fun delete(requestId: String): DomainResult<Unit>
 }
 
 interface EmbeddingClient {
@@ -178,11 +186,38 @@ interface MemoryStore {
     suspend fun get(atomId: String): DomainResult<RecallAtom>
     suspend fun save(atom: RecallAtom, expectedRevision: Long?): DomainResult<RecallAtom>
     suspend fun delete(atomId: String, expectedRevision: Long?): DomainResult<Unit>
+    suspend fun listAtoms(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<List<RecallAtom>>
     suspend fun getProfile(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<RecallProfile>
     suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?): DomainResult<RecallProfile>
     suspend fun getCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?>
     suspend fun saveCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint>
-    /** Branching or deleting a chat must invalidate its checkpoint in the same durable transaction. */
+    suspend fun commitCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint>
+    suspend fun commitDistillation(profile: RecallProfile, expectedProfileVersion: Long?, expectedAtoms: List<RecallAtom>, upsertAtoms: List<RecallAtom>, deleteAtomIds: List<String>, checkpoint: MemoryCheckpoint, expectedCheckpointRevision: Long?): DomainResult<MemoryCheckpoint>
+    suspend fun clearHistory(chatId: ChatId): DomainResult<Unit>
+    suspend fun deleteScope(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<Unit>
+    /** Branching or deleting a chat must clear checkpoint cursors in the same durable transaction. */
     suspend fun invalidateCheckpoint(chatId: ChatId, nowEpochMs: Long): DomainResult<Unit>
     suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T>
+}
+
+class ScriptCommandContext private constructor(
+    val commandName: String, val arguments: List<String>, val input: String?, val scopeKey: ScopeKey?,
+    val variables: RawJsonDocument,
+) {
+    companion object {
+        fun of(commandName: String, arguments: List<String> = emptyList(), input: String? = null,
+               scopeKey: ScopeKey? = null, variables: RawJsonDocument = RawJsonDocument.empty()) =
+            ScriptCommandContext(commandName, freezeList(arguments), input, scopeKey, variables)
+    }
+}
+
+data class ScriptExecutionResult(val output: String?, val value: RawJsonDocument?, val stopExecution: Boolean = false)
+
+interface ScriptCommandExecutor {
+    suspend fun execute(context: ScriptCommandContext): DomainResult<ScriptExecutionResult>
+}
+
+interface ScriptCommandRegistry {
+    fun commandNames(): Set<String>
+    fun executor(commandName: String): ScriptCommandExecutor?
 }

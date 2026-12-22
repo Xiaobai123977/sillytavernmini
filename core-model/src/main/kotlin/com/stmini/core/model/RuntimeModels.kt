@@ -59,33 +59,33 @@ class CapabilityManifest private constructor(
             val capabilities = linkedSetOf<String>()
             val formats = linkedMapOf<String, String>()
             val urls = Regex("https?://[^\\\"\\s]+", RegexOption.IGNORE_CASE).findAll(text).map { it.value }.toList()
+            val root = raw.root as? kotlinx.serialization.json.JsonObject
+            val data = root?.get("data") as? kotlinx.serialization.json.JsonObject ?: root
+            val extensions = data?.get("extensions") as? kotlinx.serialization.json.JsonObject
+            val knownNamespaces = listOf("tavern_helper", "th_scripts", "LittleWhiteBox", "lwb-state3", "LittleWhiteBox_state2", "regex_scripts", "world", "varevent", "mvu")
+            knownNamespaces.forEach { name -> if (extensions?.containsKey(name) == true) capabilities += name }
             fun detectLegacyScriptFormat(element: kotlinx.serialization.json.JsonElement): String = when (element) {
                 is kotlinx.serialization.json.JsonPrimitive -> if (element.isString) "string" else "scalar"
                 is kotlinx.serialization.json.JsonObject -> "object"
                 is kotlinx.serialization.json.JsonArray -> {
-                    val itemKinds = element.map { item -> when (item) {
+                    val kinds = element.map { item -> when (item) {
                         is kotlinx.serialization.json.JsonPrimitive -> if (item.isString) "string" else "scalar"
                         is kotlinx.serialization.json.JsonObject -> "object"
                         is kotlinx.serialization.json.JsonArray -> "array"
                     } }.toSet()
-                    if (itemKinds.isEmpty()) "array_empty" else if (itemKinds.size > 1) "array_mixed" else "array_${itemKinds.single()}"
+                    if (kinds.isEmpty()) "array_empty" else if (kinds.size > 1) "array_mixed" else "array_${kinds.single()}"
                 }
             }
-            fun findLegacyScriptFormats(element: kotlinx.serialization.json.JsonElement): List<String> = when (element) {
-                is kotlinx.serialization.json.JsonObject -> element.flatMap { (key, value) ->
-                    (if (key.equals("th_scripts", true)) listOf(detectLegacyScriptFormat(value)) else emptyList()) + findLegacyScriptFormats(value)
-                }
-                is kotlinx.serialization.json.JsonArray -> element.flatMap(::findLegacyScriptFormats)
-                else -> emptyList()
-            }
-            fun add(key: String, label: String) { if (text.contains(key, true)) capabilities += label }
-            add("tavern_helper", "tavern_helper")
-            val legacyFormats = findLegacyScriptFormats(raw.root)
-            if (legacyFormats.isNotEmpty()) { capabilities += "th_scripts"; formats["th_scripts"] = legacyFormats.distinct().joinToString("+") }
-            add("LittleWhiteBox", "LittleWhiteBox"); add("lwb-state3", "lwb-state3"); add("LittleWhiteBox_state2", "LittleWhiteBox_state2")
-            add("regex_scripts", "regex_scripts"); add("world", "world"); add("varevent", "varevent"); add("mvu", "mvu")
+            extensions?.get("th_scripts")?.let { formats["th_scripts"] = detectLegacyScriptFormat(it) }
+            if (Regex("<\\s*(html|script|iframe)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) capabilities += "html_script"
             if (urls.isNotEmpty()) capabilities += "external_urls"
-            return of(if (capabilities.isEmpty()) CapabilityLevel.L0 else CapabilityLevel.L1, capabilities, emptySet(), formats, urls)
+            val level = when {
+                capabilities.isEmpty() -> CapabilityLevel.L0
+                capabilities.any { it in setOf("mvu", "world", "LittleWhiteBox", "lwb-state3", "LittleWhiteBox_state2") } -> CapabilityLevel.L3
+                capabilities.any { it in setOf("html_script", "th_scripts", "tavern_helper") } -> CapabilityLevel.L2
+                else -> CapabilityLevel.L1
+            }
+            return of(level, capabilities, emptySet(), formats, urls)
         }
     }
 }
@@ -111,9 +111,10 @@ class ChatMessagePatch private constructor(
     fun mergeDuplicate(incoming: ChatMessagePatch): ChatMessagePatch {
         require(messageId == incoming.messageId)
         fun <T> choose(current: T?, next: T?): T? = if (incoming.overrideDuplicates) next ?: current else current ?: next
-        val refresh = if (refreshMode.ordinal >= incoming.refreshMode.ordinal) refreshMode else incoming.refreshMode
+        val refresh = if (incoming.overrideDuplicates) incoming.refreshMode else refreshMode
         return of(messageId, choose(text, incoming.text), choose(swipes, incoming.swipes), choose(swipeId, incoming.swipeId), choose(swipesData, incoming.swipesData), choose(swipesInfo, incoming.swipesInfo), choose(isHidden, incoming.isHidden), choose(extra, incoming.extra), refresh, incoming.overrideDuplicates)
     }
+    /** Nullable patch properties mean unchanged when null. Explicit clearing uses OptionalField at facade boundaries. */
     companion object {
         fun of(messageId: MessageId, text: String? = null, swipes: List<String>? = null, swipeId: Int? = null, swipesData: List<RawJsonDocument>? = null, swipesInfo: List<RawJsonDocument>? = null, isHidden: Boolean? = null, extra: RawJsonDocument? = null, refreshMode: ChatMessageRefreshMode = ChatMessageRefreshMode.AFFECTED, overrideDuplicates: Boolean = true) =
             ChatMessagePatch(messageId, text, swipes?.let(::freezeList), swipeId, swipesData?.let(::freezeList), swipesInfo?.let(::freezeList), isHidden, extra, refreshMode, overrideDuplicates)
@@ -121,6 +122,12 @@ class ChatMessagePatch private constructor(
 }
 
 /** Resolves negative indices against the full stored chat array, including system messages. */
+fun MessageIndexTarget.resolveIndex(messages: List<ChatMessage>): Int? = when (this) {
+    MessageIndexTarget.LatestNonSystem -> messages.indexOfLast { !it.isSystem }.takeIf { it >= 0 }
+    is MessageIndexTarget.NumericIndex -> (if (index < 0) messages.size + index else index).takeIf { it in messages.indices }
+}
+
+/** Legacy count-only resolver retained for source compatibility. */
 fun MessageIndexTarget.resolveIndex(messageCount: Int): Int? = when (this) {
     MessageIndexTarget.LatestNonSystem -> null
     is MessageIndexTarget.NumericIndex -> if (index < 0) messageCount + index else index

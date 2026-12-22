@@ -29,16 +29,19 @@ class ChatMessage private constructor(
     val swipesInfo: List<RawJsonDocument>, val isHidden: Boolean,
 ) {
     val swipeId: Int get() = activeSwipeIndex
-    fun withoutSwipe(index: Int): ChatMessage {
-        require(index in swipes.indices)
+    fun withoutSwipe(index: Int): DomainResult<ChatMessage> {
+        if (index !in swipes.indices) return DomainResult.Err(DomainError.Validation("invalid_swipe_index", "Swipe index is out of range"))
+        if (swipes.size <= 1) return DomainResult.Err(DomainError.Validation("cannot_delete_last_swipe", "The last swipe cannot be deleted"))
         val remaining = swipes.filterIndexed { i, _ -> i != index }
         val nextIndex = when {
-            remaining.isEmpty() -> 0
             activeSwipeIndex > index -> activeSwipeIndex - 1
             activeSwipeIndex == index -> minOf(index, remaining.lastIndex)
             else -> activeSwipeIndex
         }
-        return of(id, role, speakerName, speakerCharacterId, if (remaining.isEmpty()) "" else remaining[nextIndex], remaining, nextIndex, isSystem, createdAtEpochMs, extra, swipesData.filterIndexed { i, _ -> i != index }, swipesInfo.filterIndexed { i, _ -> i != index }, isHidden)
+        return DomainResult.Ok(of(id, role, speakerName, speakerCharacterId, remaining[nextIndex], remaining,
+            nextIndex, isSystem, createdAtEpochMs, extra,
+            swipesData.filterIndexed { i, _ -> i != index },
+            swipesInfo.filterIndexed { i, _ -> i != index }, isHidden))
     }
     companion object {
         fun of(
