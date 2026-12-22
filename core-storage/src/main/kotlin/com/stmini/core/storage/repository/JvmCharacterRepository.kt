@@ -1,6 +1,8 @@
 package com.stmini.core.storage.repository
 
 import com.stmini.core.model.*
+import com.stmini.core.storage.codec.CardCodecFacade
+import com.stmini.core.storage.codec.DecodedCard
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +18,8 @@ data class DecodedCharacterCard(
     val containerFormat: CardContainerFormat = CardContainerFormat.JSON,
     val specVersion: CardSpecVersion = CardSpecVersion.V3,
     val warnings: List<ImportWarning> = emptyList(),
+    val originalContainer: ByteArray? = null,
+    val byafPrimaryCharacterPath: String? = null,
 )
 
 /** Adapters can supply formats such as PNG, CHARX, and BYAF without changing the repository. */
@@ -45,12 +49,28 @@ object JsonCharacterCardCodec : CharacterCardCodecPort {
         }
 }
 
+class FacadeCharacterCardCodec(private val facade: CardCodecFacade = CardCodecFacade()) : CharacterCardCodecPort {
+    override fun decode(bytes: ByteArray, fileName: String): DomainResult<DecodedCharacterCard> = when (val result = facade.decode(bytes, fileName)) {
+        is DomainResult.Err -> result
+        is DomainResult.Ok -> result.value.let { card ->
+            DomainResult.Ok(DecodedCharacterCard(card.rawJson, card.format, card.specVersion, card.warnings, card.originalContainer, card.byafPrimaryCharacterPath))
+        }
+    }
+
+    override fun encode(document: RawJsonDocument, format: CardContainerFormat): DomainResult<ByteArray> =
+        facade.encode(DecodedCard(document, document.root.toString().toByteArray(StandardCharsets.UTF_8), format, CardSpecVersion.V3), format)
+
+    fun encode(card: DecodedCharacterCard, document: RawJsonDocument, format: CardContainerFormat): DomainResult<ByteArray> = facade.encode(
+        DecodedCard(document, document.root.toString().toByteArray(StandardCharsets.UTF_8), card.containerFormat, card.specVersion,
+            originalContainer = card.originalContainer, byafPrimaryCharacterPath = card.byafPrimaryCharacterPath), format)
+}
+
 /** JVM character storage with optimistic field patches and a durable repository snapshot. */
 class JvmCharacterRepository(
     private val blobs: RecoverableBlobStore,
     private val clock: Clock,
     private val ids: IdGenerator,
-    private val codec: CharacterCardCodecPort = JsonCharacterCardCodec,
+    private val codec: CharacterCardCodecPort = FacadeCharacterCardCodec(),
     transactionRunner: JvmAssetTransactionRunner? = null,
 ) : CharacterRepository {
     private data class Record(
@@ -59,6 +79,8 @@ class JvmCharacterRepository(
         val updatedAtEpochMs: Long,
         val containerFormat: CardContainerFormat,
         val specVersion: CardSpecVersion,
+        val originalContainer: ByteArray? = null,
+        val byafPrimaryCharacterPath: String? = null,
     )
 
     private val lock = Any()
@@ -130,7 +152,7 @@ class JvmCharacterRepository(
                 val namedDocument = if (requestedName.isEmpty()) document.patchAt(listOf("name"), PatchValue.Set.of(JsonPrimitive(name))).let {
                     (it as? DomainResult.Ok)?.value ?: document
                 } else document
-                val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, decoded.value.specVersion)
+                val record = Record(namedDocument, 0, clock.nowEpochMs(), decoded.value.containerFormat, decoded.value.specVersion, decoded.value.originalContainer?.copyOf(), decoded.value.byafPrimaryCharacterPath)
                 saveRecord(id, record)?.let { return@synchronized it }
                 DomainResult.Ok(CardImportResult.of(detail(id, record), decoded.value.warnings))
             }
@@ -142,7 +164,8 @@ class JvmCharacterRepository(
 
     override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat): DomainResult<ByteArray> = synchronized(lock) {
         val record = records[id] ?: return@synchronized notFound("character", id.value)
-        codec.encode(record.document, format)
+        if (codec is FacadeCharacterCardCodec) codec.encode(DecodedCharacterCard(record.document, record.containerFormat, record.specVersion, originalContainer = record.originalContainer, byafPrimaryCharacterPath = record.byafPrimaryCharacterPath), record.document, format)
+        else codec.encode(record.document, format)
     }
 
     override suspend fun exportBytes(id: CharacterId, format: CardContainerFormat, sink: ByteSink): DomainResult<Unit> =
@@ -211,6 +234,8 @@ class JvmCharacterRepository(
                 put("updatedAtEpochMs", record.updatedAtEpochMs)
                 put("containerFormat", record.containerFormat.name)
                 put("specVersion", record.specVersion.name)
+                record.originalContainer?.let { put("originalContainer", java.util.Base64.getEncoder().encodeToString(it)) }
+                record.byafPrimaryCharacterPath?.let { put("byafPrimaryCharacterPath", it) }
             }
         }
         blobs.put(STORAGE_KEY, JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8))
@@ -226,6 +251,8 @@ class JvmCharacterRepository(
                 item.getValue("updatedAtEpochMs").jsonPrimitive.long,
                 CardContainerFormat.valueOf(item["containerFormat"]?.jsonPrimitive?.content ?: CardContainerFormat.JSON.name),
                 CardSpecVersion.valueOf(item["specVersion"]?.jsonPrimitive?.content ?: CardSpecVersion.V3.name),
+                item["originalContainer"]?.jsonPrimitive?.content?.let { java.util.Base64.getDecoder().decode(it) },
+                item["byafPrimaryCharacterPath"]?.jsonPrimitive?.contentOrNull,
             )
         }
     }
