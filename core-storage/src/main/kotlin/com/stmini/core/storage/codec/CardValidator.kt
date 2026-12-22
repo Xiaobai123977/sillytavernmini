@@ -13,15 +13,10 @@ import kotlinx.serialization.json.booleanOrNull
 object CardValidator {
     fun validate(document: RawJsonDocument): CardValidationResult {
         val root = document.root as? JsonObject ?: return CardValidationResult(false, error = "card")
-        val v1 = validateV1(root)
-        if (v1.valid) return CardValidationResult(true, CardSpecVersion.V1)
-        val v2 = validateV2(root)
-        if (v2.valid) return CardValidationResult(true, CardSpecVersion.V2)
+        if (validateV1(root).valid) return CardValidationResult(true, CardSpecVersion.V1)
+        if (validateV2(root).valid) return CardValidationResult(true, CardSpecVersion.V2)
         val v3 = validateV3(root)
-        if (v3.valid) return CardValidationResult(true, CardSpecVersion.V3)
-        // The upstream validate() method leaves the error produced by its final
-        // V3 attempt, even when the object looked close to V1 or V2.
-        return CardValidationResult(false, error = v3.error)
+        return if (v3.valid) CardValidationResult(true, CardSpecVersion.V3) else CardValidationResult(false, error = v3.error)
     }
 
     private data class Attempt(val valid: Boolean, val error: String?)
@@ -43,9 +38,8 @@ object CardValidator {
         if (data["tags"] !is JsonArray) return Attempt(false, "data.tags")
         if (!isJsObject(data["extensions"])) return Attempt(false, "data.extensions")
         val book = data["character_book"]
-        // JavaScript's `if (!characterBook)` treats JSON null as absent.
-        if (book == null || book is JsonNull) return Attempt(true, null)
-        val characterBook = book as? JsonObject ?: return Attempt(false, "data.character_book")
+        if (isFalsy(book)) return Attempt(true, null)
+        val characterBook = book as? JsonObject ?: return Attempt(false, "data.character_book.extensions")
         if (!characterBook.containsKey("extensions")) return Attempt(false, "data.character_book.extensions")
         if (!characterBook.containsKey("entries")) return Attempt(false, "data.character_book.entries")
         if (characterBook["entries"] !is JsonArray) return Attempt(false, "data.character_book.entries")
@@ -53,13 +47,19 @@ object CardValidator {
         return Attempt(true, null)
     }
 
-    private fun isJsObject(element: JsonElement?): Boolean = element is JsonObject || element is JsonNull
+    private fun isFalsy(element: JsonElement?): Boolean = when (element) {
+        null, JsonNull -> true
+        is JsonPrimitive -> element.booleanOrNull == false || (!element.isString && element.content.toDoubleOrNull() == 0.0) || (element.isString && element.content.isEmpty())
+        else -> false
+    }
+
+    private fun isJsObject(element: JsonElement?): Boolean = element is JsonObject || element is JsonNull || element is JsonArray
 
     private fun validateV3(o: JsonObject): Attempt {
         if ((o["spec"] as? JsonPrimitive)?.content != "chara_card_v3") return Attempt(false, "spec")
         val version = jsNumber(o["spec_version"])
         if (version == null || version < 3.0 || version >= 4.0) return Attempt(false, "spec_version")
-        if (o["data"] !is JsonObject) return Attempt(false, "No tavern card data found")
+        if (o["data"] == null || o["data"] is JsonNull || o["data"] is JsonPrimitive) return Attempt(false, "No tavern card data found")
         return Attempt(true, null)
     }
 
@@ -86,9 +86,9 @@ object CardValidator {
         if (value.isEmpty()) return 0.0
         if (value == "Infinity" || value == "+Infinity") return Double.POSITIVE_INFINITY
         if (value == "-Infinity") return Double.NEGATIVE_INFINITY
-        if (quoted && value.startsWith("0x", ignoreCase = true)) return value.substring(2).toLongOrNull(16)?.toDouble()
-        if (quoted && value.startsWith("0b", ignoreCase = true)) return value.substring(2).toLongOrNull(2)?.toDouble()
-        if (quoted && value.startsWith("0o", ignoreCase = true)) return value.substring(2).toLongOrNull(8)?.toDouble()
+        if (value.startsWith("0x", ignoreCase = true)) return value.substring(2).toLongOrNull(16)?.toDouble()
+        if (value.startsWith("0b", ignoreCase = true)) return value.substring(2).toLongOrNull(2)?.toDouble()
+        if (value.startsWith("0o", ignoreCase = true)) return value.substring(2).toLongOrNull(8)?.toDouble()
         return value.toDoubleOrNull()
     }
 }
