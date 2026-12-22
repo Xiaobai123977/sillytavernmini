@@ -4,6 +4,8 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 plugins {
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.serialization) apply false
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.kotlin.compose) apply false
 }
 
 subprojects {
@@ -11,7 +13,7 @@ subprojects {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
     }
     tasks.withType<JavaCompile>().configureEach {
-        options.release.set(17)
+        if (project.name != "app") options.release.set(17)
     }
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()

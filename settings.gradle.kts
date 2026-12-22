@@ -1,5 +1,6 @@
 pluginManagement {
     repositories {
+        google()
         gradlePluginPortal()
         mavenCentral()
     }
@@ -7,8 +8,11 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { mavenCentral() }
+    repositories {
+        google()
+        mavenCentral()
+    }
 }
 
 rootProject.name = "stmini_android"
-include(":core-model", ":core-storage", ":core-engine", ":core-llm", ":core-runtime")
+include(":core-model", ":core-storage", ":core-engine", ":core-llm", ":core-runtime", ":app")
