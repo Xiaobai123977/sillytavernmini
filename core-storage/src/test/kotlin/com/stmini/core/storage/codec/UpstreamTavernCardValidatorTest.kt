@@ -33,8 +33,7 @@ class UpstreamTavernCardValidatorTest {
         val root = makeV1().toMutableMap()
         root.remove(field)
         val result = CardValidator.validate(RawJsonDocument.of(JsonObject(root)))
-        assertFalse(result.valid)
-        assertEquals("spec", result.error)
+        assertInvalid(result, "spec")
     }
 
     @Test fun `V1 accepts all required fields`() {
@@ -47,8 +46,7 @@ class UpstreamTavernCardValidatorTest {
         val data = makeV2().getValue("data").jsonObject.toMutableMap()
         data.remove(field)
         val result = CardValidator.validate(RawJsonDocument.of(JsonObject(makeV2().toMutableMap().also { it["data"] = JsonObject(data) })))
-        assertFalse(result.valid)
-        assertEquals("spec", result.error)
+        assertInvalid(result, "spec")
     }
 
     @ParameterizedTest(name = "V2 {0}")
@@ -70,8 +68,7 @@ class UpstreamTavernCardValidatorTest {
 
     @Test fun `lastValidationError resets after success`() {
         val invalid = CardValidator.validate(document("{}"))
-        assertFalse(invalid.valid)
-        assertEquals("spec", invalid.error)
+        assertInvalid(invalid, "spec")
         val valid = CardValidator.validate(document(makeV1().toString()))
         assertTrue(valid.valid)
         assertNull(valid.error)
@@ -81,6 +78,11 @@ class UpstreamTavernCardValidatorTest {
         val result = CardValidator.validate(document(makeV1().toString()))
         assertTrue(result.valid)
         assertNull(result.error)
+    }
+
+    private fun assertInvalid(result: CardValidationResult, expectedError: String) {
+        assertFalse(result.valid)
+        assertEquals(expectedError, result.error)
     }
 
     private fun document(json: String): RawJsonDocument = RawJsonDocument.fromJsonString(json)

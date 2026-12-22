@@ -8,7 +8,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class JvmAssetRepositoriesTest {
@@ -152,6 +154,60 @@ class JvmAssetRepositoriesTest {
             assertEquals(PresetId("preset-1"), reloadedSettings.activePresetId.value)
         } finally { directory.deleteRecursively() }
     }
+    @Test fun `real subprocess halt before index commit rolls back both repositories`() = runBlocking {
+        val directory = Files.createTempDirectory("asset-process-crash-before-index").toFile()
+        try {
+            val exit = runCrashHelper(directory, "beforeIndexCommit")
+            assertEquals(99, exit.code, exit.output)
+            val store = RecoverableBlobStore(directory, TestClock())
+            store.recoverOnStartup()
+            assertTrue(JvmCharacterRepository(store, TestClock(), TestIds()).characters.value.isEmpty())
+            assertNull(JvmSettingsRepository(store, TestClock()).activePresetId.value)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun `real subprocess halt after index commit recovers both repositories atomically`() = runBlocking {
+        val directory = Files.createTempDirectory("asset-process-crash-after-index").toFile()
+        try {
+            val exit = runCrashHelper(directory, "beforeCommittedJournal")
+            assertEquals(99, exit.code, exit.output)
+            val store = RecoverableBlobStore(directory, TestClock())
+            val recovery = store.recoverOnStartup()
+            assertEquals(1, recovery.committedCount)
+            assertEquals("Crash character", JvmCharacterRepository(store, TestClock(), TestIds()).characters.value.single().name)
+            assertEquals(PresetId("crash-preset"), JvmSettingsRepository(store, TestClock()).activePresetId.value)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun runCrashHelper(directory: File, point: String): ProcessExit {
+        val java = File(System.getProperty("java.home"), "bin/java.exe").takeIf(File::isFile)
+            ?: File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.absolutePath,
+            "-cp",
+            System.getProperty("java.class.path"),
+            DURABLE_PROCESS_CRASH_HELPER,
+            directory.absolutePath,
+            point,
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            error("Crash helper did not exit: $output")
+        }
+        return ProcessExit(process.exitValue(), output)
+    }
+
+    private data class ProcessExit(val code: Int, val output: String)
+
+    private companion object {
+        const val DURABLE_PROCESS_CRASH_HELPER = "com.stmini.core.storage.repository.DurableProcessCrashHelper"
+    }
+
     @Test fun `unrelated coroutine write does not inherit transaction staging`() = runBlocking {
         val directory = Files.createTempDirectory("asset-coroutine-isolation").toFile()
         try {

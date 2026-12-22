@@ -18,24 +18,10 @@ import java.util.zip.Inflater
 class PngCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
         val chunks = parse(bytes)
-        var chara: Candidate? = null
-        var ccv3: Candidate? = null
-        for (chunk in chunks) {
-            if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
-            val text = textChunk(chunk.type, chunk.data) ?: continue
-            val decoded = runCatching { Base64.getDecoder().decode(text.second) }.getOrNull() ?: continue
-            val candidate = runCatching {
-                val document = RawJsonDocument.fromJsonString(decoded.toString(Charsets.UTF_8))
-                val validation = CardValidator.validate(document)
-                val version = validation.version ?: throw IllegalArgumentException(validation.error ?: "invalid card")
-                Candidate(document, decoded, version)
-            }.getOrNull() ?: continue
-            when (text.first.lowercase()) {
-                "chara" -> if (chara == null) chara = candidate
-                "ccv3" -> if (ccv3 == null) ccv3 = candidate
-            }
-        }
-        val selected = ccv3 ?: chara ?: return validationError("missing_character_metadata")
+        val selectedText = firstMatchingTextChunk(chunks, "ccv3")
+            ?: firstMatchingTextChunk(chunks, "chara")
+            ?: return validationError("missing_character_metadata")
+        val selected = decodeCandidate(selectedText)
         DomainResult.Ok(
             DecodedCard(
                 selected.document,
@@ -83,6 +69,27 @@ class PngCardCodec : CardCodec {
             it["spec_version"] = JsonPrimitive("3.0")
         }).toString()
     }.getOrNull()
+
+    private fun firstMatchingTextChunk(chunks: List<Chunk>, keyword: String): Pair<String, String>? {
+        for (chunk in chunks) {
+            if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
+            val zero = chunk.data.indexOf(0)
+            if (zero <= 0 || zero > 79) continue
+            val chunkKeyword = chunk.data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1)
+            if (!chunkKeyword.equals(keyword, ignoreCase = true)) continue
+            return textChunk(chunk.type, chunk.data)
+                ?: throw PngFormatException("invalid_png_text_chunk", "Invalid $chunkKeyword metadata chunk")
+        }
+        return null
+    }
+
+    private fun decodeCandidate(text: Pair<String, String>): Candidate {
+        val decoded = Base64.getDecoder().decode(text.second)
+        val document = RawJsonDocument.fromJsonString(decoded.toString(Charsets.UTF_8))
+        val validation = CardValidator.validate(document)
+        val version = validation.version ?: throw IllegalArgumentException(validation.error ?: "invalid card")
+        return Candidate(document, decoded, version)
+    }
 
     private data class Candidate(val document: RawJsonDocument, val bytes: ByteArray, val version: CardSpecVersion)
     private data class Chunk(val type: String, val data: ByteArray)

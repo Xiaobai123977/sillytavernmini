@@ -115,7 +115,7 @@ class UpstreamContainerParityTest {
         assertEquals("Hero", result.value.rawJson.root.jsonObject.getValue("data").jsonObject.getValue("name").toString().trim('"'))
     }
 
-    @Test fun `PNG duplicate metadata uses first valid chunk and ccv3 takes precedence`() {
+    @Test fun `PNG duplicate metadata keeps ccv3 precedence`() {
         val v2 = """{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"First","description":"","personality":"","scenario":"","first_mes":"","mes_example":"","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":[],"creator":"","character_version":"","extensions":{}}}""".toByteArray()
         val v2Later = v2.toString(Charsets.UTF_8).replace("First", "Later").toByteArray()
         val v3 = """{"spec":"chara_card_v3","spec_version":"3.0","data":{}}""".toByteArray()
@@ -129,6 +129,16 @@ class UpstreamContainerParityTest {
         val decoded = PngCardCodec().decode(png, "card.png") as DomainResult.Ok
         assertEquals(com.stmini.core.model.CardSpecVersion.V3, decoded.value.specVersion)
         assertEquals("{}", decoded.value.rawJson.root.jsonObject.getValue("data").toString())
+    }
+
+    @Test fun `PNG rejects an invalid first matching chunk even when a later duplicate is valid`() {
+        val valid = """{"spec":"chara_card_v3","spec_version":"3.0","data":{}}""".toByteArray()
+        val png = png(
+            chunk("tEXt", text("chara", "not-json".toByteArray())),
+            chunk("tEXt", text("chara", valid)),
+        )
+        val result = PngCardCodec().decode(png, "card.png")
+        assertTrue(result is DomainResult.Err)
     }
 
     private fun text(keyword: String, value: ByteArray): ByteArray = "$keyword\u0000${Base64.getEncoder().encodeToString(value)}".toByteArray(Charsets.ISO_8859_1)

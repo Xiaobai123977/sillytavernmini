@@ -216,6 +216,35 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun `projects SillyTavern flags with JavaScript truthiness`() = runBlocking {
+        val cases = listOf(
+            "false" to false,
+            "\"false\"" to true,
+            "\"\"" to false,
+            "1" to true,
+            "0" to false,
+            "null" to false,
+        )
+        cases.forEachIndexed { index, (literal, expected) ->
+            val directory = Files.createTempDirectory("chat-js-truthy-$index").toFile()
+            try {
+                val clock = TestClock()
+                val native = """{"user_name":"User","character_name":"Char","chat_metadata":{"id":"truthy-$index"}}
+{"name":"Char","is_user":$literal,"mes":"Hello","is_system":$literal}""".toByteArray()
+                val store = RecoverableBlobStore(directory, clock)
+                store.commitBatch(listOf(
+                    BlobBatchOperation.put("repository.chats.chat.truthy-$index", native),
+                    BlobBatchOperation.put("repository.chats", "[\"truthy-$index\"]".toByteArray()),
+                ))
+                val message = (repository(directory, clock).get(ChatId("truthy-$index")) as DomainResult.Ok).value.messages.single()
+                assertEquals(if (expected) "user" else "assistant", message.role, literal)
+                assertEquals(expected, message.isSystem, literal)
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun `corrupt chat B does not prevent creating C or alter healthy A`() = runBlocking {
         val directory = Files.createTempDirectory("chat-corrupt-isolation").toFile()
         try {

@@ -15,6 +15,16 @@ private object RepositoryClock : Clock {
     override fun nowEpochMs(): Long = System.currentTimeMillis()
 }
 
+private fun JsonElement?.isJsTruthy(): Boolean = when (this) {
+    null, JsonNull -> false
+    is JsonPrimitive -> when {
+        isString -> content.isNotEmpty()
+        booleanOrNull != null -> booleanOrNull == true
+        else -> content.toDoubleOrNull()?.let { it != 0.0 && !it.isNaN() } ?: true
+    }
+    else -> true
+}
+
 private fun immutableList(items: List<String>): List<String> = Collections.unmodifiableList(items.toList())
 
 private fun JsonObject.string(key: String): String =
@@ -380,7 +390,7 @@ private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
     val known = setOf("id", "role", "speakerName", "speakerCharacterId", "text", "swipes", "activeSwipeIndex", "isSystem", "createdAtEpochMs", "name", "is_user", "mes", "send_date", "swipe_id", "is_system")
     val unknown = LinkedHashMap<String, JsonElement>()
     root.forEach { (key, value) -> if (key !in known) unknown[key] = value }
-    val role = root.optionalString("role") ?: if (root["is_user"]?.jsonPrimitive?.booleanOrNull == true) "user" else "assistant"
+    val role = root.optionalString("role") ?: if (root["is_user"].isJsTruthy()) "user" else "assistant"
     val speaker = root.optionalString("speakerName") ?: root.optionalString("name") ?: ""
     val text = root.optionalString("text") ?: root.optionalString("mes") ?: ""
     val swipes = if (root["swipes"] == null) emptyList() else root.stringList("swipes")
@@ -397,7 +407,7 @@ private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
         text = text,
         swipes = swipes,
         activeSwipeIndex = activeSwipeIndex,
-        isSystem = root["is_system"]?.jsonPrimitive?.booleanOrNull ?: root["isSystem"]?.jsonPrimitive?.booleanOrNull ?: false,
+        isSystem = (root["is_system"] ?: root["isSystem"]).isJsTruthy(),
         createdAtEpochMs = createdAt,
         extra = RawJsonDocument.fromJsonObject(JsonObject(unknown)),
     )
