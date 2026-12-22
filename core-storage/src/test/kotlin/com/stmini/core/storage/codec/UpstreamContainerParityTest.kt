@@ -62,6 +62,14 @@ class UpstreamContainerParityTest {
         assertEquals("sprite", decoded.value.resolvedAssets[2].type)
     }
 
+    @Test fun `CharX trims embedded URI and leaves missing main icon unresolved`() {
+        val card = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"assets":[{"type":"icon","name":"other","ext":"png","uri":" embeded://assets/other.png "},{"type":"icon","name":"main","ext":"png","uri":"embedded://assets/missing.png"}]}}""".toByteArray()
+        val decoded = CharxCardCodec().decode(zip("card.json" to card, "assets/other.png" to byteArrayOf(1)), "hero.charx") as DomainResult.Ok
+        assertEquals(listOf("assets/other.png"), decoded.value.resolvedAssets.map { it.zipPath })
+        assertNull(decoded.value.mainAssetPath)
+        assertTrue(decoded.value.warnings.any { it.code == "missing_asset" })
+    }
+
     @Test fun `CharX rejects asset URI traversal`() {
         val card = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"assets":[{"type":"icon","uri":"embedded://../outside.png"}]}}""".toByteArray()
         val result = CharxCardCodec().decode(zip("card.json" to card), "hero.charx") as DomainResult.Err
@@ -76,18 +84,51 @@ class UpstreamContainerParityTest {
         assertEquals("png_itxt_decompression_limit", result.error.code)
     }
 
-    @Test fun `PNG duplicate metadata uses last valid value and ccv3 takes precedence`() {
-        val v2 = """{"spec":"chara_card_v2","spec_version":"2.0","data":{}}""".toByteArray()
+    @Test fun `BYAF accepts upstream manifest without schema version and patches selected valid scenario`() {
+        val manifest = """{"characters":["characters/character.json"],"scenarios":["scenarios/bad.json","scenarios/good.json"]}""".toByteArray()
+        val character = """{"name":"Hero","persona":"A persona","loreItems":[{"key":"magic","value":"old","custom":{"keep":true}}]}""".toByteArray()
+        val archive = zip(
+            "manifest.json" to manifest,
+            "characters/character.json" to character,
+            "scenarios/bad.json" to "{".toByteArray(),
+            "scenarios/good.json" to "{\"narrative\":\"old scenario\"}".toByteArray(),
+        )
+        val decoded = ByafCardCodec().decode(archive, "hero.byaf") as DomainResult.Ok
+        val updated = decoded.value.rawJson.patchAt(listOf("data", "scenario"), com.stmini.core.model.PatchValue.Set.of(kotlinx.serialization.json.JsonPrimitive("new scenario"))) as DomainResult.Ok
+        val output = ByafCardCodec().encode(decoded.value.withDocument(updated.value)) as DomainResult.Ok
+        val entries = ZipSupport.read(output.value).associateBy { it.path }
+        val scenario = Json.parseToJsonElement(entries.getValue("scenarios/good.json").bytes.toString(Charsets.UTF_8)).jsonObject
+        assertEquals("new scenario", scenario.getValue("narrative").toString().trim('"'))
+        assertArrayEquals("{".toByteArray(), entries.getValue("scenarios/bad.json").bytes)
+        val lore = Json.parseToJsonElement(entries.getValue("characters/character.json").bytes.toString(Charsets.UTF_8)).jsonObject
+            .getValue("loreItems").jsonArray.single().jsonObject
+        assertEquals("true", lore.getValue("custom").jsonObject.getValue("keep").toString())
+    }
+
+    @Test fun `PNG V2 export writes upstream chara and converted ccv3 metadata`() {
+        val v2 = """{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"Hero","description":"","personality":"","scenario":"","first_mes":"","mes_example":"","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":[],"creator":"","character_version":"","extensions":{}}}""".toByteArray()
+        val decoded = PngCardCodec().decode(png(chunk("tEXt", text("chara", v2))), "card.png") as DomainResult.Ok
+        val encoded = PngCardCodec().encode(decoded.value) as DomainResult.Ok
+        val metadata = encoded.value // decoded again to verify selected V3 conversion
+        val result = PngCardCodec().decode(metadata, "card.png") as DomainResult.Ok
+        assertEquals(com.stmini.core.model.CardSpecVersion.V3, result.value.specVersion)
+        assertEquals("Hero", result.value.rawJson.root.jsonObject.getValue("data").jsonObject.getValue("name").toString().trim('"'))
+    }
+
+    @Test fun `PNG duplicate metadata uses first valid chunk and ccv3 takes precedence`() {
+        val v2 = """{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"First","description":"","personality":"","scenario":"","first_mes":"","mes_example":"","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":[],"creator":"","character_version":"","extensions":{}}}""".toByteArray()
+        val v2Later = v2.toString(Charsets.UTF_8).replace("First", "Later").toByteArray()
         val v3 = """{"spec":"chara_card_v3","spec_version":"3.0","data":{}}""".toByteArray()
         val invalid = "chara\u0000%%%".toByteArray(Charsets.ISO_8859_1)
         val png = png(
             chunk("tEXt", invalid),
             chunk("tEXt", text("chara", v2)),
-            chunk("iTXt", itxt("chara", v3, compressed = false)),
+            chunk("iTXt", itxt("chara", v2Later, compressed = false)),
             chunk("tEXt", text("ccv3", v3)),
         )
         val decoded = PngCardCodec().decode(png, "card.png") as DomainResult.Ok
         assertEquals(com.stmini.core.model.CardSpecVersion.V3, decoded.value.specVersion)
+        assertEquals("{}", decoded.value.rawJson.root.jsonObject.getValue("data").toString())
     }
 
     private fun text(keyword: String, value: ByteArray): ByteArray = "$keyword\u0000${Base64.getEncoder().encodeToString(value)}".toByteArray(Charsets.ISO_8859_1)

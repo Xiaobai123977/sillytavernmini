@@ -4,6 +4,9 @@ import com.stmini.core.model.CardContainerFormat
 import com.stmini.core.model.CardSpecVersion
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.RawJsonDocument
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,13 +27,12 @@ class PngCardCodec : CardCodec {
             val candidate = runCatching {
                 val document = RawJsonDocument.fromJsonString(decoded.toString(Charsets.UTF_8))
                 val validation = CardValidator.validate(document)
-                val version = validation.version ?: specVersion(document.root)
-                    ?: throw IllegalArgumentException(validation.error ?: "invalid card")
+                val version = validation.version ?: throw IllegalArgumentException(validation.error ?: "invalid card")
                 Candidate(document, decoded, version)
             }.getOrNull() ?: continue
             when (text.first.lowercase()) {
-                "chara" -> chara = candidate
-                "ccv3" -> ccv3 = candidate
+                "chara" -> if (chara == null) chara = candidate
+                "ccv3" -> if (ccv3 == null) ccv3 = candidate
             }
         }
         val selected = ccv3 ?: chara ?: return validationError("missing_character_metadata")
@@ -57,9 +59,12 @@ class PngCardCodec : CardCodec {
             val keyword = textChunk(chunk.type, chunk.data)?.first?.lowercase()
             keyword != "chara" && keyword != "ccv3"
         }.toMutableList()
-        val encoded = Base64.getEncoder().encodeToString(jsonBytes(card))
+        val json = jsonBytes(card).toString(Charsets.UTF_8)
+        val encoded = Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
         val metadata = mutableListOf<Chunk>()
-        if (card.specVersion == CardSpecVersion.V3) metadata += Chunk("tEXt", textData("ccv3", encoded))
+        val v2 = if (card.specVersion == CardSpecVersion.V2) convertedV3(json) else null
+        if (v2 != null) metadata += Chunk("tEXt", textData("ccv3", Base64.getEncoder().encodeToString(v2.toByteArray(Charsets.UTF_8))))
+        else if (card.specVersion == CardSpecVersion.V3) metadata += Chunk("tEXt", textData("ccv3", encoded))
         metadata += Chunk("tEXt", textData("chara", encoded))
         val end = chunks.indexOfLast { it.type == "IEND" }
         if (end < 0) return validationError("png_missing_iend")
@@ -70,6 +75,14 @@ class PngCardCodec : CardCodec {
     } catch (e: Exception) {
         validationError("invalid_png", e.message ?: "invalid PNG")
     }
+
+    private fun convertedV3(json: String): String? = runCatching {
+        val root = Json.parseToJsonElement(json) as? kotlinx.serialization.json.JsonObject ?: return null
+        JsonObject(root.toMutableMap().also {
+            it["spec"] = JsonPrimitive("chara_card_v3")
+            it["spec_version"] = JsonPrimitive("3.0")
+        }).toString()
+    }.getOrNull()
 
     private data class Candidate(val document: RawJsonDocument, val bytes: ByteArray, val version: CardSpecVersion)
     private data class Chunk(val type: String, val data: ByteArray)

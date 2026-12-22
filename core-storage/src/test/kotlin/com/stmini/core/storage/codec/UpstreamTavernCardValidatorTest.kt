@@ -20,9 +20,11 @@ import java.util.stream.Stream
 class UpstreamTavernCardValidatorTest {
     @ParameterizedTest(name = "validate {0}")
     @MethodSource("validateCases")
-    fun `validate cases`(name: String, json: String, expected: CardSpecVersion?) {
-        assertEquals(expected, CardValidator.validate(document(json)).version)
-        assertEquals(expected != null, CardValidator.validate(document(json)).valid)
+    fun `validate cases`(name: String, json: String, expected: CardSpecVersion?, error: String?) {
+        val result = CardValidator.validate(document(json))
+        assertEquals(expected, result.version)
+        assertEquals(expected != null, result.valid)
+        assertEquals(error, result.error)
     }
 
     @ParameterizedTest(name = "V1 missing {0}")
@@ -32,6 +34,7 @@ class UpstreamTavernCardValidatorTest {
         root.remove(field)
         val result = CardValidator.validate(RawJsonDocument.of(JsonObject(root)))
         assertFalse(result.valid)
+        assertEquals("spec", result.error)
     }
 
     @Test fun `V1 accepts all required fields`() {
@@ -45,6 +48,7 @@ class UpstreamTavernCardValidatorTest {
         data.remove(field)
         val result = CardValidator.validate(RawJsonDocument.of(JsonObject(makeV2().toMutableMap().also { it["data"] = JsonObject(data) })))
         assertFalse(result.valid)
+        assertEquals("spec", result.error)
     }
 
     @ParameterizedTest(name = "V2 {0}")
@@ -52,14 +56,16 @@ class UpstreamTavernCardValidatorTest {
     fun `V2 structural cases`(name: String, root: JsonObject, valid: Boolean, error: String?) {
         val result = CardValidator.validate(RawJsonDocument.of(root))
         assertEquals(valid, result.valid)
+        assertEquals(error, result.error)
     }
 
     @ParameterizedTest(name = "V3 {0}")
     @MethodSource("v3Cases")
-    fun `V3 structural cases`(name: String, json: String, valid: Boolean, expected: CardSpecVersion?) {
+    fun `V3 structural cases`(name: String, json: String, valid: Boolean, expected: CardSpecVersion?, error: String?) {
         val result = CardValidator.validate(document(json))
         assertEquals(valid, result.valid)
         assertEquals(expected, result.version)
+        assertEquals(error, result.error)
     }
 
     @Test fun `lastValidationError resets after success`() {
@@ -111,11 +117,11 @@ class UpstreamTavernCardValidatorTest {
         }
 
         @JvmStatic fun validateCases(): Stream<Arguments> = Stream.of(
-            Arguments.of("valid V1", makeV1().toString(), CardSpecVersion.V1),
-            Arguments.of("valid V2", makeV2().toString(), CardSpecVersion.V2),
-            Arguments.of("valid V3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", CardSpecVersion.V3),
-            Arguments.of("empty object", "{}", null),
-            Arguments.of("V1 takes precedence", "${makeV1().toString().dropLast(1)},\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":{}}", CardSpecVersion.V1),
+            Arguments.of("valid V1", makeV1().toString(), CardSpecVersion.V1, null),
+            Arguments.of("valid V2", makeV2().toString(), CardSpecVersion.V2, null),
+            Arguments.of("valid V3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", CardSpecVersion.V3, null),
+            Arguments.of("empty object", "{}", null, "spec"),
+            Arguments.of("V1 takes precedence", "${makeV1().toString().dropLast(1)},\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":${makeV2().getValue("data")}}", CardSpecVersion.V1, null),
         )
 
         @JvmStatic fun v2Cases(): Stream<Arguments> {
@@ -130,28 +136,30 @@ class UpstreamTavernCardValidatorTest {
             return Stream.of(
                 Arguments.of("valid", base, true, null),
                 Arguments.of("wrong spec", mutate("spec" to JsonPrimitive("chara_card_v1")), false, "spec"),
-                Arguments.of("wrong version", mutate("spec_version" to JsonPrimitive("1.0")), false, "spec_version"),
-                Arguments.of("missing data", JsonObject(base.toMutableMap().also { it.remove("data") }), false, "No tavern card data found"),
-                Arguments.of("alternate_greetings type", withData("alternate_greetings" to JsonPrimitive("not an array")), false, null),
-                Arguments.of("tags type", withData("tags" to JsonPrimitive("not an array")), false, null),
-                Arguments.of("extensions type", withData("extensions" to JsonPrimitive("not an object")), false, null),
+                Arguments.of("wrong version", mutate("spec_version" to JsonPrimitive("1.0")), false, "spec"),
+                Arguments.of("missing data", JsonObject(base.toMutableMap().also { it.remove("data") }), false, "spec"),
+                Arguments.of("alternate_greetings type", withData("alternate_greetings" to JsonPrimitive("not an array")), false, "spec"),
+                Arguments.of("tags type", withData("tags" to JsonPrimitive("not an array")), false, "spec"),
+                Arguments.of("extensions type", withData("extensions" to JsonPrimitive("not an object")), false, "spec"),
                 Arguments.of("optional character book", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), true, null),
                 Arguments.of("null character book is absent", withData("character_book" to kotlinx.serialization.json.JsonNull), true, null),
-                Arguments.of("book missing entries", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}) }), false, "card"),
-                Arguments.of("book missing extensions", withData("character_book" to buildJsonObject { put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "card"),
-                Arguments.of("book entries type", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", "not array") }), false, "card"),
-                Arguments.of("book extensions type", withData("character_book" to buildJsonObject { put("extensions", "not object"); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "card"),
+                Arguments.of("book missing entries", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}) }), false, "spec"),
+                Arguments.of("book missing extensions", withData("character_book" to buildJsonObject { put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "spec"),
+                Arguments.of("book entries type", withData("character_book" to buildJsonObject { put("extensions", buildJsonObject {}); put("entries", "not array") }), false, "spec"),
+                Arguments.of("book extensions type", withData("character_book" to buildJsonObject { put("extensions", "not object"); put("entries", kotlinx.serialization.json.buildJsonArray {}) }), false, "spec"),
             )
         }
 
         @JvmStatic fun v3Cases(): Stream<Arguments> = Stream.of(
-            Arguments.of("valid", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", true, CardSpecVersion.V3),
-            Arguments.of("wrong spec", "{\"spec\":\"chara_card_v2\",\"spec_version\":\"3.0\",\"data\":{}}", false, null),
-            Arguments.of("below 3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"2.9\",\"data\":{}}", false, null),
-            Arguments.of("at 4", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"4.0\",\"data\":{}}", false, null),
-            Arguments.of("3.5", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.5\",\"data\":{}}", true, CardSpecVersion.V3),
-            Arguments.of("missing data", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\"}", false, null),
-            Arguments.of("non-object data", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":\"not an object\"}", false, null),
+        Arguments.of("valid", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{}}", true, CardSpecVersion.V3, null),
+            Arguments.of("wrong spec", "{\"spec\":\"chara_card_v2\",\"spec_version\":\"3.0\",\"data\":{}}", false, null, "spec"),
+            Arguments.of("below 3", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"2.9\",\"data\":{}}", false, null, "spec_version"),
+            Arguments.of("at 4", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"4.0\",\"data\":{}}", false, null, "spec_version"),
+            Arguments.of("3.5", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.5\",\"data\":{}}", true, CardSpecVersion.V3, null),
+            Arguments.of("Number array coercion", "{\"spec\":\"chara_card_v3\",\"spec_version\":[3],\"data\":[]}", true, CardSpecVersion.V3, null),
+            Arguments.of("empty array Number is zero", "{\"spec\":\"chara_card_v3\",\"spec_version\":[],\"data\":{}}", false, null, "spec_version"),
+            Arguments.of("missing data", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\"}", false, null, "No tavern card data found"),
+            Arguments.of("non-object data", "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":\"not an object\"}", false, null, "No tavern card data found"),
         )
     }
 }

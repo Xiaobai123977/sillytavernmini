@@ -21,7 +21,7 @@ class ByafCardCodec : CardCodec {
         val map = entries.associateBy { it.path }
         val manifestEntry = map["manifest.json"] ?: return validationError("invalid_byaf_manifest")
         val manifest = parseObject(manifestEntry.bytes, "invalid_byaf_manifest")
-        validateSchemaVersion(manifest["schemaVersion"])
+        manifest["schemaVersion"]?.let(::validateSchemaVersion)
         val characters = manifest["characters"] as? JsonArray
             ?: return validationError("invalid_byaf_manifest")
         if (characters.isEmpty()) return validationError("invalid_byaf_manifest")
@@ -116,7 +116,7 @@ class ByafCardCodec : CardCodec {
             val data = (card.rawJson.root as? JsonObject)?.get("data") as? JsonObject
                 ?: return validationError("invalid_card", "BYAF card data is missing")
             val updatedCharacter = updateBackyardCharacter(primary?.let { parseObject(it.bytes, "invalid_byaf_character") } ?: return validationError("invalid_byaf_character"), data)
-            val scenarioPath = manifest["scenarios"]?.let { it as? JsonArray }?.firstOrNull()?.let { it as? JsonPrimitive }?.contentOrNull?.let(::safePath)
+            val scenarioPath = selectedScenarioPath(manifest, entries)
             val updatedScenario = scenarioPath?.let { target ->
                 entries.firstOrNull { it.path == target }?.let { entry -> updateBackyardScenario(parseObject(entry.bytes, "corrupt_scenario"), data) }
             }
@@ -145,12 +145,14 @@ class ByafCardCodec : CardCodec {
         updated["isNSFW"] = JsonPrimitive((data["tags"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull.equals("nsfw", ignoreCase = true) } == true)
         val entries = ((data["character_book"] as? JsonObject)?.get("entries") as? JsonArray).orEmpty()
         if (entries.isNotEmpty() || source["loreItems"] is JsonArray) {
-            updated["loreItems"] = JsonArray(entries.mapNotNull { element ->
-                val item = element as? JsonObject ?: return@mapNotNull null
-                buildJsonObjectCompat(
-                    "key" to JsonPrimitive(((item["keys"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()).joinToString(", ")),
-                    "value" to JsonPrimitive(unreplaceMacros(string(item, "content"))),
-                )
+            val sourceItems = (source["loreItems"] as? JsonArray).orEmpty()
+            updated["loreItems"] = JsonArray(entries.mapIndexedNotNull { index, element ->
+                val item = element as? JsonObject ?: return@mapIndexedNotNull null
+                val existing = sourceItems.getOrNull(index) as? JsonObject
+                val updatedItem = LinkedHashMap(existing ?: emptyMap())
+                updatedItem["key"] = JsonPrimitive(((item["keys"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()).joinToString(", "))
+                updatedItem["value"] = JsonPrimitive(unreplaceMacros(string(item, "content")))
+                JsonObject(updatedItem)
             })
         }
         return JsonObject(updated)
@@ -327,8 +329,18 @@ class ByafCardCodec : CardCodec {
         (Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject)
             ?: throw ByafValidationException(code, code)
 
-    private fun validateSchemaVersion(value: JsonElement?) {
-        val version = (value as? JsonPrimitive)?.contentOrNull?.trim()
+    private fun selectedScenarioPath(manifest: JsonObject, entries: List<ZipItem>): String? {
+        val byPath = entries.associateBy { it.path }
+        val listed = manifest["scenarios"] as? JsonArray ?: return null
+        return listed.firstNotNullOfOrNull { value ->
+            val path = (value as? JsonPrimitive)?.contentOrNull?.let(::safePath) ?: return@firstNotNullOfOrNull null
+            val entry = byPath[path] ?: return@firstNotNullOfOrNull null
+            runCatching { parseObject(entry.bytes, "corrupt_scenario") }.getOrNull()?.let { path }
+        }
+    }
+
+    private fun validateSchemaVersion(value: JsonElement) {
+        val version = (value as? JsonPrimitive)?.let { if (it.isString) it.contentOrNull else it.content }
         if (version != "1") throw ByafValidationException("invalid_byaf_manifest", "Unsupported BYAF schemaVersion")
     }
 

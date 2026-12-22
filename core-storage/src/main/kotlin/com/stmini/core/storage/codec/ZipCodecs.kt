@@ -134,14 +134,11 @@ class CharxCardCodec : CardCodec {
         val document = RawJsonDocument.fromJsonString(raw.toString(StandardCharsets.UTF_8))
         val root = document.root as? JsonObject ?: return validationError("invalid_card", "card.json must be an object")
         val validation = CardValidator.validate(document)
-        val detected = validation.version ?: specVersion(root)
-        if (detected == null) return validationError("invalid_card", validation.error ?: "invalid card")
+        val detected = validation.version ?: return validationError("invalid_card", validation.error ?: "invalid card")
 
         val warnings = mutableListOf<com.stmini.core.model.ImportWarning>()
         val assets = collectAssets(root, byPath, warnings)
-        val icon = assets.filter { it.type == "icon" && IMAGE_EXTENSIONS.contains(it.ext) }
-            .firstOrNull { it.name.equals("main", ignoreCase = true) }
-            ?: assets.firstOrNull { it.type == "icon" && IMAGE_EXTENSIONS.contains(it.ext) }
+        val icon = assets.firstOrNull { it.type == "icon" && IMAGE_EXTENSIONS.contains(it.ext) && it.name.equals("main", ignoreCase = true) }
         DomainResult.Ok(
             DecodedCard(
                 document,
@@ -181,7 +178,7 @@ class CharxCardCodec : CardCodec {
         val listed = data["assets"] as? JsonArray ?: return emptyList()
         return listed.mapIndexedNotNull { index, element ->
             val asset = element as? JsonObject ?: return@mapIndexedNotNull null
-            val uri = (asset["uri"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val uri = (asset["uri"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
             val path = embeddedPath(uri)
             if (path == null) {
                 warnings += com.stmini.core.model.ImportWarning("unresolved_asset", uri.ifEmpty { null }, "CharX asset URI is not embedded")
@@ -205,9 +202,10 @@ class CharxCardCodec : CardCodec {
 
     private fun embeddedPath(uri: String): String? {
         if (uri.isBlank()) return null
-        val lower = uri.lowercase()
+        val normalizedUri = uri.trim()
+        val lower = normalizedUri.lowercase()
         val prefix = EMBEDDED_PREFIXES.firstOrNull { lower.startsWith(it) } ?: return null
-        val rawPath = uri.substring(prefix.length)
+        val rawPath = normalizedUri.substring(prefix.length)
         return ZipSupport.normalize(rawPath)
     }
 
