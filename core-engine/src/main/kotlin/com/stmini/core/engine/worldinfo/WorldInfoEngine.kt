@@ -186,8 +186,15 @@ class WorldInfoEngine(
             if (scored.isNotEmpty()) {
                 val scores = scored.associateWith { entry ->
                     val buffer = WorldInfoBuffer(entryScanText(entry))
-                    buffer.matchingKeyCount(entry.key, entry, settings.caseSensitive, settings.matchWholeWords) +
-                        if (entry.selectiveLogic == 0) buffer.matchingKeyCount(entry.secondaryKeys, entry, settings.caseSensitive, settings.matchWholeWords) else 0
+                    val primaryScore = buffer.matchingKeyCount(entry.key, entry, settings.caseSensitive, settings.matchWholeWords)
+                    val secondaryScore = buffer.matchingKeyCount(entry.secondaryKeys, entry, settings.caseSensitive, settings.matchWholeWords)
+                    primaryScore + if (entry.secondaryKeys.isNotEmpty()) {
+                        when (entry.selectiveLogic) {
+                            0 -> secondaryScore
+                            3 -> if (secondaryScore == entry.secondaryKeys.size) secondaryScore else 0
+                            else -> 0
+                        }
+                    } else 0
                 }
                 val max = scores.values.maxOrNull() ?: 0
                 candidates.removeAll { it in scored && scores.getValue(it) < max }

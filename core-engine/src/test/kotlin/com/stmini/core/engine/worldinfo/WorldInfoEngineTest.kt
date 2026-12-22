@@ -191,6 +191,21 @@ class WorldInfoEngineTest {
         assertEquals("sb", WorldInfoEngine().activate(listOf(scoreA, scoreB), listOf("alpha beta")).activated.single().uid)
     }
 
+    @Test fun andAllSecondaryMatchesContributeToGroupScoring() {
+        val primaryOnly = entry(
+            "primary-only", "alpha", "primary", "group" to JsonPrimitive("scored"),
+            "useGroupScoring" to JsonPrimitive(true),
+        )
+        val andAll = entry(
+            "and-all", "alpha", "and all", "group" to JsonPrimitive("scored"),
+            "useGroupScoring" to JsonPrimitive(true), "selective" to JsonPrimitive(true),
+            "selectiveLogic" to JsonPrimitive(3),
+            "keysecondary" to JsonArray(listOf(JsonPrimitive("beta"), JsonPrimitive("gamma"))),
+        )
+        val result = WorldInfoEngine().activate(listOf(primaryOnly, andAll), listOf("alpha beta gamma"))
+        assertEquals(listOf("and-all"), result.activated.map { it.uid })
+    }
+
     @Test fun groupScoringUsesEachEntriesScanDepthAndContextFlags() {
         val recentWinner = entry(
             "recent", "shared", "recent", "group" to JsonPrimitive("contexts"),
