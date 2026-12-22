@@ -160,6 +160,68 @@ class XiaobaiXProtocolTest {
         assertEquals("visible", result.value.single().event.id)
     }
 
+    @Test fun contextBridgeRetainsEventsUntilActivationAndRecreationAreDeliverable() = run {
+        val frameActivated = java.util.concurrent.atomic.AtomicBoolean(false)
+        val delivered = mutableListOf<Long>()
+        val bridge = XiaobaiContextBridge(maxPendingPerFrame = 8) { _, event ->
+            check(frameActivated.get()) { "frame is not published as activated" }
+            delivered += event.sequence
+        }
+        bridge.registerFrame("frame", 30)
+        listOf("chat_created", "chat_branched", "message_updated").forEach { name ->
+            assertTrue(bridge.publish("frame", 30, name))
+        }
+        var activationDeliveryFailed = false
+        try { bridge.markReady("frame", 30) } catch (_: IllegalStateException) { activationDeliveryFailed = true }
+        assertTrue(activationDeliveryFailed, "markReady must report a failed event sink")
+        assertEquals(3, bridge.pendingCount("frame", 30), "failed sink attempts must leave queued events intact")
+        frameActivated.set(true)
+        assertEquals(3, bridge.markReady("frame", 30))
+
+        frameActivated.set(false)
+        bridge.markRecreating("frame", 30)
+        listOf("variables_updated", "message_swiped", "chat_deleted").forEach { name ->
+            assertTrue(bridge.publish("frame", 30, name))
+        }
+        var recreationDeliveryFailed = false
+        try { bridge.markReady("frame", 30) } catch (_: IllegalStateException) { recreationDeliveryFailed = true }
+        assertTrue(recreationDeliveryFailed, "markReady must report a failed event sink during recreation")
+        assertEquals(3, bridge.pendingCount("frame", 30))
+        frameActivated.set(true)
+        assertEquals(3, bridge.markReady("frame", 30))
+
+        assertEquals((1L..6L).toList(), delivered)
+        assertEquals(0, bridge.pendingCount("frame", 30))
+    }
+
+    @Test fun routerDeduplicatesConcurrentRequestsWithSameEventId() = run {
+        val handlerEntered = CompletableDeferred<Unit>()
+        val releaseHandler = CompletableDeferred<Unit>()
+        val executions = java.util.concurrent.atomic.AtomicInteger()
+        val expected = RawJsonDocument.fromJsonString("{\"result\":\"shared\"}")
+        val router = XiaobaiXRouter(mapOf("xiaobai.context" to {
+            executions.incrementAndGet()
+            handlerEntered.complete(Unit)
+            releaseHandler.await()
+            DomainResult.Ok(expected)
+        }))
+        val auth = BridgeAuthContext.of("proxy", "runtime", "frame", "token", "null")
+        fun request(id: String) = BridgeRequestEnvelope.of(id, "frame", "xiaobai.context", 1, 0,
+            RawJsonDocument.fromJsonString("{\"eventId\":\"same-event\"}"), runtimeId = "runtime")
+        val scope = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext)
+        val first = scope.async { router.route(auth, request("first")) }
+        handlerEntered.await()
+        val second = scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { router.route(auth, request("second")) }
+        assertEquals(1, executions.get())
+        releaseHandler.complete(Unit)
+        val firstResponse = first.await()
+        val secondResponse = second.await()
+        assertEquals(1, executions.get())
+        assertEquals(firstResponse, secondResponse)
+        assertEquals(BridgeResponseStatus.OK, firstResponse.status)
+        assertTrue(firstResponse.payload!!.canonicalEquals(expected))
+    }
+
     @Test fun contextBridgeCancelsInflightDrainAcrossUnregisterAndReregistration() = run {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

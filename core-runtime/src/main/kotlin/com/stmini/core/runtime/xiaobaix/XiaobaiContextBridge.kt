@@ -27,6 +27,7 @@ class XiaobaiContextBridge(
         var draining: Boolean = false,
         var active: Boolean = true,
         var delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null,
+        var deliveryFailure: Exception? = null,
         var job: Job? = null,
         val pending: ArrayDeque<ContextEvent> = ArrayDeque(),
     )
@@ -63,14 +64,17 @@ class XiaobaiContextBridge(
     suspend fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap(), eventId: String? = null): Boolean {
         require(name in EVENT_NAMES) { "Unsupported XiaobaiX context event '$name'" }
         val key = Key(frameId, scopeEpoch)
-        val job = synchronized(lock) {
+        val drain = synchronized(lock) {
             val state = frames[key] ?: return false
             if (!state.active || state.pending.size >= maxPendingPerFrame) return false
             state.pending.addLast(ContextEvent(name, LinkedHashMap(payload), nextSequence++, eventId))
             if (!state.ready || state.recreating || state.draining) return@synchronized null
-            startDrainLocked(key, state)
+            state to startDrainLocked(key, state)
         }
-        job?.join()
+        drain?.second?.join()
+        drain?.let { (state, _) ->
+            synchronized(lock) { frames[key]?.takeIf { it === state }?.deliveryFailure }?.let { throw it }
+        }
         return true
     }
 
@@ -83,14 +87,16 @@ class XiaobaiContextBridge(
             state.recreating = false
             if (state.draining) return 0
             val count = state.pending.size
-            count to startDrainLocked(key, state)
+            Triple(count, startDrainLocked(key, state), state)
         }
         result.second.join()
+        synchronized(lock) { frames[key]?.takeIf { it === result.third }?.deliveryFailure }?.let { throw it }
         return result.first
     }
 
     private fun startDrainLocked(key: Key, state: FrameState): Job {
         state.draining = true
+        state.deliveryFailure = null
         val generation = state.generation
         val job = drainScope.launch(start = CoroutineStart.LAZY) { drain(key, state, generation) }
         state.job = job
@@ -99,6 +105,7 @@ class XiaobaiContextBridge(
     }
 
     private suspend fun drain(key: Key, expectedState: FrameState, generation: Long) {
+        var deliveryFailed = false
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -112,7 +119,16 @@ class XiaobaiContextBridge(
                     val state = frames[key]
                     if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
                 }
-                (expectedState.delivery ?: deliver)(key.frameId, event)
+                try {
+                    (expectedState.delivery ?: deliver)(key.frameId, event)
+                } catch (failure: Exception) {
+                    deliveryFailed = true
+                    synchronized(lock) {
+                        val state = frames[key]
+                        if (state === expectedState && state.generation == generation) state.deliveryFailure = failure
+                    }
+                    return
+                }
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
                     val state = frames[key]
@@ -129,7 +145,7 @@ class XiaobaiContextBridge(
                 else {
                     state.draining = false
                     state.job = null
-                    active && state.active && state.ready && !state.recreating && state.pending.isNotEmpty()
+                    active && !deliveryFailed && state.active && state.ready && !state.recreating && state.pending.isNotEmpty()
                 }
             }
             if (restart) {

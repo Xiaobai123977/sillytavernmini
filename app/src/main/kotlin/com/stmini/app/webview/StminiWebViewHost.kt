@@ -74,8 +74,9 @@ class StminiWebViewHost internal constructor(
     init {
         session.contextEventSink = { frameId, event ->
             withContext(dispatcher) {
-                val card = cards[frameId] ?: return@withContext
-                if (!closing && card.frame?.activated == true) send(buildJsonObject {
+                val card = cards[frameId] ?: error("Context event frame is no longer registered")
+                check(!closing && card.frame?.activated == true) { "Context event frame is not ready for delivery" }
+                send(buildJsonObject {
                     put("kind", "event"); put("frameId", frameId); put("documentId", card.documentId)
                     put("tokenGeneration", card.frame?.handle?.tokenGeneration)
                     put("eventId", event.eventId ?: "${session.runtimeId}:${event.sequence}")
@@ -254,8 +255,8 @@ class StminiWebViewHost internal constructor(
                     session.installDocument(it, card.documentId)
                 }
                 check(session.activate(frame, origin))
-                session.markReady(frame)
                 card.frame = frame
+                session.markReady(frame)
                 resources.remove(card.path) // The bootstrap and its proof are served only for the initial load.
                 send(buildJsonObject {
                     put("kind", "binding"); put("frameId", card.id); put("documentId", card.documentId); put("auth", frame.binding())
