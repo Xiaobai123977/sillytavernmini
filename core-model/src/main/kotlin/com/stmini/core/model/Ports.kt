@@ -1,0 +1,149 @@
+package com.stmini.core.model
+
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.JsonElement
+
+interface Clock { fun nowEpochMs(): Long }
+interface IdGenerator { fun nextId(prefix: String): String; fun nextToken(bytes: Int = 32): String }
+interface SecretStore {
+    suspend fun get(ref: String): SecretMaterial?
+    suspend fun put(ref: String, secret: SecretMaterial)
+    suspend fun delete(ref: String)
+    suspend fun has(ref: String): Boolean
+}
+
+interface AssetTransactionRunner {
+    suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T>
+}
+
+interface CharacterRepository {
+    val characters: StateFlow<List<CharacterSummary>>
+    fun observe(id: CharacterId): Flow<CharacterDetail?>
+    suspend fun listPage(page: PageRequest, query: String? = null): DomainResult<PageResult<CharacterSummary>>
+    suspend fun get(id: CharacterId): DomainResult<CharacterDetail>
+    suspend fun create(name: String, initialFields: Map<String, JsonElement>): DomainResult<CharacterDetail>
+    suspend fun importBytes(bytes: ByteArray, fileName: String): DomainResult<CardImportResult>
+    suspend fun importBytes(source: ByteSource, fileName: String): DomainResult<CardImportResult>
+    suspend fun exportBytes(id: CharacterId, format: CardContainerFormat): DomainResult<ByteArray>
+    suspend fun exportBytes(id: CharacterId, format: CardContainerFormat, sink: ByteSink): DomainResult<Unit>
+    suspend fun patch(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail>
+    suspend fun delete(id: CharacterId): DomainResult<Unit>
+}
+
+interface WorldbookRepository {
+    val worldbooks: StateFlow<List<WorldbookSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<WorldbookSummary>>
+    suspend fun get(id: WorldbookId): DomainResult<WorldbookDetail>
+    suspend fun create(name: String): DomainResult<WorldbookDetail>
+    suspend fun importJson(rawJson: String, nameHint: String? = null): DomainResult<WorldbookDetail>
+    suspend fun exportJson(id: WorldbookId): DomainResult<String>
+    suspend fun patch(id: WorldbookId, patch: FieldPatch): DomainResult<WorldbookDetail>
+    suspend fun delete(id: WorldbookId): DomainResult<Unit>
+}
+
+interface PresetRepository {
+    val presets: StateFlow<List<PresetSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<PresetSummary>>
+    suspend fun get(id: PresetId): DomainResult<PresetDetail>
+    suspend fun create(name: String, kind: PresetKind): DomainResult<PresetDetail>
+    suspend fun importJson(rawJson: String, kind: PresetKind): DomainResult<PresetDetail>
+    suspend fun exportJson(id: PresetId): DomainResult<String>
+    suspend fun patch(id: PresetId, patch: FieldPatch): DomainResult<PresetDetail>
+    suspend fun delete(id: PresetId): DomainResult<Unit>
+}
+
+interface RegexRepository {
+    val globalScripts: StateFlow<List<RegexScriptSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<RegexScriptSummary>>
+    suspend fun get(id: RegexScriptId): DomainResult<RegexScriptDetail>
+    suspend fun create(name: String): DomainResult<RegexScriptDetail>
+    suspend fun patch(id: RegexScriptId, patch: FieldPatch): DomainResult<RegexScriptDetail>
+    suspend fun delete(id: RegexScriptId): DomainResult<Unit>
+}
+
+interface QuickReplyRepository {
+    val sets: StateFlow<List<QuickReplySetSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<QuickReplySetSummary>>
+    suspend fun get(id: QuickReplySetId): DomainResult<QuickReplySetDetail>
+    suspend fun create(name: String): DomainResult<QuickReplySetDetail>
+    suspend fun importJson(rawJson: String): DomainResult<QuickReplySetDetail>
+    suspend fun exportJson(id: QuickReplySetId): DomainResult<String>
+    suspend fun patch(id: QuickReplySetId, patch: FieldPatch): DomainResult<QuickReplySetDetail>
+    suspend fun delete(id: QuickReplySetId): DomainResult<Unit>
+}
+
+interface PersonaRepository {
+    val personas: StateFlow<List<PersonaSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<PersonaSummary>>
+    suspend fun get(id: PersonaId): DomainResult<PersonaDetail>
+    suspend fun create(name: String): DomainResult<PersonaDetail>
+    suspend fun patch(id: PersonaId, patch: FieldPatch): DomainResult<PersonaDetail>
+    suspend fun delete(id: PersonaId): DomainResult<Unit>
+}
+
+interface GroupRepository {
+    val groups: StateFlow<List<GroupSummary>>
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<GroupSummary>>
+    suspend fun get(id: GroupId): DomainResult<GroupDetail>
+    suspend fun create(name: String, memberIds: List<CharacterId>, strategy: GroupActivationStrategy): DomainResult<GroupDetail>
+    suspend fun patch(id: GroupId, patch: FieldPatch): DomainResult<GroupDetail>
+    suspend fun setMembers(id: GroupId, baseRevision: Long, memberIds: List<CharacterId>, disabledMemberIds: Set<CharacterId>): DomainResult<GroupDetail>
+    suspend fun delete(id: GroupId): DomainResult<Unit>
+}
+
+interface ChatRepository {
+    val sessions: StateFlow<List<ChatSessionSummary>>
+    suspend fun listPage(page: PageRequest, characterId: CharacterId? = null, groupId: GroupId? = null): DomainResult<PageResult<ChatSessionSummary>>
+    suspend fun get(id: ChatId): DomainResult<ChatSessionSnapshot>
+    suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?): DomainResult<ChatSessionSnapshot>
+    suspend fun delete(id: ChatId): DomainResult<Unit>
+}
+
+interface SettingsRepository {
+    val settings: StateFlow<SettingsSnapshot>
+    val activeWorldbookState: StateFlow<ActiveWorldbookState>
+    val activePresetId: StateFlow<PresetId?>
+    suspend fun patchSettings(patch: FieldPatch): DomainResult<SettingsSnapshot>
+    suspend fun setGlobalWorldbookEnabled(id: WorldbookId, enabled: Boolean, baseRevision: Long): DomainResult<ActiveWorldbookState>
+    suspend fun setCharacterWorldbookBindings(characterId: CharacterId, worldbookIds: List<WorldbookId>, baseRevision: Long): DomainResult<ActiveWorldbookState>
+    suspend fun setChatWorldbookBindings(chatId: ChatId, worldbookIds: List<WorldbookId>, baseRevision: Long): DomainResult<ActiveWorldbookState>
+    suspend fun removeWorldbookReferences(id: WorldbookId): DomainResult<ActiveWorldbookState>
+    suspend fun removeCharacterReferences(id: CharacterId): DomainResult<Unit>
+    suspend fun setActivePreset(id: PresetId?): DomainResult<Unit>
+}
+
+interface AiConfigRepository {
+    val providers: StateFlow<List<AiProviderConfig>>
+    val poolEntries: StateFlow<List<AiPoolEntry>>
+    val routingConfig: StateFlow<AiRoutingConfig>
+    suspend fun getProvider(id: ProviderId): DomainResult<AiProviderConfig>
+    suspend fun saveProvider(config: AiProviderConfig, secretUpdate: SecretUpdate): DomainResult<AiProviderConfig>
+    suspend fun deleteProvider(id: ProviderId, forceDetach: Boolean): DomainResult<Unit>
+    suspend fun savePoolEntry(entry: AiPoolEntry, overrideSecretUpdate: SecretUpdate): DomainResult<AiPoolEntry>
+    suspend fun deletePoolEntry(id: PoolEntryId): DomainResult<Unit>
+    suspend fun updateRoutingConfig(config: AiRoutingConfig): DomainResult<AiRoutingConfig>
+}
+
+interface RequestLogRepository {
+    val recentLogs: StateFlow<List<RedactedRequestLog>>
+    suspend fun append(log: RedactedRequestLog)
+    suspend fun listPage(page: PageRequest): DomainResult<PageResult<RedactedRequestLog>>
+    suspend fun clear(): DomainResult<Unit>
+}
+
+interface ModelConfigResolver {
+    suspend fun resolvePlan(request: PlanResolveRequest): DomainResult<GenerationPlan>
+}
+
+interface LlmClient {
+    fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent>
+    suspend fun fetchModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>>
+    suspend fun runDiagnostics(providerId: ProviderId, modelId: String? = null): DomainResult<ConnectivityDiagnosticReport>
+}
+
+interface WebViewBridgePort {
+    suspend fun registerFrame(spec: FrameRegistration): DomainResult<FrameHandle>
+    suspend fun unregisterFrame(frameId: String): DomainResult<Unit>
+    suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit>
+    suspend fun handleRawMessage(frameId: String, frameToken: String, sourceOrigin: String, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope
+}
