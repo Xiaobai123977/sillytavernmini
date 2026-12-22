@@ -16,6 +16,7 @@ import com.stmini.core.engine.prompt.OpenAiPromptOrderEntry
 import com.stmini.core.engine.prompt.PromptInputs
 import com.stmini.core.engine.prompt.PromptManager
 import com.stmini.core.engine.prompt.PromptMessage
+import com.stmini.core.engine.prompt.PromptConverters
 import com.stmini.core.engine.reasoning.ReasoningParser
 import com.stmini.core.engine.regex.RegexApplyOptions
 import com.stmini.core.engine.regex.RegexPlacement
@@ -49,6 +50,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicReference
@@ -85,14 +87,16 @@ class ChatFacadeImpl(
 
     private enum class TerminalState { COMPLETED, FAILED, CANCELLED }
     private data class ActiveGeneration(val requestId: String, val terminal: AtomicReference<TerminalState?> = AtomicReference(null), var job: Job? = null)
-    private data class PromptBuild(val assembled: AssembledPrompt, val worldbookIds: List<WorldbookId>, val character: CharacterDetail?, val speaker: CharacterDetail?)
+    private data class PromptBuild(val assembled: AssembledPrompt, val worldbookIds: List<WorldbookId>, val character: CharacterDetail?, val speaker: CharacterDetail?, val squashSystemMessages: Boolean)
 
     private fun chatMutex(chatId: ChatId): Mutex = chatMutexes.computeIfAbsent(chatId) { Mutex() }
     private suspend fun reserveGeneration(chatId: ChatId): ActiveGeneration? = activeMutex.withLock {
         if (active.containsKey(chatId)) null else ActiveGeneration(ids.nextId("generation")).also { active[chatId] = it }
     }
-    private suspend fun releaseReservation(chatId: ChatId, generation: ActiveGeneration) = activeMutex.withLock {
-        if (active[chatId] === generation) active.remove(chatId)
+    private suspend fun releaseReservation(chatId: ChatId, generation: ActiveGeneration) = withContext(NonCancellable) {
+        activeMutex.withLock {
+            if (active[chatId] === generation) active.remove(chatId)
+        }
     }
     private fun updateActiveSession(chatId: ChatId, snapshot: ChatSessionSnapshot) {
         if (_activeSession.value?.summary?.id == chatId) _activeSession.value = snapshot
@@ -158,27 +162,39 @@ class ChatFacadeImpl(
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val existing = current.messages.firstOrNull { it.extra.root.jsonObject["clientMessageId"]?.jsonPrimitive?.contentOrNull == clientMessageId }
         if (existing != null) return@withLock DomainResult.Ok(existing.id)
-        val generation = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
-        val message = ChatMessage.of(MessageId(ids.nextId("message")), "user", "You", null, text, listOf(text), 0, false, clock.nowEpochMs(), RawJsonDocument.fromJsonObject(buildJsonObject { put("clientMessageId", JsonPrimitive(clientMessageId)) }))
-        val saved = saveSnapshot(current, current.messages + message)
-        if (saved is DomainResult.Err) { releaseReservation(chatId, generation); return@withLock saved }
-        val snapshot = (saved as DomainResult.Ok).value
-        updateActiveSession(chatId, snapshot)
-        launchGeneration(chatId, snapshot, null, generation)
-        DomainResult.Ok(message.id)
+        val reserved = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
+        var handedOff = false
+        try {
+            val message = ChatMessage.of(MessageId(ids.nextId("message")), "user", "You", null, text, listOf(text), 0, false, clock.nowEpochMs(), RawJsonDocument.fromJsonObject(buildJsonObject { put("clientMessageId", JsonPrimitive(clientMessageId)) }))
+            val saved = saveSnapshot(current, current.messages + message)
+            if (saved is DomainResult.Err) return@withLock saved
+            val snapshot = (saved as DomainResult.Ok).value
+            updateActiveSession(chatId, snapshot)
+            launchGeneration(chatId, snapshot, null, reserved)
+            handedOff = true
+            DomainResult.Ok(message.id)
+        } finally {
+            if (!handedOff) releaseReservation(chatId, reserved)
+        }
     }
 
     override suspend fun regenerate(chatId: ChatId, messageId: MessageId?): DomainResult<Unit> = chatMutex(chatId).withLock {
-        val generation = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
-        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> { releaseReservation(chatId, generation); return@withLock result }; is DomainResult.Ok -> result.value }
-        val target = messageId?.let { id -> current.messages.firstOrNull { it.id == id } } ?: current.messages.lastOrNull { it.role.equals("assistant", true) }
-            ?: run { releaseReservation(chatId, generation); return@withLock DomainResult.Err(DomainError.NotFound("message", messageId?.value ?: "last", "Assistant message not found")) }
-        val snapshotResult = saveSnapshot(current, current.messages.take(current.messages.indexOf(target)))
-        if (snapshotResult is DomainResult.Err) { releaseReservation(chatId, generation); return@withLock snapshotResult }
-        val snapshot = (snapshotResult as DomainResult.Ok).value
-        updateActiveSession(chatId, snapshot)
-        launchGeneration(chatId, snapshot, target.speakerCharacterId ?: snapshot.summary.characterId, generation)
-        DomainResult.Ok(Unit)
+        val reserved = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
+        var handedOff = false
+        try {
+            val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+            val target = messageId?.let { id -> current.messages.firstOrNull { it.id == id } } ?: current.messages.lastOrNull { it.role.equals("assistant", true) }
+                ?: return@withLock DomainResult.Err(DomainError.NotFound("message", messageId?.value ?: "last", "Assistant message not found"))
+            val snapshotResult = saveSnapshot(current, current.messages.take(current.messages.indexOf(target)))
+            if (snapshotResult is DomainResult.Err) return@withLock snapshotResult
+            val snapshot = (snapshotResult as DomainResult.Ok).value
+            updateActiveSession(chatId, snapshot)
+            launchGeneration(chatId, snapshot, target.speakerCharacterId ?: snapshot.summary.characterId, reserved)
+            handedOff = true
+            DomainResult.Ok(Unit)
+        } finally {
+            if (!handedOff) releaseReservation(chatId, reserved)
+        }
     }
 
     override suspend fun swipeMessage(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -234,9 +250,15 @@ class ChatFacadeImpl(
         }
         val selected = forcedSpeakerId?.let { listOf(it.value) } ?: groupActivator.select(members, current.messages.map { GroupMessage(it.speakerCharacterId?.value, it.text, it.role.equals("user", true), it.isSystem) }, current.messages.lastOrNull()?.text.orEmpty(), GroupSettings(group.summary.activationStrategy.toEngineStrategy(), group.disabledMemberIds.map { it.value }.toSet(), group.allowSelfResponses))
         val speaker = selected.firstOrNull()?.let(::CharacterId) ?: return@withLock DomainResult.Err(DomainError.Validation("no_group_speaker", "No group member can speak"))
-        val generation = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
-        launchGeneration(chatId, current, speaker, generation)
-        DomainResult.Ok(Unit)
+        val reserved = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
+        var handedOff = false
+        try {
+            launchGeneration(chatId, current, speaker, reserved)
+            handedOff = true
+            DomainResult.Ok(Unit)
+        } finally {
+            if (!handedOff) releaseReservation(chatId, reserved)
+        }
     }
 
     override suspend fun bindSessionResources(chatId: ChatId, baseRevision: Long, personaId: OptionalField<PersonaId?>, worldbookIds: OptionalField<List<WorldbookId>>): DomainResult<ChatSessionSnapshot> = chatMutex(chatId).withLock {
@@ -297,7 +319,12 @@ class ChatFacadeImpl(
             val raw = StringBuilder()
             val thinking = StringBuilder()
             var lastPublish = 0L
-            val requestedMessages = built.assembled.messages.map { it.toLlmMessage() }
+            val requestedPrompt = if (built.squashSystemMessages) {
+                PromptConverters.squashSystemMessages(built.assembled.messages)
+            } else {
+                built.assembled.messages
+            }
+            val requestedMessages = requestedPrompt.map { it.toLlmMessage() }
             llm.stream(plan, LlmRequest.of(chatId.value, requestedMessages, SamplingConfig.of(), true)).collect { event ->
                 when (event) {
                     is LlmStreamEvent.TextDelta -> raw.append(event.text)
@@ -409,7 +436,7 @@ class ChatFacadeImpl(
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "")
         val assembled = promptManager.assemble(preset, inputs)
-        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker))
+        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true))
     }
 
     private fun presetWithMacros(preset: OpenAiPreset, macro: (String) -> String): OpenAiPreset = preset.copy(

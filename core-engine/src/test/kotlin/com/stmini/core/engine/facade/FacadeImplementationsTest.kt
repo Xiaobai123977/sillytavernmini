@@ -60,6 +60,7 @@ private class TestSettings : SettingsRepository {
     override val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
     override val activeWorldbookState: StateFlow<ActiveWorldbookState> = _worldbooks.asStateFlow()
     override val activePresetId: StateFlow<PresetId?> = _preset.asStateFlow()
+    fun configureActivePreset(id: PresetId?) { _preset.value = id }
     override suspend fun patchSettings(patch: FieldPatch) = DomainResult.Ok(_settings.value)
     override suspend fun setGlobalWorldbookEnabled(id: WorldbookId, enabled: Boolean, baseRevision: Long) = DomainResult.Ok(_worldbooks.value)
     override suspend fun setCharacterWorldbookBindings(characterId: CharacterId, worldbookIds: List<WorldbookId>, baseRevision: Long) = DomainResult.Ok(_worldbooks.value)
@@ -105,7 +106,22 @@ private class TestChatRepository : ChatRepository {
     override suspend fun listPage(page: PageRequest, characterId: CharacterId?, groupId: GroupId?) = DomainResult.Ok(PageResult.of(records.values.map { it.summary }, null, records.size))
     override suspend fun get(id: ChatId) = records[id]?.let { DomainResult.Ok(it) } ?: DomainResult.Err(DomainError.NotFound("chat", id.value, "missing"))
     var failNextSave = false
+    var throwOnNextSave: Throwable? = null
+    var saveEntered: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var blockNextSave: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?, forceOverwrite: Boolean): DomainResult<ChatSessionSnapshot> {
+        saveEntered?.let { entered ->
+            saveEntered = null
+            entered.complete(Unit)
+        }
+        blockNextSave?.let { gate ->
+            blockNextSave = null
+            gate.await()
+        }
+        throwOnNextSave?.let { failure ->
+            throwOnNextSave = null
+            throw failure
+        }
         if (failNextSave) {
             failNextSave = false
             return DomainResult.Err(DomainError.IntegrityFailed("save_failed", "forced save failure"))
@@ -184,6 +200,81 @@ class FacadeImplementationsTest {
         val id = CharacterId("character-1")
         val summary = CharacterSummary.of(id, "Ada", "creator", emptyList(), CardContainerFormat.JSON, CardSpecVersion.V3, true, false, 0, 0)
         return CharacterDetail.of(summary, "{{char}} knows magic", "curious", "scenario", "Hello", emptyList(), "", "", "", null, RawJsonDocument.fromJsonString("{\"spec\":\"chara_card_v3\",\"data\":{\"name\":\"Ada\",\"description\":\"{{char}} knows magic\",\"first_mes\":\"Hello\"}}"))
+    }
+
+    private fun historyPreset(squashSystemMessages: Boolean): PresetDetail {
+        val id = PresetId("preset-${if (squashSystemMessages) "squash" else "keep"}")
+        val summary = PresetSummary(id, "History preset", PresetKind.OPENAI, true, 0, 0)
+        val raw = """{"prompts":[{"identifier":"chatHistory","name":"Chat History","role":"system","content":"","marker":true,"system_prompt":true}],"prompt_order":[{"character_id":100001,"order":[{"identifier":"chatHistory","enabled":true}]}],"squash_system_messages":$squashSystemMessages}"""
+        return PresetDetail(summary, RawJsonDocument.fromJsonString(raw))
+    }
+
+    @Test
+    fun `active OpenAI preset controls adjacent unnamed system message squashing`() = runBlocking {
+        for (squash in listOf(true, false)) {
+            val character = character()
+            val chats = TestChatRepository()
+            val preset = historyPreset(squash)
+            val settings = TestSettings().also { it.configureActivePreset(preset.summary.id) }
+            val client = TestLlmClient()
+            val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(preset), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, settings, TestResolver(), client, TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+            val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+            val first = ChatMessage.of(MessageId("system-first-$squash"), "system", "", null, "First private instruction", listOf("First private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
+            val second = ChatMessage.of(MessageId("system-second-$squash"), "system", "", null, "Second private instruction", listOf("Second private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
+            assertTrue(chats.save(ChatSessionSnapshot.of(session.summary, listOf(first, second), null, emptyList()), session.summary.revision) is DomainResult.Ok)
+            val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+            assertTrue(facade.sendUserMessage(session.summary.id, "Question", "squash-$squash") is DomainResult.Ok)
+            withTimeout(2000) { completed.await() }
+            val systemMessages = client.lastRequest!!.messages.filter { it.role == "system" }
+            if (squash) {
+                assertEquals(1, systemMessages.size)
+                assertEquals("First private instruction\nSecond private instruction", systemMessages.single().content)
+            } else {
+                assertEquals(2, systemMessages.size)
+                assertEquals(listOf("First private instruction", "Second private instruction"), systemMessages.map { it.content })
+            }
+        }
+    }
+
+    @Test
+    fun `cancelled send during snapshot save releases generation reservation`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        chats.saveEntered = entered
+        chats.blockNextSave = kotlinx.coroutines.CompletableDeferred()
+        val cancelled = async { facade.sendUserMessage(session.summary.id, "cancelled", "cancelled-save") }
+        withTimeout(2000) { entered.await() }
+        cancelled.cancelAndJoin()
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val recovered = facade.sendUserMessage(session.summary.id, "recovered", "recovered-save")
+        assertTrue(recovered is DomainResult.Ok)
+        withTimeout(2000) { completed.await() }
+    }
+
+    @Test
+    fun `snapshot save exception during regenerate releases generation reservation`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val firstCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.sendUserMessage(session.summary.id, "first", "first-save") is DomainResult.Ok)
+        withTimeout(2000) { firstCompleted.await() }
+        val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last { it.role == "assistant" }
+        chats.throwOnNextSave = IllegalStateException("forced snapshot exception")
+        var threw = false
+        try {
+            facade.regenerate(session.summary.id, assistant.id)
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+        assertTrue(threw)
+        val secondCompleted = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
+        withTimeout(2000) { secondCompleted.await() }
     }
 
     @Test
@@ -463,10 +554,11 @@ class FacadeImplementationsTest {
     }
 }
 
-private class TestPresetRepository : PresetRepository {
-    override val presets = MutableStateFlow<List<PresetSummary>>(emptyList())
-    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(emptyList<PresetSummary>(), null, 0))
-    override suspend fun get(id: PresetId) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
+private class TestPresetRepository(private val detail: PresetDetail? = null) : PresetRepository {
+    override val presets = MutableStateFlow<List<PresetSummary>>(detail?.let { listOf(it.summary) }.orEmpty())
+    override suspend fun listPage(page: PageRequest) = DomainResult.Ok(PageResult.of(presets.value, null, presets.value.size))
+    override suspend fun get(id: PresetId) = detail?.takeIf { it.summary.id == id }?.let { DomainResult.Ok(it) }
+        ?: DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
     override suspend fun create(name: String, kind: PresetKind) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun importJson(rawJson: String, kind: PresetKind) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun exportJson(id: PresetId) = DomainResult.Err(DomainError.NotFound("preset", id.value, "missing"))
