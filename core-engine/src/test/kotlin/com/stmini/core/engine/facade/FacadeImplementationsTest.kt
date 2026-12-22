@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import com.stmini.core.engine.memory.ChatMemoryHook
 import kotlinx.coroutines.runBlocking as runBlockingUnbounded
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeout
@@ -355,6 +356,52 @@ class FacadeImplementationsTest {
         assertTrue(facade.deleteMessage(session.summary.id, regeneratedAssistant.id) is DomainResult.Ok)
         val fork = facade.forkBranch(session.summary.id, sent.value, "branch")
         assertTrue(fork is DomainResult.Ok)
+    }
+
+    @Test
+    fun `memory recall is injected and post-turn hook failure does not break completion`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        var recalled = false
+        var distilled = false
+        val hook = object : ChatMemoryHook {
+            override suspend fun recallContext(chatId: ChatId, characterId: CharacterId?, query: String): DomainResult<String> {
+                recalled = true
+                return DomainResult.Ok("Remember that the user likes tea")
+            }
+            override suspend fun onTurnCompleted(chatId: ChatId, characterId: CharacterId?, snapshot: ChatSessionSnapshot): DomainResult<Unit> {
+                distilled = true
+                error("simulated distillation failure")
+            }
+        }
+        val llm = TestLlmClient()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), llm, TestClock, TestIds(), CoroutineScope(Dispatchers.Default), memoryHook = hook)
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
+        assertTrue(facade.sendUserMessage(session.summary.id, "What do I like?", "memory-recall") is DomainResult.Ok)
+        withTimeout(2000) { completed.await() }
+        assertTrue(recalled)
+        assertTrue(distilled)
+        assertTrue(llm.lastRequest!!.messages.any { it.content.contains("Remember that the user likes tea") })
+        assertTrue(facade.streamState.value is GenerationStreamState.Completed)
+    }
+
+    @Test
+    fun `memory recall exceptions leave normal generation uninterrupted`() = runBlocking {
+        val character = character()
+        val chats = TestChatRepository()
+        val hook = object : ChatMemoryHook {
+            override suspend fun recallContext(chatId: ChatId, characterId: CharacterId?, query: String): DomainResult<String> = error("recall unavailable")
+            override suspend fun onTurnCompleted(chatId: ChatId, characterId: CharacterId?, snapshot: ChatSessionSnapshot) = DomainResult.Ok(Unit)
+        }
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default), memoryHook = hook)
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
+        assertTrue(facade.sendUserMessage(session.summary.id, "Hello", "memory-failure") is DomainResult.Ok)
+        withTimeout(2000) { completed.await() }
+        assertTrue(facade.streamState.value is GenerationStreamState.Completed)
     }
 
     @Test
