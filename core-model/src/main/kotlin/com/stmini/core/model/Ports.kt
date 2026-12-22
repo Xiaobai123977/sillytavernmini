@@ -163,6 +163,10 @@ interface ScopedVariableRepository {
 
 interface ExtensionDocumentStore {
     suspend fun read(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<RawJsonDocument?>
+    suspend fun readSnapshot(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<ExtensionDocumentSnapshot> = when (val result = read(extensionId, namespace, scopeEpoch)) {
+        is DomainResult.Err -> result
+        is DomainResult.Ok -> DomainResult.Ok(ExtensionDocumentSnapshot(result.value, scopeEpoch, 0L))
+    }
     suspend fun write(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument): DomainResult<VariableCommitResult>
     suspend fun delete(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long): DomainResult<VariableCommitResult>
 }

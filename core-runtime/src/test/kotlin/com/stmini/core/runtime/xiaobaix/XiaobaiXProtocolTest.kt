@@ -3,6 +3,7 @@ package com.stmini.core.runtime.xiaobaix
 import com.stmini.core.model.*
 import com.stmini.core.runtime.ExtensionDocumentStoreImpl
 import com.stmini.core.runtime.ScopedVariableRepositoryImpl
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -56,8 +57,15 @@ class XiaobaiXProtocolTest {
         assertTrue(events.zipWithNext().all { (a, b) -> a.order < b.order })
         assertTrue(events.any { it.condition?.contains("声望.混乱") == true }, events.map { it.condition }.toString())
         val eventValues = mapOf("声望.混乱" to JsonPrimitive(100), "声望.秩序" to JsonPrimitive(20), "可攻略.角色列表" to JsonArray(emptyList()))
-        val evaluated = engine.evaluate(events, eventValues::get)
+        val evaluated = engine.evaluate(events) { path ->
+            eventValues[path] ?: if (path.contains("角色列表")) JsonArray(emptyList()) else JsonPrimitive(20)
+        }
         assertTrue(evaluated is DomainResult.Ok<*>, evaluated.toString())
+        val parsedEvents = events
+        val winners = (evaluated as DomainResult.Ok).value
+        assertEquals(parsedEvents.blocks[1].events[1].actions["display"], winners.first { it.event.blockIndex == 1 }.display)
+        assertEquals(parsedEvents.blocks[3].events[2].actions["display"], winners.first { it.event.blockIndex == 3 }.display)
+        assertTrue(winners.none { it.event.blockIndex == 3 && it.event.id != parsedEvents.blocks[3].events[2].id })
         val unsupportedAction = engine.evaluate(listOf(VareventEngine.EventDescriptor(0, "x", null, emptyList(), mapOf("js_execute" to "run()"), "js_execute: run()"))) { null }
         assertTrue(unsupportedAction is DomainResult.Err && unsupportedAction.error.code == "varevent_unsupported_action")
 
@@ -114,6 +122,29 @@ class XiaobaiXProtocolTest {
         assertEquals(1, bridge.unregisterFrame("frame"))
     }
 
+    @Test fun contextBridgeCancelsInflightDrainAcrossUnregisterAndReregistration() = run {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val delivered = mutableListOf<XiaobaiContextBridge.ContextEvent>()
+        val bridge = XiaobaiContextBridge(maxPendingPerFrame = 8) { _, event ->
+            entered.complete(Unit)
+            release.await()
+            delivered += event
+        }
+        bridge.registerFrame("frame", 20)
+        assertTrue(bridge.publish("frame", 20, "message_updated"))
+        assertTrue(bridge.publish("frame", 20, "variables_updated"))
+        val draining = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).async { bridge.markReady("frame", 20) }
+        entered.await()
+        assertEquals(1, bridge.pendingCount("frame", 20))
+        assertEquals(1, bridge.unregisterFrame("frame"))
+        bridge.registerFrame("frame", 20)
+        release.complete(Unit)
+        draining.await()
+        assertTrue(delivered.isEmpty())
+        assertEquals(0, bridge.pendingCount("frame", 20))
+    }
+
     @Test fun stateNamespacesStayIsolatedAndExcludedRoutesReturnUnsupported() = run {
         val repo = ScopedVariableRepositoryImpl()
         val docs = ExtensionDocumentStoreImpl()
@@ -135,13 +166,25 @@ class XiaobaiXProtocolTest {
         assertEquals("true", ((storedRaw["unknown"] as JsonObject)["keep"]).toString())
         assertEquals("2", (((storedRaw[XiaobaiStateService.STATE2_NAMESPACE] as JsonObject)["state"] as JsonObject)["n"]).toString())
 
-        val router = XiaobaiXRouter()
         val auth = BridgeAuthContext.of("proxy", "r", "f", "token", "null")
-        listOf("ebook", "xiaobai_os", "assistant_agent", "cloud_tasks").forEach { feature ->
-            val request = BridgeRequestEnvelope.of("q-$feature", "f", "xiaobaix.$feature.open", 4, 0, RawJsonDocument.empty(), runtimeId = "r")
-            val response = router.route(auth, request)
-            assertEquals("capability_unsupported", response.errorCode)
-            assertTrue(response.errorMessage.orEmpty().contains(feature))
+        val routerHandlers = mutableMapOf<String, suspend (BridgeRequestEnvelope) -> DomainResult<RawJsonDocument>>()
+        listOf("context", "worldbook", "generate", "state", "varevent").forEach { tail ->
+            routerHandlers["xiaobai.$tail"] = { DomainResult.Ok(RawJsonDocument.fromJsonString("{\"method\":\"$tail\"}")) }
+        }
+        val router = XiaobaiXRouter(routerHandlers)
+        listOf("xiaobai", "xiaobaix").forEach { prefix ->
+            listOf("context", "worldbook", "generate", "state", "varevent").forEach { tail ->
+                val request = BridgeRequestEnvelope.of("q-$prefix-$tail", "f", "$prefix.$tail", 4, 0, RawJsonDocument.empty(), runtimeId = "r")
+                assertEquals(BridgeResponseStatus.OK, router.route(auth, request).status)
+            }
+        }
+        listOf("xiaobai", "xiaobaix").forEach { prefix ->
+            listOf("ebook", "xiaobai_os", "assistant_agent", "cloud_tasks").forEach { feature ->
+                val request = BridgeRequestEnvelope.of("q-$prefix-$feature", "f", "$prefix.$feature.open", 4, 0, RawJsonDocument.empty(), runtimeId = "r")
+                val response = router.route(auth, request)
+                assertEquals("capability_unsupported", response.errorCode)
+                assertTrue(response.errorMessage.orEmpty().contains(feature))
+            }
         }
         val unbound = XiaobaiCallGenerateBridge({ 4 }).callGenerate(4, JsonPrimitive("request"))
         assertTrue(unbound is DomainResult.Err && unbound.error is CapabilityUnsupportedError)

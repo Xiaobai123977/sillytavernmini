@@ -104,7 +104,7 @@ class TavernChatMessageService(
                 else -> "assistant"
             }
             val info = listOf(input.extra)
-            ChatMessage.of(id, role, name, null, input.message, listOf(input.message), 0, hidden, System.currentTimeMillis(), input.extra, listOf(input.data), info, hidden)
+            ChatMessage.of(id, role, name, null, input.message, listOf(input.message), 0, role == "system", System.currentTimeMillis(), input.extra, listOf(input.data), info, input.isHidden)
         }
         result.addAll(destination, created)
         val next = current.withMessages(result)
@@ -238,13 +238,14 @@ class TavernChatMessageService(
         if (count == 0) return null
         val value = raw.trim().lowercase()
         fun normalize(number: Int): Int = if (number < 0) count + number else number
-        val pieces = value.split('-')
         val result = when {
             value == "latest" -> count - 1 to count - 1
-            pieces.size == 1 -> normalize(pieces[0].toIntOrNull() ?: return null) to normalize(pieces[0].toIntOrNull() ?: return null)
-            pieces.size == 3 && pieces[0].isEmpty() -> normalize(-pieces[1].toInt()) to normalize(-pieces[2].toInt())
-            pieces.size == 2 -> normalize(pieces[0].toIntOrNull() ?: return null) to normalize(pieces[1].toIntOrNull() ?: return null)
-            else -> return null
+            else -> {
+                val match = Regex("^(-?\\d+)(?:-(-?\\d+))?$").matchEntire(value) ?: return null
+                val start = match.groupValues[1].toIntOrNull() ?: return null
+                val end = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: start
+                normalize(start) to normalize(end)
+            }
         }
         val start = result.first.coerceIn(0, count - 1)
         val end = result.second.coerceIn(0, count - 1)

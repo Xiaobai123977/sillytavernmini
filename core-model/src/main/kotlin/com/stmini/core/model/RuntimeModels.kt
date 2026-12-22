@@ -37,6 +37,8 @@ sealed interface MessageIndexTarget {
 }
 
 data class VariableSnapshot(val scopeKey: ScopeKey, val scopeEpoch: Long, val revision: Long, val data: RawJsonDocument)
+data class ExtensionDocumentSnapshot(val document: RawJsonDocument?, val scopeEpoch: Long, val revision: Long)
+
 sealed interface VariableCommitResult {
     data class Committed(val snapshot: VariableSnapshot) : VariableCommitResult
     data class Conflict(val current: VariableSnapshot) : VariableCommitResult

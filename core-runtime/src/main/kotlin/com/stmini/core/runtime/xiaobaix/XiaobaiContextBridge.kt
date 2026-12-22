@@ -1,89 +1,156 @@
 package com.stmini.core.runtime.xiaobaix
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 
 /** Per-frame readiness and bounded FIFO delivery for XiaobaiX iframe context events. */
 class XiaobaiContextBridge(
     private val maxPendingPerFrame: Int = 128,
-    private val deliver: (frameId: String, event: ContextEvent) -> Unit,
+    private val deliver: suspend (frameId: String, event: ContextEvent) -> Unit,
 ) {
     init { require(maxPendingPerFrame > 0) }
 
     data class ContextEvent(val name: String, val payload: Map<String, String> = emptyMap(), val sequence: Long = 0)
     private data class Key(val frameId: String, val epoch: Long)
-    private data class FrameState(var ready: Boolean = false, var recreating: Boolean = false, var draining: Boolean = false, val pending: ArrayDeque<ContextEvent> = ArrayDeque())
+    private class FrameState(
+        var generation: Long,
+        var ready: Boolean = false,
+        var recreating: Boolean = false,
+        var draining: Boolean = false,
+        var active: Boolean = true,
+        var job: Job? = null,
+        val pending: ArrayDeque<ContextEvent> = ArrayDeque(),
+    )
     private val lock = Any()
     private val frames = mutableMapOf<Key, FrameState>()
+    private val drainScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var nextSequence = 1L
+    private var nextGeneration = 1L
 
-    fun registerFrame(frameId: String, scopeEpoch: Long, recreating: Boolean = false): Unit = synchronized(lock) {
-        frames[Key(frameId, scopeEpoch)] = FrameState(ready = false, recreating = recreating)
-        Unit
+    fun registerFrame(frameId: String, scopeEpoch: Long, recreating: Boolean = false): Unit {
+        val key = Key(frameId, scopeEpoch)
+        val old = synchronized(lock) {
+            frames.put(key, FrameState(nextGeneration++, recreating = recreating))
+        }
+        old?.let {
+            synchronized(lock) { it.active = false }
+            it.job?.cancel()
+        }
     }
 
-    fun markRecreating(frameId: String, scopeEpoch: Long): Unit = synchronized(lock) {
-        frames.getOrPut(Key(frameId, scopeEpoch)) { FrameState() }.apply { ready = false; recreating = true }
-        Unit
+    fun markRecreating(frameId: String, scopeEpoch: Long): Unit {
+        val job = synchronized(lock) {
+            val state = frames[Key(frameId, scopeEpoch)] ?: return@synchronized null
+            state.generation = nextGeneration++
+            state.ready = false
+            state.recreating = true
+            state.job.also { state.job = null; state.draining = false }
+        }
+        job?.cancel()
     }
 
     /** Returns false when no frame is registered or the bounded queue is full. */
-    fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap()): Boolean {
+    suspend fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap()): Boolean {
         require(name in EVENT_NAMES) { "Unsupported XiaobaiX context event '$name'" }
         val key = Key(frameId, scopeEpoch)
-        synchronized(lock) {
+        val job = synchronized(lock) {
             val state = frames[key] ?: return false
-            val event = ContextEvent(name, LinkedHashMap(payload), nextSequence++)
-            if (state.pending.size >= maxPendingPerFrame) return false
-            state.pending.addLast(event)
-            if (!state.ready || state.recreating || state.draining) return true
-            state.draining = true
+            if (!state.active || state.pending.size >= maxPendingPerFrame) return false
+            state.pending.addLast(ContextEvent(name, LinkedHashMap(payload), nextSequence++))
+            if (!state.ready || state.recreating || state.draining) return@synchronized null
+            startDrainLocked(key, state)
         }
-        drain(key)
+        job?.join()
         return true
     }
 
-    fun markReady(frameId: String, scopeEpoch: Long): Int {
+    suspend fun markReady(frameId: String, scopeEpoch: Long): Int {
         val key = Key(frameId, scopeEpoch)
-        val count = synchronized(lock) {
+        val result = synchronized(lock) {
             val state = frames[key] ?: return 0
+            if (!state.active) return 0
             state.ready = true
             state.recreating = false
             if (state.draining) return 0
-            state.draining = true
-            state.pending.size
+            val count = state.pending.size
+            count to startDrainLocked(key, state)
         }
-        drain(key)
-        return count
+        result.second.join()
+        return result.first
     }
 
-    private fun drain(key: Key) {
+    private fun startDrainLocked(key: Key, state: FrameState): Job {
+        state.draining = true
+        val generation = state.generation
+        val job = drainScope.launch(start = CoroutineStart.LAZY) { drain(key, state, generation) }
+        state.job = job
+        job.start()
+        return job
+    }
+
+    private suspend fun drain(key: Key, expectedState: FrameState, generation: Long) {
         try {
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val event = synchronized(lock) {
-                    val state = frames[key] ?: return
-                    if (!state.ready || state.recreating) return
-                    state.pending.pollFirst() ?: run { state.draining = false; return }
+                    val state = frames[key]
+                    if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
+                    state.pending.pollFirst() ?: run { state.draining = false; state.job = null; return }
+                }
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) {
+                    val state = frames[key]
+                    if (state !== expectedState || state.generation != generation || !state.active || !state.ready || state.recreating) return
                 }
                 deliver(key.frameId, event)
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) {
+                    val state = frames[key]
+                    if (state !== expectedState || state.generation != generation || !state.active) return
+                }
             }
         } finally {
-            val shouldResume = synchronized(lock) {
-                val state = frames[key] ?: return
-                state.draining = false
-                if (state.ready && !state.recreating && state.pending.isNotEmpty()) { state.draining = true; true } else false
+            val active = currentCoroutineContext().isActive
+            val restart = synchronized(lock) {
+                val state = frames[key]
+                if (state !== expectedState || state.generation != generation) false
+                else {
+                    state.draining = false
+                    state.job = null
+                    active && state.active && state.ready && !state.recreating && state.pending.isNotEmpty()
+                }
             }
-            if (shouldResume) drain(key)
+            if (restart) {
+                synchronized(lock) {
+                    val state = frames[key]
+                    if (state === expectedState && state.generation == generation && !state.draining) startDrainLocked(key, state)
+                }
+            }
         }
     }
 
-    fun revokeEpoch(scopeEpoch: Long): Int = synchronized(lock) {
-        val keys = frames.keys.filter { it.epoch == scopeEpoch }
-        keys.sumOf { frames.remove(it)?.pending?.size ?: 0 }
+    fun revokeEpoch(scopeEpoch: Long): Int {
+        val removed = synchronized(lock) {
+            frames.keys.filter { it.epoch == scopeEpoch }.mapNotNull { key -> frames.remove(key)?.also { it.active = false } }
+        }
+        removed.forEach { it.job?.cancel() }
+        return removed.sumOf { it.pending.size }
     }
 
-    fun unregisterFrame(frameId: String): Int = synchronized(lock) {
-        val keys = frames.keys.filter { it.frameId == frameId }
-        keys.sumOf { frames.remove(it)?.pending?.size ?: 0 }
+    fun unregisterFrame(frameId: String): Int {
+        val removed = synchronized(lock) {
+            frames.keys.filter { it.frameId == frameId }.mapNotNull { key -> frames.remove(key)?.also { it.active = false } }
+        }
+        removed.forEach { it.job?.cancel() }
+        return removed.sumOf { it.pending.size }
     }
 
     fun pendingCount(frameId: String, scopeEpoch: Long): Int = synchronized(lock) { frames[Key(frameId, scopeEpoch)]?.pending?.size ?: 0 }

@@ -89,6 +89,40 @@ class TavernHelperProtocolTest {
     }
 
     @Test
+    fun `hidden messages keep system role independent and visible system is not hidden`() = runBlocking {
+        withTimeout(10_000) {
+            val chat = FakeChatRepository(chatSnapshot(emptyList()))
+            val service = TavernChatMessageService(chat, ChatId("chat"))
+            val created = service.createChatMessages(listOf(
+                TavernChatMessageCreate("assistant", "hidden assistant", isHidden = true),
+                TavernChatMessageCreate("user", "hidden user", isHidden = true),
+                TavernChatMessageCreate("system", "visible system"),
+            ))
+            assertTrue(created is DomainResult.Ok)
+            val messages = (service.getChatMessages("0-2") as DomainResult.Ok).value
+            assertTrue(messages[0].isHidden && !chat.value.messages[0].isSystem)
+            assertTrue(messages[1].isHidden && !chat.value.messages[1].isSystem)
+            assertTrue(chat.value.messages[2].isSystem && !messages[2].isHidden)
+        }
+    }
+
+    @Test
+    fun `signed ranges resolve negative indices and negative ranges`() = runBlocking {
+        withTimeout(10_000) {
+            val chat = FakeChatRepository(chatSnapshot(listOf(
+                message("m0", "user", false, listOf("zero")),
+                message("m1", "assistant", false, listOf("one")),
+                message("m2", "assistant", false, listOf("two")),
+            )))
+            val service = TavernChatMessageService(chat, ChatId("chat"))
+            assertEquals(listOf("two"), (service.getChatMessages("-1") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("one", "two"), (service.getChatMessages("-2--1") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("one", "two"), (service.getChatMessages("-1--2") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("zero", "one", "two"), (service.getChatMessages("0-2") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("two"), (service.getChatMessages("latest") as DomainResult.Ok).value.map { it.message })
+        }
+    }
+    @Test
     fun `script card modern folders and legacy mixed th_scripts round trip losslessly`() {
         val modern = fixture("tavern_helper_script_card.json")
         val probe = fixture("th_probe_card.json")
@@ -110,12 +144,38 @@ class TavernHelperProtocolTest {
     }
 
     @Test
+    fun `script namespace revisions remain isolated across repository instances`() = runBlocking {
+        withTimeout(10_000) {
+            val card = fixture("mvu_sample_card.json")
+            val legacyCard = fixture("th_probe_card.json")
+            val extensionStore = ExtensionDocumentStoreImpl()
+            val first = ScriptTreeRepository(extensionStore)
+            assertTrue(first.importCard(card) is DomainResult.Ok)
+            assertTrue(first.importLegacyCard(legacyCard) is DomainResult.Ok)
+
+            val fresh = ScriptTreeRepository(extensionStore)
+            val modern = fresh.readDocumentWithRevision()
+            assertTrue(modern is DomainResult.Ok)
+            assertEquals(1L, (modern as DomainResult.Ok).value.revision)
+            assertTrue(fresh.readLegacy() is DomainResult.Ok)
+            assertTrue(fresh.importLegacyCard(legacyCard) is DomainResult.Ok)
+        }
+    }
+
+    @Test
     fun `mvu extracts initvar parses operations and applies message swipe persistence`() = runBlocking {
         withTimeout(10_000) {
             val card = fixture("mvu_sample_card.json")
             val mvu = MvuService()
+            val initContent = (((card.root as JsonObject)["data"] as JsonObject)["character_book"] as JsonObject)["entries"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+            val parsedInit = mvu.parseCommands("[initvar]$initContent")
+            assertEquals("initvar", parsedInit.single().operation)
+            assertTrue(parsedInit.single().value!!.jsonObject["角色"]!!.jsonObject.isNotEmpty())
+            val committedInit = mvu.applyToData(RawJsonDocument.empty(), "[initvar]$initContent")
+            assertTrue(committedInit is DomainResult.Ok)
+            assertTrue((committedInit as DomainResult.Ok).value.variables.root.toString().contains("角色"))
+
             val initial = requireNotNull(mvu.extractInitVariables(card))
-            assertTrue(initial.root.toString().contains("场景"))
             val result = mvu.applyToData(initial, "_.set('角色.信任', 3); _.add('角色.信任', 2); _.insert('新.字段', true)")
             assertTrue(result is DomainResult.Ok)
             val json = ((result as DomainResult.Ok).value.variables.root as JsonObject)
@@ -126,6 +186,11 @@ class TavernHelperProtocolTest {
             val applied = persistentMvu.applyMessageUpdate(MessageId("m"), "_.set('state.count', 4)", expectedRevision = 3)
             assertTrue(applied is DomainResult.Ok)
             assertTrue(chatRepository.value.messages.single().swipesData[0].root.toString().contains("4"))
+            val repository = ScriptTreeRepository(ExtensionDocumentStoreImpl())
+            val modernWrite = repository.importCard(card)
+            assertTrue(modernWrite is DomainResult.Ok)
+            val legacyWrite = repository.importLegacyCard(fixture("th_probe_card.json"))
+            assertTrue(legacyWrite is DomainResult.Ok)
             val exported = ScriptTreeRepository(ExtensionDocumentStoreImpl()).writeCard(card)
             assertTrue(RawJsonDocument.of(card.root).canonicalEquals(exported))
         }

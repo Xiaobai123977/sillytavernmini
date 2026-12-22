@@ -6,6 +6,7 @@ import kotlinx.serialization.json.*
 /** A legacy th_scripts item keeps its original string/object representation. */
 data class LegacyTavernScript(val name: String?, val script: String, val raw: RawJsonDocument, val wasString: Boolean)
 data class ScriptTreeSnapshot(val trees: List<RawJsonDocument>, val legacy: List<LegacyTavernScript>)
+data class ScriptTreeDocumentSnapshot(val document: RawJsonDocument, val revision: Long)
 
 /** Lossless repository for the modern tavern_helper namespace and legacy th_scripts namespace. */
 class ScriptTreeRepository(
@@ -14,12 +15,22 @@ class ScriptTreeRepository(
     private val namespace: String = "character",
     private val scopeEpoch: Long = 0L,
 ) {
-    private var revision: Long = 0L
+    private val revisions = mutableMapOf<String, Long>()
 
-    suspend fun readDocument(): DomainResult<RawJsonDocument> {
-        return when (val result = store.read(extensionId, namespace, scopeEpoch)) {
+    suspend fun readDocumentWithRevision(): DomainResult<ScriptTreeDocumentSnapshot> = readNamespaceSnapshot(namespace)
+
+    suspend fun readDocument(): DomainResult<RawJsonDocument> = when (val result = readDocumentWithRevision()) {
+        is DomainResult.Err -> result
+        is DomainResult.Ok -> DomainResult.Ok(result.value.document)
+    }
+
+    private suspend fun readNamespaceSnapshot(name: String): DomainResult<ScriptTreeDocumentSnapshot> {
+        return when (val result = store.readSnapshot(extensionId, name, scopeEpoch)) {
             is DomainResult.Err -> result
-            is DomainResult.Ok -> DomainResult.Ok(result.value ?: RawJsonDocument.empty())
+            is DomainResult.Ok -> {
+                revisions[name] = result.value.revision
+                DomainResult.Ok(ScriptTreeDocumentSnapshot(result.value.document ?: RawJsonDocument.empty(), result.value.revision))
+            }
         }
     }
 
@@ -53,7 +64,7 @@ class ScriptTreeRepository(
         return writeDocument(RawJsonDocument.of(root.withField("scripts", changed)), baseRevision)
     }
 
-    suspend fun importCard(card: RawJsonDocument, baseRevision: Long = revision): DomainResult<VariableCommitResult> {
+    suspend fun importCard(card: RawJsonDocument, baseRevision: Long = Long.MIN_VALUE): DomainResult<VariableCommitResult> {
         val extension = extensionObject(card)?.get("tavern_helper") as? JsonObject ?: JsonObject(emptyMap())
         return writeDocument(RawJsonDocument.of(extension), baseRevision)
     }
@@ -94,15 +105,15 @@ class ScriptTreeRepository(
         return if (root.containsKey("data")) RawJsonDocument.of(root.withField("data", nextData)) else RawJsonDocument.of(nextData)
     }
 
-    suspend fun importLegacyCard(card: RawJsonDocument, baseRevision: Long = revision): DomainResult<VariableCommitResult> {
+    suspend fun importLegacyCard(card: RawJsonDocument, baseRevision: Long = Long.MIN_VALUE): DomainResult<VariableCommitResult> {
         val legacy = readCard(card).legacy
         return writeNamespace("th_scripts", JsonArray(legacy.map { if (it.wasString) JsonPrimitive(it.script) else it.raw.root }), baseRevision)
     }
 
     suspend fun readLegacy(): DomainResult<List<LegacyTavernScript>> {
-        val document = when (val result = store.read(extensionId, "th_scripts", scopeEpoch)) {
+        val document = when (val result = readNamespaceSnapshot("th_scripts")) {
             is DomainResult.Err -> return result
-            is DomainResult.Ok -> result.value ?: RawJsonDocument.empty()
+            is DomainResult.Ok -> result.value.document
         }
         val array = document.root as? JsonArray ?: return DomainResult.Ok(emptyList())
         return DomainResult.Ok(array.map { element -> decodeLegacy(element) })
@@ -131,13 +142,21 @@ class ScriptTreeRepository(
         writeNamespace(namespace, document.root, baseRevision)
 
     private suspend fun writeNamespace(name: String, document: JsonElement, baseRevision: Long): DomainResult<VariableCommitResult> {
-        if (baseRevision != revision) {
+        val current = when (val result = readNamespaceSnapshot(name)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        val expectedRevision = if (baseRevision == Long.MIN_VALUE) current.revision else baseRevision
+        if (expectedRevision != current.revision) {
             return DomainResult.Err(DomainError.Conflict.of("script_tree", "$extensionId/$name", setOf("baseRevision"), "Script document revision changed"))
         }
-        val result = store.write(extensionId, name, scopeEpoch, baseRevision, RawJsonDocument.of(document))
+        val result = store.write(extensionId, name, scopeEpoch, expectedRevision, RawJsonDocument.of(document))
         if (result is DomainResult.Ok) {
-            val committed = result.value
-            if (committed is VariableCommitResult.Committed) revision = committed.snapshot.revision
+            when (val committed = result.value) {
+                is VariableCommitResult.Committed -> revisions[name] = committed.snapshot.revision
+                is VariableCommitResult.Conflict -> revisions[name] = committed.current.revision
+                is VariableCommitResult.ExpiredEpoch -> Unit
+            }
         }
         return result
     }

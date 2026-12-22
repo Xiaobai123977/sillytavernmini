@@ -13,11 +13,18 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
     private val cells = mutableMapOf<Key, Cell>()
     private val epochs = mutableMapOf<Key, Long>()
 
-    override suspend fun read(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<RawJsonDocument?> = mutex.withLock {
+    override suspend fun read(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<RawJsonDocument?> =
+        when (val result = readSnapshot(extensionId, namespace, scopeEpoch)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(result.value.document)
+        }
+
+    override suspend fun readSnapshot(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<ExtensionDocumentSnapshot> = mutex.withLock {
         val key = Key(extensionId, namespace)
         val epoch = epochs[key] ?: scopeEpoch.also { epochs[key] = it }
         if (scopeEpoch != epoch) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", "$extensionId/$namespace", setOf("scopeEpoch"), "Scope epoch expired"))
-        DomainResult.Ok(cells[key]?.document)
+        val cell = cells[key]
+        DomainResult.Ok(ExtensionDocumentSnapshot(cell?.document, epoch, cell?.revision ?: 0L))
     }
 
     override suspend fun write(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument): DomainResult<VariableCommitResult> = mutex.withLock {

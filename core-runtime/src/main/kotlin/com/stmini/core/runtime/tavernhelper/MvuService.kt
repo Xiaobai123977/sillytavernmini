@@ -24,8 +24,12 @@ class MvuService(
 
     fun parseCommands(message: String): List<MvuCommand> {
         val commands = mutableListOf<MvuCommand>()
-        val init = Regex("\\[initvar\\]\\s*(\\{[\\s\\S]*?\\})", RegexOption.IGNORE_CASE).find(message)
-        if (init != null) commands += MvuCommand("initvar", "", parseLooseJson(init.groupValues[1]), init.value)
+        val initStart = Regex("\\[initvar\\]", RegexOption.IGNORE_CASE).find(message)?.range?.last?.plus(1)
+        val initObject = initStart?.let { extractJsonObject(message, it) }
+        if (initObject != null) {
+            val markerStart = initStart
+            commands += MvuCommand("initvar", "", parseLooseJson(initObject), message.substring(markerStart, markerStart + initObject.length).trim())
+        }
         val pattern = Regex("_\\.(set|insert|remove|assign|add)\\s*\\(", RegexOption.IGNORE_CASE)
         var searchFrom = 0
         while (true) {
@@ -119,9 +123,33 @@ class MvuService(
             .mapNotNull { it as? JsonObject }
             .firstOrNull { it["comment"]?.jsonPrimitive?.contentOrNull?.startsWith("[initvar]", true) == true }
             ?.get("content")?.jsonPrimitive?.contentOrNull
-            ?.let { content -> Regex("\\{[\\s\\S]*\\}").find(content)?.value ?: content }
+            ?.let { content -> extractJsonObject(content, 0) ?: content }
             ?.let(::parseLooseJson)
             ?.let(RawJsonDocument::of)
+    }
+
+    private fun extractJsonObject(text: String, startAt: Int): String? {
+        val open = text.indexOf('{', startAt)
+        if (open < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in open until text.length) {
+            val char = text[index]
+            if (inString) {
+                if (escaped) escaped = false
+                else if (char == '\\') escaped = true
+                else if (char == '"') inString = false
+            } else when (char) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(open, index + 1)
+                }
+            }
+        }
+        return null
     }
 
     private fun matchingParen(text: String, open: Int): Int {

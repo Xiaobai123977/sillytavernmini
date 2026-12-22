@@ -25,10 +25,11 @@ class XiaobaiXRouter(
             val error = CapabilityUnsupportedError(excluded, "Permanently excluded XiaobaiX capability: $excluded")
             return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED, errorCode = error.code, errorMessage = error.message)
         }
-        if (method !in ALLOWED_METHODS && ALLOWED_METHODS.none { method.startsWith("$it.") }) {
+        if (methodTail !in ALLOWED_METHODS && ALLOWED_METHODS.none { methodTail.startsWith("$it.") }) {
             return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED, errorCode = "capability_unsupported", errorMessage = "Unsupported XiaobaiX method: ${request.method}")
         }
-        val handler = handlers[method] ?: return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED,
+        val canonicalMethod = "xiaobai.$methodTail"
+        val handler = handlers[method] ?: handlers[canonicalMethod] ?: return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED,
             errorCode = "capability_unsupported", errorMessage = "No XiaobaiX handler is bound for ${request.method}")
         return when (val result = handler(request)) {
             is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, payload = result.value)
@@ -38,7 +39,7 @@ class XiaobaiXRouter(
     }
 
     companion object {
-        private val ALLOWED_METHODS = setOf("xiaobai.context", "xiaobai.worldbook", "xiaobai.generate", "xiaobai.state", "xiaobai.varevent")
+        private val ALLOWED_METHODS = setOf("context", "worldbook", "generate", "state", "varevent")
         private val EXCLUDED = setOf("ebook", "xiaobai_os", "assistant_agent", "cloud_tasks")
     }
 }

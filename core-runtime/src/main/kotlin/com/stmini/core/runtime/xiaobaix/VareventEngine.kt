@@ -15,15 +15,24 @@ class VareventEngine {
         val variableTargets: List<String>,
         val actions: Map<String, String>,
         val rawPayload: String,
+        val blockIndex: Int = 0,
     )
+    data class VareventBlock(val events: List<EventDescriptor>)
+    class ParsedVarevents internal constructor(val blocks: List<VareventBlock>) : AbstractList<EventDescriptor>() {
+        private val flattened = blocks.flatMap { it.events }
+        override val size: Int get() = flattened.size
+        override fun get(index: Int): EventDescriptor = flattened[index]
+    }
     data class Evaluation(val event: EventDescriptor, val matched: Boolean, val display: String?)
 
-    fun parse(source: String): List<EventDescriptor> {
+    fun parse(source: String): ParsedVarevents {
         val blocks = Regex("<varevent\\b[^>]*>([\\s\\S]*?)</varevent>", RegexOption.IGNORE_CASE).findAll(source)
-        val output = mutableListOf<EventDescriptor>()
-        blocks.forEach { block ->
+        val output = mutableListOf<VareventBlock>()
+        var order = 0
+        blocks.forEachIndexed { blockIndex, block ->
             val body = block.groupValues[1]
             val sections = Regex("(?m)^\\s*\\[event\\.([^]]+)]\\s*$").findAll(body).toList()
+            val events = mutableListOf<EventDescriptor>()
             sections.forEachIndexed { index, heading ->
                 val start = heading.range.last + 1
                 val end = sections.getOrNull(index + 1)?.range?.first ?: body.length
@@ -37,24 +46,48 @@ class VareventEngine {
                         fields[key] = unquote(value)
                     }
                 }
-                val targets = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)").findAll(fields["condition"].orEmpty()).map { it.groupValues[1] }.distinct().toList()
-                output += EventDescriptor(output.size, heading.groupValues[1], fields["condition"], targets,
-                    fields.filterKeys { it !in setOf("condition", "once", "trigger") }, raw)
+                val targets = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)")
+                    .findAll(fields["condition"].orEmpty()).map { it.groupValues[1] }.distinct().toList()
+                events += EventDescriptor(order++, heading.groupValues[1], fields["condition"], targets,
+                    fields.filterKeys { it !in setOf("condition", "once", "trigger") }, raw, blockIndex)
             }
+            output += VareventBlock(events)
         }
-        return output
+        return ParsedVarevents(output)
     }
 
-    fun evaluate(events: List<EventDescriptor>, readPath: (String) -> JsonElement?): DomainResult<List<Evaluation>> {
+    fun evaluate(events: ParsedVarevents, readPath: (String) -> JsonElement?): DomainResult<List<Evaluation>> =
+        evaluateBlocks(events.blocks, readPath)
+
+    fun evaluate(events: List<EventDescriptor>, readPath: (String) -> JsonElement?): DomainResult<List<Evaluation>> =
+        evaluateBlocks(listOf(VareventBlock(events)), readPath)
+
+    private fun evaluateBlocks(blocks: List<VareventBlock>, readPath: (String) -> JsonElement?): DomainResult<List<Evaluation>> {
         val result = mutableListOf<Evaluation>()
-        for (event in events) {
-            val condition = event.condition
-            val matched = if (condition.isNullOrBlank()) true else try { ConditionParser(condition, readPath).parse() }
-            catch (error: UnsupportedOperationException) { return DomainResult.Err(DomainError.Validation("varevent_unsupported_condition", error.message ?: "Unsupported varevent condition")) }
-            catch (error: IllegalArgumentException) { return DomainResult.Err(DomainError.Validation("varevent_invalid_condition", error.message ?: "Invalid varevent condition")) }
-            val unknown = event.actions.keys - setOf("display")
-            if (unknown.isNotEmpty()) return DomainResult.Err(DomainError.Validation("varevent_unsupported_action", "Unsupported varevent action(s): ${unknown.joinToString()}"))
-            result += Evaluation(event, matched, if (matched) event.actions["display"] else null)
+        for (block in blocks) {
+            block.events.forEach { event ->
+                val unknown = event.actions.keys - setOf("display")
+                if (unknown.isNotEmpty()) {
+                    return DomainResult.Err(DomainError.Validation(
+                        "varevent_unsupported_action",
+                        "Unsupported varevent action(s): ${unknown.joinToString()}",
+                    ))
+                }
+            }
+            for (event in block.events.asReversed()) {
+                val condition = event.condition
+                val matched = if (condition.isNullOrBlank()) true else try {
+                    ConditionParser(condition, readPath).parse()
+                } catch (error: UnsupportedOperationException) {
+                    return DomainResult.Err(DomainError.Validation("varevent_unsupported_condition", error.message ?: "Unsupported varevent condition"))
+                } catch (error: IllegalArgumentException) {
+                    return DomainResult.Err(DomainError.Validation("varevent_invalid_condition", error.message ?: "Invalid varevent condition"))
+                }
+                if (matched) {
+                    result += Evaluation(event, true, event.actions["display"])
+                    break
+                }
+            }
         }
         return DomainResult.Ok(result)
     }
