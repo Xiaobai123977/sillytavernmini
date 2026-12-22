@@ -1,0 +1,50 @@
+package com.stmini.core.llm
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.net.InetAddress
+import org.junit.jupiter.api.function.Executable
+
+class PrivateRequestFilterTest {
+    @Test fun allowsDirectPrivateIpOnlyWhenWhitelisted() {
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(allowedRanges = listOf("127.0.0.0/8")))
+        filter.checkAddress("127.0.0.1")
+        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable { PrivateRequestFilter().checkAddress("127.0.0.1") })
+    }
+
+    @Test fun resolvesAndBlocksPrivateDnsAnswers() {
+        val filter = PrivateRequestFilter()
+        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable {
+            filter.checkResolved("example.com", listOf(InetAddress.getByName("192.168.1.8")))
+        })
+    }
+
+    @Test fun acceptsPublicResolvedAddressAndUsesResolvedSet() {
+        val filter = PrivateRequestFilter()
+        val address = InetAddress.getByName("93.184.216.34")
+        assertEquals(listOf(address), filter.checkResolved("example.com", listOf(address)))
+    }
+
+    @Test fun unresolvedHostsFollowPolicy() {
+        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable {
+            PrivateRequestFilter().checkResolved("missing-host.local", emptyList())
+        })
+        PrivateRequestFilter(PrivateRequestFilter.Policy(allowUnresolvedHosts = true)).checkResolved("missing-host.local", emptyList())
+    }
+
+    @Test fun detectsIpv4RangesCgnatAndMappedIpv6() {
+        val filter = PrivateRequestFilter()
+        listOf("10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "127.0.0.1", "::1", "fc00::1", "fe80::1", "::ffff:192.168.1.1").forEach {
+            assertTrue(filter.isPrivate(it), it)
+        }
+        assertFalse(filter.isPrivate("93.184.216.34"))
+        assertFalse(filter.isPrivate("2001:4860:4860::8888"))
+    }
+
+    @Test fun strictAgentIgnoresWhitelistAndProxyDelegationIsExplicit() {
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(allowedRanges = listOf("127.0.0.0/8")))
+        filter.checkAddress("127.0.0.1")
+        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable { filter.checkAddress("127.0.0.1", strict = true) })
+        assertTrue(PrivateRequestFilter(PrivateRequestFilter.Policy(requestProxyEnabled = true)).policy.requestProxyEnabled)
+    }
+}
