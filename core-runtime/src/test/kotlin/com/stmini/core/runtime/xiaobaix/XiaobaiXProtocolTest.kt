@@ -1,0 +1,159 @@
+package com.stmini.core.runtime.xiaobaix
+
+import com.stmini.core.model.*
+import com.stmini.core.runtime.ExtensionDocumentStoreImpl
+import com.stmini.core.runtime.ScopedVariableRepositoryImpl
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+
+class XiaobaiXProtocolTest {
+    private fun fixture(name: String): RawJsonDocument = checkNotNull(javaClass.getResourceAsStream("/test_cards/$name"))
+        .bufferedReader().use { RawJsonDocument.fromJsonString(it.readText()) }
+
+    private fun strings(element: kotlinx.serialization.json.JsonElement): List<String> = when (element) {
+        is JsonPrimitive -> if (element.isString) listOf(element.content) else emptyList()
+        is JsonObject -> element.values.flatMap(::strings)
+        is JsonArray -> element.flatMap(::strings)
+        kotlinx.serialization.json.JsonNull -> emptyList()
+    }
+
+    private fun assertIsOk(result: DomainResult<*>) { assertTrue(result is DomainResult.Ok<*>) }
+
+    private fun run(block: suspend () -> Unit) = runBlocking { withTimeout(10_000) { block() } }
+
+    @Test fun chicagoWorldbookRoundTripsAndExposesRealVareventsAndMacros() = run {
+        val card = fixture("xiaobaix_chicago_world.json")
+        val bridge = XiaobaiWorldbookBridge(object : WorldbookRepository {
+            override val worldbooks = kotlinx.coroutines.flow.MutableStateFlow(emptyList<WorldbookSummary>())
+            override suspend fun listPage(page: PageRequest) = error("unused")
+            override suspend fun get(id: WorldbookId) = error("unused")
+            override suspend fun create(name: String) = error("unused")
+            override suspend fun importJson(rawJson: String, nameHint: String?) = error("unused")
+            override suspend fun exportJson(id: WorldbookId) = error("unused")
+            override suspend fun patch(id: WorldbookId, patch: FieldPatch) = error("unused")
+            override suspend fun delete(id: WorldbookId) = error("unused")
+        })
+        val document = (bridge.decode(card.root.toString()) as DomainResult.Ok).value
+        assertTrue(document.entriesAreObject)
+        assertTrue(document.entries.isNotEmpty())
+        assertEquals(card.root.toString(), document.raw.root.toString())
+        val changed = bridge.replaceEntry(document, 0, document.entries.first() as JsonObject) as DomainResult.Ok
+        assertTrue(document.raw.canonicalEquals(changed.value))
+        assertEquals((card.root as JsonObject)["originalData"], (changed.value.root as JsonObject)["originalData"])
+
+        val allText = strings(card.root).joinToString("\n")
+        assertTrue(allText.contains("{{xbgetvar::"))
+        val engine = VareventEngine()
+        val events = engine.parse(allText)
+        assertTrue(events.size >= 10, "real fixture varevents should all be kept in order")
+        assertTrue(events.zipWithNext().all { (a, b) -> a.order < b.order })
+        assertTrue(events.any { it.condition?.contains("声望.混乱") == true }, events.map { it.condition }.toString())
+        val eventValues = mapOf("声望.混乱" to JsonPrimitive(100), "声望.秩序" to JsonPrimitive(20), "可攻略.角色列表" to JsonArray(emptyList()))
+        val evaluated = engine.evaluate(events, eventValues::get)
+        assertTrue(evaluated is DomainResult.Ok<*>, evaluated.toString())
+        val unsupportedAction = engine.evaluate(listOf(VareventEngine.EventDescriptor(0, "x", null, emptyList(), mapOf("js_execute" to "run()"), "js_execute: run()"))) { null }
+        assertTrue(unsupportedAction is DomainResult.Err && unsupportedAction.error.code == "varevent_unsupported_action")
+
+        val rawState = XiaobaiVarResolver.parseYaml("""状态栏:
+  声望:
+    秩序: 25
+  roster:
+    - 名字: Ada
+      统计: [ignored]""")
+        assertNotNull(rawState)
+        val variableRepo = ScopedVariableRepositoryImpl()
+        val scope = ScopeKey.of(VariableScopeKind.CHAT, chatId = ChatId("fixture-chat"))
+        variableRepo.write(scope, 1, 0, RawJsonDocument.of(checkNotNull(rawState)))
+        val resolver = XiaobaiVarResolver(variableRepo)
+        assertEquals("25", (resolver.xbgetvar(scope, 1, "状态栏.声望.秩序") as DomainResult.Ok).value)
+        assertEquals("Ada", (resolver.xbgetvar(scope, 1, "状态栏.roster[0].名字") as DomainResult.Ok).value)
+        val yaml = (resolver.xbgetvarYaml(scope, 1, "状态栏.roster") as DomainResult.Ok).value
+        val indexedYaml = (resolver.xbgetvarYaml(scope, 1, "状态栏.roster", true) as DomainResult.Ok).value
+        assertTrue(yaml.contains("名字: Ada"))
+        assertTrue(indexedYaml.contains("# [0]"))
+        assertEquals("", (resolver.xbgetvar(scope, 1, "状态栏.unknown") as DomainResult.Ok).value)
+        val expanded = (resolver.replaceMacros(scope, 1, "order={{xbgetvar::状态栏.声望.秩序}} yaml={{xbgetvar_yaml::状态栏.roster}} idx={{xbgetvar_yaml_idx::状态栏.roster}}") as DomainResult.Ok).value
+        assertTrue(expanded.contains("order=25") && expanded.contains("名字: Ada") && expanded.contains("# [0]"))
+    }
+
+    @Test fun worldSimulatorCardSelectsInteractiveFrameAndRespectsExternalLinkPolicy() {
+        val text = strings(fixture("world_simulator_render_card.json").root).joinToString("\n")
+        val decisionEngine = HtmlRenderDecisionEngine()
+        val manifest = CapabilityManifest.of(CapabilityLevel.L2, setOf("html_script"))
+        val interactive = decisionEngine.decide(text, manifest, BridgeSecurityPolicy.of(allowExternalHttps = true))
+        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, interactive.mode)
+        val blocked = decisionEngine.decide("<html><script>run()</script><a href=\"https://outside.example/path\">go</a></html>", manifest, BridgeSecurityPolicy.of())
+        assertEquals(HtmlRenderDecisionEngine.RenderMode.STATIC_HTML, blocked.mode)
+        assertTrue(blocked.reasons.any { it.contains("blocked") })
+        assertEquals(HtmlRenderDecisionEngine.RenderMode.MARKDOWN, decisionEngine.decide("**plain**", manifest, BridgeSecurityPolicy.of()).mode)
+    }
+
+    @Test fun contextBridgeFifoAndEpochFrameCleanup() = run {
+        val delivered = mutableListOf<XiaobaiContextBridge.ContextEvent>()
+        val bridge = XiaobaiContextBridge(maxPendingPerFrame = 8) { _, event -> delivered += event }
+        bridge.registerFrame("frame", 10)
+        val names = listOf("chat_created", "chat_branched", "chat_deleted", "message_swiped", "message_updated", "variables_updated")
+        names.forEach { assertTrue(bridge.publish("frame", 10, it)) }
+        assertEquals(6, bridge.markReady("frame", 10))
+        assertEquals(names, delivered.map { it.name })
+        assertTrue(delivered.zipWithNext().all { (a, b) -> a.sequence < b.sequence })
+
+        bridge.registerFrame("frame", 11, recreating = true)
+        bridge.publish("frame", 11, "message_updated")
+        assertEquals(1, bridge.revokeEpoch(11))
+        assertEquals(0, bridge.pendingCount("frame", 11))
+        bridge.registerFrame("frame", 12)
+        bridge.publish("frame", 12, "chat_deleted")
+        assertEquals(1, bridge.unregisterFrame("frame"))
+    }
+
+    @Test fun stateNamespacesStayIsolatedAndExcludedRoutesReturnUnsupported() = run {
+        val repo = ScopedVariableRepositoryImpl()
+        val docs = ExtensionDocumentStoreImpl()
+        val state = XiaobaiStateService(docs, repo)
+        val scope = ScopeKey.of(VariableScopeKind.CHAT, chatId = ChatId("state-chat"))
+        val seed = RawJsonDocument.fromJsonString("""{"opaque":{"keep":true},"LittleWhiteBox_state2":{"v":2},"lwb-state3":{"v":3}}""")
+        repo.write(scope, 4, 0, seed)
+        val next2 = state.writeState(scope, 4, XiaobaiStateService.STATE2_NAMESPACE, JsonObject(mapOf("v" to JsonPrimitive(20))), 1)
+        assertTrue(next2 is DomainResult.Ok<*>)
+        val reread = (repo.read(scope, 4) as DomainResult.Ok).value.data.root as JsonObject
+        assertEquals("3", (reread["lwb-state3"] as JsonObject)["v"].toString())
+        assertEquals("true", ((reread["opaque"] as JsonObject)["keep"]).toString())
+
+        val docsSeed = RawJsonDocument.fromJsonString("""{"unknown":{"keep":true},"other":{"sibling":7}}""")
+        assertIsOk(docs.writeRaw("extension", 4, docsSeed))
+        assertIsOk(state.writeNamespace("extension", XiaobaiStateService.STATE2_NAMESPACE, 4, 0, RawJsonDocument.fromJsonString("""{"state":{"n":2}}""")))
+        val storedRaw = (docs.readRaw("extension", 4) as DomainResult.Ok).value.root as JsonObject
+        assertEquals("7", (storedRaw["other"] as JsonObject)["sibling"].toString())
+        assertEquals("true", ((storedRaw["unknown"] as JsonObject)["keep"]).toString())
+        assertEquals("2", (((storedRaw[XiaobaiStateService.STATE2_NAMESPACE] as JsonObject)["state"] as JsonObject)["n"]).toString())
+
+        val router = XiaobaiXRouter()
+        val auth = BridgeAuthContext.of("proxy", "r", "f", "token", "null")
+        listOf("ebook", "xiaobai_os", "assistant_agent", "cloud_tasks").forEach { feature ->
+            val request = BridgeRequestEnvelope.of("q-$feature", "f", "xiaobaix.$feature.open", 4, 0, RawJsonDocument.empty(), runtimeId = "r")
+            val response = router.route(auth, request)
+            assertEquals("capability_unsupported", response.errorCode)
+            assertTrue(response.errorMessage.orEmpty().contains(feature))
+        }
+        val unbound = XiaobaiCallGenerateBridge({ 4 }).callGenerate(4, JsonPrimitive("request"))
+        assertTrue(unbound is DomainResult.Err && unbound.error is CapabilityUnsupportedError)
+        var epoch = 4L
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val generator = XiaobaiCallGenerateBridge({ epoch }) { _, _ -> entered.complete(Unit); release.await(); JsonPrimitive("late") }
+        val pending = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).async { generator.callGenerate(4, JsonPrimitive("request")) }
+        entered.await()
+        epoch = 5L
+        release.complete(Unit)
+        val late = pending.await()
+        assertTrue(late is DomainResult.Err && late.error is DomainError.Cancelled)
+    }
+}
