@@ -93,14 +93,19 @@ class BridgeRequestEnvelope private constructor(
 
 class BridgeAuthContext private constructor(
     val windowProxyId: String, val runtimeId: String, val frameId: String, val frameToken: String,
-    val sourceOrigin: String, val tokenGeneration: Long,
+    val sourceOrigin: String, val tokenGeneration: Long, val authMode: OriginAuthMode,
 ) {
     companion object {
         fun of(windowProxyId: String, runtimeId: String, frameId: String, frameToken: String,
-               sourceOrigin: String, tokenGeneration: Long = 1): BridgeAuthContext {
+               sourceOrigin: String, tokenGeneration: Long = 1,
+               authMode: OriginAuthMode = if (sourceOrigin == "null") OriginAuthMode.OPAQUE_WINDOW_PROXY else OriginAuthMode.STANDARD_ORIGIN): BridgeAuthContext {
             require(windowProxyId.isNotBlank() && runtimeId.isNotBlank() && frameId.isNotBlank() && frameToken.isNotBlank())
             require(tokenGeneration > 0)
-            return BridgeAuthContext(windowProxyId, runtimeId, frameId, frameToken, normalizeOrigin(sourceOrigin), tokenGeneration)
+            val normalized = normalizeOrigin(sourceOrigin)
+            require((normalized == "null") == (authMode == OriginAuthMode.OPAQUE_WINDOW_PROXY)) {
+                "Opaque origins require OPAQUE_WINDOW_PROXY and standard origins require STANDARD_ORIGIN"
+            }
+            return BridgeAuthContext(windowProxyId, runtimeId, frameId, frameToken, normalized, tokenGeneration, authMode)
         }
     }
 }

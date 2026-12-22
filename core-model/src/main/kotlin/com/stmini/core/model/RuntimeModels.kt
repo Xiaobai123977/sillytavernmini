@@ -128,6 +128,7 @@ fun MessageIndexTarget.resolveIndex(messages: List<ChatMessage>): Int? = when (t
 }
 
 /** Legacy count-only resolver retained for source compatibility. */
+@Deprecated("Use resolveIndex(messages: List<ChatMessage>) instead")
 fun MessageIndexTarget.resolveIndex(messageCount: Int): Int? = when (this) {
     MessageIndexTarget.LatestNonSystem -> null
     is MessageIndexTarget.NumericIndex -> if (index < 0) messageCount + index else index

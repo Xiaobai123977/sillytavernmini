@@ -149,9 +149,10 @@ interface WebViewBridgePort {
     suspend fun registerFrame(spec: FrameRegistration): DomainResult<FrameHandle>
     suspend fun unregisterFrame(frameId: String): DomainResult<Unit>
     suspend fun revokeEpoch(scopeEpoch: Long): DomainResult<Unit>
-    suspend fun handleRawMessage(frameId: String, frameToken: String, sourceOrigin: String, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope
-    suspend fun handleAuthenticatedMessage(auth: BridgeAuthContext, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope =
-        handleRawMessage(auth.frameId, auth.frameToken, auth.sourceOrigin, rawUtf8Bytes)
+    @Deprecated("Use handleAuthenticatedMessage(auth, rawUtf8Bytes) instead")
+    suspend fun handleRawMessage(frameId: String, frameToken: String, sourceOrigin: String, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope =
+        throw UnsupportedOperationException("Authenticated bridge context is required")
+    suspend fun handleAuthenticatedMessage(auth: BridgeAuthContext, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope
 }
 
 interface ScopedVariableRepository {
@@ -173,12 +174,23 @@ interface ExtensionApprovalStore {
     suspend fun listPending(): DomainResult<List<ExtensionApprovalRequest>>
     suspend fun listPersisted(): DomainResult<List<ExtensionApprovalRequest>>
     suspend fun resolve(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long, resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest>
+    /** Expires all pending requests and approved requests with persist=false for this epoch. Persisted grants survive. */
     suspend fun revokeEpoch(scopeEpoch: Long, revokedAtEpochMs: Long): DomainResult<Int>
+    /** Explicitly revokes one durable user grant after an atomic revision check. */
+    suspend fun revokePersistedGrant(requestId: String, expectedRevision: Long, revokedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest>
     suspend fun delete(requestId: String): DomainResult<Unit>
 }
 
+/** A model-bound result guarantees every vector has the declared identity dimensions. */
+class EmbeddingBatch private constructor(val identity: EmbeddingModelIdentity, vectors: List<EmbeddingVector>) {
+    val vectors: List<EmbeddingVector> = freezeList(vectors.map { it.validateAgainst(identity) })
+    companion object {
+        fun of(identity: EmbeddingModelIdentity, vectors: List<EmbeddingVector>) = EmbeddingBatch(identity, vectors)
+    }
+}
+
 interface EmbeddingClient {
-    suspend fun embed(texts: List<String>): DomainResult<List<EmbeddingVector>>
+    suspend fun embed(texts: List<String>, identity: EmbeddingModelIdentity): DomainResult<EmbeddingBatch>
 }
 
 interface MemoryStore {
@@ -192,12 +204,17 @@ interface MemoryStore {
     suspend fun getCheckpoint(chatId: ChatId): DomainResult<MemoryCheckpoint?>
     suspend fun saveCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint>
     suspend fun commitCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint>
-    suspend fun commitDistillation(profile: RecallProfile, expectedProfileVersion: Long?, expectedAtoms: List<RecallAtom>, upsertAtoms: List<RecallAtom>, deleteAtomIds: List<String>, checkpoint: MemoryCheckpoint, expectedCheckpointRevision: Long?): DomainResult<MemoryCheckpoint>
+    /** Atom/profile/checkpoint writes and optional global writes are one durable transaction with expectedGlobalVersion checked when globalProfile is supplied. */
+    suspend fun commitDistillation(profile: RecallProfile, expectedProfileVersion: Long?, expectedAtoms: List<RecallAtom>, upsertAtoms: List<RecallAtom>, deleteAtomIds: List<String>, checkpoint: MemoryCheckpoint, expectedCheckpointRevision: Long?, globalProfile: RecallProfile? = null, expectedGlobalVersion: Long? = null, globalUpsertAtoms: List<RecallAtom> = emptyList(), globalDeleteAtomIds: Set<String> = emptySet()): DomainResult<MemoryCheckpoint>
     suspend fun clearHistory(chatId: ChatId): DomainResult<Unit>
     suspend fun deleteScope(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<Unit>
-    /** Branching or deleting a chat must clear checkpoint cursors in the same durable transaction. */
-    suspend fun invalidateCheckpoint(chatId: ChatId, nowEpochMs: Long): DomainResult<Unit>
     suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T>
+}
+
+/** Implementations execute chat mutation and checkpoint cursor invalidation together in one durable asset transaction. */
+interface ChatMemoryAtomicCoordinator : AssetTransactionRunner {
+    suspend fun deleteChatAndClearMemory(chatId: ChatId): DomainResult<Unit>
+    suspend fun forkChatAndInvalidateMemory(sourceChatId: ChatId, targetSnapshot: ChatSessionSnapshot): DomainResult<ChatSessionSnapshot>
 }
 
 class ScriptCommandContext private constructor(

@@ -179,7 +179,20 @@ class ExtensionApprovalRequest private constructor(
     }
     fun approve(persist: Boolean, resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.APPROVED, persist, resolvedAtEpochMs)
     fun deny(resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.DENIED, false, resolvedAtEpochMs)
-    fun expire(resolvedAtEpochMs: Long) = transition(ExtensionApprovalStatus.EXPIRED, false, resolvedAtEpochMs)
+    fun expire(resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
+        if (status != ExtensionApprovalStatus.PENDING && !(status == ExtensionApprovalStatus.APPROVED && !persist)) {
+            return DomainResult.Err(DomainError.Conflict.of("extension_approval", requestId,
+                setOf("status", "revision"), "Only pending or non-persisted approvals can expire"))
+        }
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+            scopeEpoch, ExtensionApprovalStatus.EXPIRED, revision + 1, false, resolvedAtEpochMs))
+    }
+    fun revokePersistedGrant(resolvedAtEpochMs: Long): DomainResult<ExtensionApprovalRequest> {
+        if (status != ExtensionApprovalStatus.APPROVED || !persist) return DomainResult.Err(
+            DomainError.Conflict.of("extension_approval", requestId, setOf("status", "revision"), "Approval is not a persisted grant"))
+        return DomainResult.Ok(ExtensionApprovalRequest(requestId, frameId, capability, summary, createdAtEpochMs,
+            scopeEpoch, ExtensionApprovalStatus.EXPIRED, revision + 1, false, resolvedAtEpochMs))
+    }
     companion object {
         fun createPending(requestId: String, frameId: String, capability: String, summary: String,
                           createdAtEpochMs: Long, scopeEpoch: Long = 0): ExtensionApprovalRequest {
