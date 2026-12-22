@@ -143,6 +143,18 @@ class WorldInfoEngineTest {
         assertEquals(setOf("a", "b"), result.activated.map { it.uid }.toSet())
     }
 
+    @Test fun minActivationsRunsRecursionBeforeExpandingChatDepth() {
+        val a = entry("a", "launch", "branch")
+        val b = entry("b", "branch", "deeper branch")
+        val c = entry("c", "older_match", "older activated")
+        val result = WorldInfoEngine().activate(
+            listOf(a, b, c), listOf("launch", "message two", "older_match"),
+            settings = WorldInfoSettings(recursive = true, maxRecursionSteps = 6, minActivations = 2),
+            scanDepth = 1,
+        )
+        assertEquals(setOf("a", "b"), result.activated.map { it.uid }.toSet())
+    }
+
     @Test fun minActivationsExpandsGlobalDepthButKeepsExplicitEntryDepthBounded() {
         val bounded = entry("bounded", "older_only", "bounded", "scanDepth" to JsonPrimitive(1))
         val expanded = entry("expanded", "ancient", "expanded")
@@ -177,6 +189,25 @@ class WorldInfoEngineTest {
         val scoreA = entry("sa", "alpha", "A", "group" to JsonPrimitive("g"), "useGroupScoring" to JsonPrimitive(true))
         val scoreB = entry("sb", "alpha", "B", "group" to JsonPrimitive("g"), "useGroupScoring" to JsonPrimitive(true), "key" to JsonArray(listOf(JsonPrimitive("alpha"), JsonPrimitive("beta"))))
         assertEquals("sb", WorldInfoEngine().activate(listOf(scoreA, scoreB), listOf("alpha beta")).activated.single().uid)
+    }
+
+    @Test fun groupScoringUsesEachEntriesScanDepthAndContextFlags() {
+        val recentWinner = entry(
+            "recent", "shared", "recent", "group" to JsonPrimitive("contexts"),
+            "useGroupScoring" to JsonPrimitive(true), "scanDepth" to JsonPrimitive(1),
+            "key" to JsonArray(listOf(JsonPrimitive("shared"), JsonPrimitive("recent_mark"))),
+        )
+        val contextualWinner = entry(
+            "contextual", "shared", "contextual", "group" to JsonPrimitive("contexts"),
+            "useGroupScoring" to JsonPrimitive(true), "scanDepth" to JsonPrimitive(2),
+            "matchScenario" to JsonPrimitive(true),
+            "key" to JsonArray(listOf(JsonPrimitive("shared"), JsonPrimitive("older_mark"), JsonPrimitive("scenario_mark"))),
+        )
+        val result = WorldInfoEngine().activate(
+            listOf(recentWinner, contextualWinner), listOf("shared recent_mark", "older_mark"),
+            scanDepth = 1, scenario = "scenario_mark",
+        )
+        assertEquals(listOf("contextual"), result.activated.map { it.uid })
     }
 
     @Test fun timedEffectsPersistAcrossTurns() {

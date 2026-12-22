@@ -88,7 +88,6 @@ class WorldInfoEngine(
             val minActivationsPass = activated.size < settings.minActivations
             val globalDepth = (scanDepth.coerceAtLeast(0) + depthSkew).coerceAtMost(chat.size)
             val scanChat = chat.take(globalDepth).joinToString("\n")
-            val scanText = (listOf(scanChat) + if (recursionPass && !minActivationsPass) recurseBuffer else emptyList()).filter(String::isNotBlank).joinToString("\n")
             fun entryScanText(entry: WorldInfoEntry): String {
                 val effectiveDepth = if (entry.scanDepth == null) globalDepth else entry.scanDepth.coerceAtLeast(0).coerceAtMost(chat.size)
                 val history = chat.take(effectiveDepth).joinToString("\n")
@@ -101,7 +100,7 @@ class WorldInfoEngine(
                     if (entry.matchCreatorNotes) add(creatorNotes)
                     if (entry.matchCharacterDepthPrompt) add(characterDepthPrompt)
                     if (entry.matchAuthorsNote) add(authorsNote)
-                    if (recursionPass && !minActivationsPass && !entry.excludeRecursion) addAll(recurseBuffer)
+                    if (recursionPass && !entry.excludeRecursion) addAll(recurseBuffer)
                 }.filter(String::isNotBlank).joinToString("\n")
             }
             val candidates = ordered.filter { entry ->
@@ -143,7 +142,7 @@ class WorldInfoEngine(
                 }
                 break
             }
-            filterGroups(candidates, scanText, settings, activated.values)
+            filterGroups(candidates, ::entryScanText, settings, activated.values)
             val additions = mutableListOf<WorldInfoEntry>()
             for (entry in candidates) {
                 val id = identity(entry)
@@ -177,7 +176,7 @@ class WorldInfoEngine(
 
     private fun identity(entry: WorldInfoEntry) = "${entry.source}:${entry.uid}"
 
-    private fun filterGroups(candidates: MutableList<WorldInfoEntry>, text: String, settings: WorldInfoSettings, activated: Collection<WorldInfoEntry>) {
+    private fun filterGroups(candidates: MutableList<WorldInfoEntry>, entryScanText: (WorldInfoEntry) -> String, settings: WorldInfoSettings, activated: Collection<WorldInfoEntry>) {
         val alreadyGrouped = activated.flatMap { it.group.split(Regex(",\\s*")).filter(String::isNotBlank) }.toSet()
         candidates.removeAll { candidate -> candidate.group.split(Regex(",\\s*")).any { it.isNotBlank() && it in alreadyGrouped } }
         val groups = candidates.filter { it.group.isNotBlank() }.flatMap { e -> e.group.split(Regex(",\\s*")).filter(String::isNotBlank).map { it to e } }.groupBy({ it.first }, { it.second })
@@ -185,7 +184,11 @@ class WorldInfoEngine(
             if (members.size < 2) continue
             val scored = members.filter { it.useGroupScoring ?: settings.useGroupScoring }
             if (scored.isNotEmpty()) {
-                val scores = scored.associateWith { WorldInfoBuffer(text).matchingKeyCount(it.key, it, settings.caseSensitive, settings.matchWholeWords) + if (it.selectiveLogic == 0) WorldInfoBuffer(text).matchingKeyCount(it.secondaryKeys, it, settings.caseSensitive, settings.matchWholeWords) else 0 }
+                val scores = scored.associateWith { entry ->
+                    val buffer = WorldInfoBuffer(entryScanText(entry))
+                    buffer.matchingKeyCount(entry.key, entry, settings.caseSensitive, settings.matchWholeWords) +
+                        if (entry.selectiveLogic == 0) buffer.matchingKeyCount(entry.secondaryKeys, entry, settings.caseSensitive, settings.matchWholeWords) else 0
+                }
                 val max = scores.values.maxOrNull() ?: 0
                 candidates.removeAll { it in scored && scores.getValue(it) < max }
             }
