@@ -44,6 +44,7 @@ dependencies {
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
+    testImplementation(libs.okhttp.mockwebserver)
     testRuntimeOnly(libs.junit.platform.launcher)
     androidTestImplementation("androidx.test:runner:1.3.0")
     androidTestImplementation("junit:junit:4.13.2")

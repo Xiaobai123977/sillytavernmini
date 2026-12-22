@@ -17,6 +17,7 @@ import com.stmini.core.llm.JvmAiConfigRepository
 import com.stmini.core.llm.JvmRequestLogRepository
 import com.stmini.core.llm.ModelConfigResolverImpl
 import com.stmini.core.llm.OkHttpLlmClient
+import com.stmini.core.llm.PrivateRequestFilter
 import com.stmini.core.model.ScopeKey
 import com.stmini.core.model.VariableScopeKind
 import com.stmini.core.runtime.xiaobaix.XiaobaiStateService
@@ -55,12 +56,15 @@ import com.stmini.core.storage.repository.JvmQuickReplyRepository
 import com.stmini.core.storage.repository.JvmRegexRepository
 import com.stmini.core.storage.repository.JvmSettingsRepository
 import com.stmini.core.storage.repository.JvmWorldbookRepository
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -187,7 +191,7 @@ class StminiAppContainerTest {
                 override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
                 override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
             }
-            val container = StminiAppContainer(directory, resolver, fakeLlm)
+            val container = StminiAppContainer(directory, resolver, fakeLlm, PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
             val character = (container.characterFacade.createCharacter("Distillation test") as DomainResult.Ok).value
             val chat = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
             val message = ChatMessage.of(MessageId("distill-message"), "user", "You", null, "I like tea", listOf("I like tea"), 0, false, 10L, RawJsonDocument.empty())
@@ -200,15 +204,112 @@ class StminiAppContainerTest {
             assertTrue(hook.onTurnCompleted(persistedChat.summary.id, character.summary.id, persistedChat) is DomainResult.Ok)
             val report = container.memoryFacade.triggerCompaction("chat:${persistedChat.summary.id.value}")
             assertTrue(report is DomainResult.Ok)
-            assertTrue((report as DomainResult.Ok).value.compactedCount > 0)
-            assertNotNull(report.value.createdEntryId)
+            assertEquals(0, (report as DomainResult.Ok).value.compactedCount)
 
             val reloaded = JvmMemoryStore(container.blobStore, container.assetTransactionRunner, clock)
             val atoms = reloaded.listAtoms(MemoryScopeKind.CHAT, persistedChat.summary.id.value)
             assertTrue(atoms is DomainResult.Ok)
-            assertTrue((atoms as DomainResult.Ok).value.size >= 3)
-            assertEquals(3, generation.get())
+            assertEquals(1, (atoms as DomainResult.Ok).value.size)
+            assertEquals(1, generation.get())
         } finally {
+            directory.deleteRecursively()
+        }
+    } }
+
+    @Test
+    fun `distillation honors config intervals incremental checkpoint and snapshot conflicts`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-distill-config-").toFile()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        try {
+            val plan = GenerationPlan.of(PlanStatus.READY, listOf(ResolvedExecutionTarget.of(
+                PoolEntryId("distill-pool"), ProviderId("distill-provider"), ProviderKind.OPENAI_COMPATIBLE,
+                "https://memory.example", OpenAiWireMode.CHAT_COMPLETIONS, "memory-model", emptyMap(), emptySet(),
+                SecretMaterial.of("test"), SamplingConfig.of())), AiRoutingConfig())
+            val resolver = object : ModelConfigResolver { override suspend fun resolvePlan(request: PlanResolveRequest) = DomainResult.Ok(plan) }
+            val fake = object : LlmClient {
+                override fun stream(plan: GenerationPlan, request: LlmRequest) = flow {
+                    val call = calls.incrementAndGet()
+                    if (call == 3) { started.complete(Unit); release.await() }
+                    emit(LlmStreamEvent.TextDelta("{\"atoms\":[]}"))
+                    emit(LlmStreamEvent.Completed(ProviderId("distill-provider"), PoolEntryId("distill-pool"), "memory-model", "stop", null))
+                }
+                override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
+                override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
+            }
+            val container = StminiAppContainer(directory, resolver, fake)
+            val character = (container.characterFacade.createCharacter("Config test") as DomainResult.Ok).value
+            val created = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
+            fun message(id: String, at: Long) = ChatMessage.of(MessageId(id), "user", "You", null, id, listOf(id), 0, false, at, RawJsonDocument.empty())
+            var chat = (container.chatRepository.save(ChatSessionSnapshot.of(created.summary.copy(messageCount = 2), listOf(message("m1", 1), message("m2", 2)), created.activePersonaId, created.boundWorldbookIds), created.summary.revision) as DomainResult.Ok).value
+            val scope = "chat:${chat.summary.id.value}"
+            assertTrue(container.memoryStore.saveProfile(RecallProfile.of(scope, distillationEnabled = false, distillationIntervalMessages = 2), null) is DomainResult.Ok)
+            assertTrue(container.memoryFacade.distillMemories(chat.summary.id) is DomainResult.Err)
+            assertEquals(0, calls.get())
+            assertTrue(container.memoryStore.saveProfile(RecallProfile.of(scope, version = 2, distillationIntervalMessages = 2), 1) is DomainResult.Ok)
+            val firstAutomatic = container.memoryDistiller.distillAutomatically(chat)
+            assertTrue(firstAutomatic is DomainResult.Ok, (firstAutomatic as? DomainResult.Err)?.error?.toString() ?: "unexpected automatic result")
+            assertEquals(1, calls.get())
+            val third = ChatSessionSnapshot.of(chat.summary.copy(messageCount = 3), chat.messages + message("m3", 3), chat.activePersonaId, chat.boundWorldbookIds)
+            chat = (container.chatRepository.save(third, chat.summary.revision) as DomainResult.Ok).value
+            assertTrue(container.memoryDistiller.distillAutomatically(chat) is DomainResult.Ok)
+            assertEquals(1, calls.get())
+            assertTrue(container.memoryStore.saveProfile(RecallProfile.of(scope, version = 4, distillationIntervalMessages = 1), 3) is DomainResult.Ok)
+            assertTrue(container.memoryDistiller.distillAutomatically(chat) is DomainResult.Ok)
+            assertEquals("m3", (container.memoryStore.getCheckpoint(chat.summary.id) as DomainResult.Ok).value?.upToMessageId)
+            val fourth = ChatSessionSnapshot.of(chat.summary.copy(messageCount = 4), chat.messages + message("m4", 4), chat.activePersonaId, chat.boundWorldbookIds)
+            chat = (container.chatRepository.save(fourth, chat.summary.revision) as DomainResult.Ok).value
+            val pending = this.async { container.memoryDistiller.distill(chat.summary.id) }
+            started.await()
+            assertTrue(container.memoryStore.saveProfile(RecallProfile.of(scope, version = 6, core = "external"), 5) is DomainResult.Ok)
+            release.complete(Unit)
+            val conflict = pending.await()
+            assertTrue(conflict is DomainResult.Err && conflict.error is DomainError.Conflict)
+            assertEquals("m3", (container.memoryStore.getCheckpoint(chat.summary.id) as DomainResult.Ok).value?.upToMessageId)
+            assertTrue(container.memoryFacade.distillMemories(chat.summary.id, MessageId("does-not-exist")) is DomainResult.Err)
+        } finally { directory.deleteRecursively() }
+    } }
+
+    @Test
+    fun `real HTTP non-streaming distillation commits memory and indexes embeddings`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-real-memory-http-").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val container = StminiAppContainer(directory, privateRequestFilterOverride = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+            val provider = AiProviderConfig.of(ProviderId("http-provider"), "HTTP provider", ProviderKind.OPENAI_COMPATIBLE,
+                server.url("/").toString(), OpenAiWireMode.CHAT_COMPLETIONS, secretRef = "http-secret", hasApiKey = true, enabled = true, updatedAtEpochMs = 9)
+            assertTrue(container.aiConfigRepository.saveProvider(provider, SecretUpdate.Set(SecretMaterial.of("http-key"))) is DomainResult.Ok)
+            assertTrue(container.aiConfigRepository.savePoolEntry(AiPoolEntry.of(PoolEntryId("http-pool"), provider.id,
+                "text-embedding-3-small", "Embedding model", priority = 0), SecretUpdate.Keep) is DomainResult.Ok)
+            val character = (container.characterFacade.createCharacter("HTTP memory") as DomainResult.Ok).value
+            val created = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
+            val message = ChatMessage.of(MessageId("http-message"), "user", "You", null, "I prefer tea", listOf("I prefer tea"), 0, false, 10, RawJsonDocument.empty())
+            val chat = (container.chatRepository.save(ChatSessionSnapshot.of(created.summary.copy(messageCount = 1), listOf(message), created.activePersonaId, created.boundWorldbookIds), created.summary.revision) as DomainResult.Ok).value
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"{\"atoms\":[{\"id\":\"new\",\"kind\":\"fact\",\"text\":\"Tea is preferred\"}]}"},"finish_reason":"stop"}]}"""))
+            val embedding = (listOf("1.0", "0.0") + List(1534) { "0.0" }).joinToString(",")
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[{"index":0,"embedding":[$embedding]}]}"""))
+            val result = container.memoryFacade.distillMemories(chat.summary.id, message.id)
+            assertTrue(result is DomainResult.Ok, (result as? DomainResult.Err)?.error?.toString() ?: "distillation failed")
+            assertEquals("http-message", (container.memoryStore.getCheckpoint(chat.summary.id) as DomainResult.Ok).value?.upToMessageId)
+            assertEquals("/v1/chat/completions", server.takeRequest().path)
+            assertTrue(server.takeRequest().path.orEmpty().endsWith("/v1/embeddings"))
+            val atom = (container.memoryStore.listAtoms(MemoryScopeKind.CHAT, chat.summary.id.value) as DomainResult.Ok).value.single()
+            val vector = container.vectorIndex.search(MemoryScopeKind.CHAT, chat.summary.id.value, EmbeddingVector.of(FloatArray(1536).also { it[0] = 1f }),
+                EmbeddingModelIdentity("${provider.id.value}:text-embedding-3-small", provider.updatedAtEpochMs, 1536), 5)
+            assertTrue(vector is DomainResult.Ok)
+            assertEquals(atom.id, (vector as DomainResult.Ok).value.single().entryId)
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[{"index":0,"embedding":[$embedding]}]}"""))
+            val hybrid = container.recallCoordinator.recallForTurn("chat:${chat.summary.id.value}", "tea preference")
+            assertTrue(hybrid is DomainResult.Ok)
+            assertEquals(atom.id, (hybrid as DomainResult.Ok).value.first().entryId)
+            server.enqueue(MockResponse().setResponseCode(500).setBody("server error"))
+            val fallback = container.recallCoordinator.recallForTurn("chat:${chat.summary.id.value}", "Tea is preferred")
+            assertTrue(fallback is DomainResult.Ok)
+            assertEquals(atom.id, (fallback as DomainResult.Ok).value.first().entryId)
+        } finally {
+            server.shutdown()
             directory.deleteRecursively()
         }
     } }
@@ -228,10 +329,11 @@ class StminiAppContainerTest {
 
             val fork = container.chatFacade.forkBranch(created.summary.id, message.id, "fork")
             assertTrue(fork is DomainResult.Ok)
-            assertEquals(false, (container.memoryStore.getCheckpoint(created.summary.id) as DomainResult.Ok).value?.valid)
+            val invalidated = (container.memoryStore.getCheckpoint(created.summary.id) as DomainResult.Ok).value
+            assertEquals(false, invalidated?.valid)
             assertTrue(container.chatRepository.get((fork as DomainResult.Ok).value.summary.id) is DomainResult.Ok)
 
-            assertTrue(container.memoryStore.saveCheckpoint(checkpoint, 11) is DomainResult.Ok)
+            assertTrue(container.memoryStore.saveCheckpoint(checkpoint, invalidated?.createdAtEpochMs) is DomainResult.Ok)
             assertTrue(container.chatFacade.deleteSession(created.summary.id) is DomainResult.Ok)
             assertTrue(container.chatRepository.get(created.summary.id) is DomainResult.Err)
             assertEquals(false, (container.memoryStore.getCheckpoint(created.summary.id) as DomainResult.Ok).value?.valid)

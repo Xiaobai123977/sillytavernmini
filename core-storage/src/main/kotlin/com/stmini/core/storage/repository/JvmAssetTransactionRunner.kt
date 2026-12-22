@@ -55,6 +55,9 @@ class JvmAssetTransactionRunner : AssetTransactionRunner {
         return true
     }
 
+    internal suspend fun <T> withWriteLock(block: suspend () -> T): T =
+        if (hasActiveTransaction()) block() else mutex.withLock { block() }
+
     override suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T> = mutex.withLock {
         val snapshot = synchronized(participants) { participants.toList().map { it to it.snapshot() } }
         val context = Context()

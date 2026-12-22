@@ -8,12 +8,14 @@ import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking as runBlockingUnbounded
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
-private fun runBlocking(block: suspend () -> Unit) = runBlockingUnbounded { withTimeout(10_000) { block() } }
+private fun runBlocking(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) = runBlockingUnbounded { withTimeout(10_000) { block(this) } }
 
 class JvmMemoryStorageTest {
     private class TestClock : Clock { override fun nowEpochMs() = 100L }
@@ -24,6 +26,35 @@ class JvmMemoryStorageTest {
         RecallAtom.of(id, scope, RecallKind.FACT, text, version = version, createdAtEpochMs = 1, updatedAtEpochMs = 2)
     private fun profile(scope: String, version: Long, core: String = "core") = RecallProfile.of(scope, version = version, core = core)
     private fun okUnit(result: DomainResult<Unit>) = assertTrue(result is DomainResult.Ok, result.toString())
+
+    @Test fun `independent memory write waits for failed asset transaction rollback and survives`() = runBlocking {
+        val dir = Files.createTempDirectory("memory-independent-write-isolation").toFile()
+        try {
+            val runner = JvmAssetTransactionRunner()
+            val memory = JvmMemoryStore(RecoverableBlobStore(dir, clock), runner, clock)
+            val staged = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val transaction = this.launch {
+                memory.inTransaction {
+                    assertTrue(memory.save(atom("rolled-back", "chat:tx"), null) is DomainResult.Ok)
+                    staged.complete(Unit)
+                    release.await()
+                    DomainResult.Err(DomainError.Validation("injected_failure", "rollback"))
+                }
+            }
+            staged.await()
+            val independent = this.async { memory.save(atom("independent", "chat:outside"), null) }
+            kotlinx.coroutines.yield()
+            release.complete(Unit)
+            transaction.join()
+            assertTrue(independent.await() is DomainResult.Ok)
+            assertTrue(memory.get("rolled-back") is DomainResult.Err)
+            assertTrue(memory.get("independent") is DomainResult.Ok)
+            val reloaded = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
+            assertTrue(reloaded.get("independent") is DomainResult.Ok)
+            assertTrue(reloaded.get("rolled-back") is DomainResult.Err)
+        } finally { dir.deleteRecursively() }
+    }
 
     @Test fun `memory atoms profiles and checkpoints survive fresh store instances`() = runBlocking {
         val dir = Files.createTempDirectory("memory-reload").toFile()

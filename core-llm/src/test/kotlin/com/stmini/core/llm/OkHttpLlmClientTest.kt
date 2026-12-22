@@ -37,7 +37,35 @@ class OkHttpLlmClientTest {
         return OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))) to GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 3))
     }
 
-    private fun request() = LlmRequest.of("session", listOf(LlmMessage("user", "hello")), SamplingConfig.of(), true)
+    private fun request(stream: Boolean = true) = LlmRequest.of("session", listOf(LlmMessage("user", "hello")), SamplingConfig.of(), stream)
+
+    @Test fun nonStreamingOpenAiChatParsesJsonResponse() = runBlocking {
+        val (client, plan) = client()
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"""))
+        val events = client.stream(plan, request(stream = false)).toList()
+        assertEquals(listOf(LlmStreamEvent.TextDelta("hello")), events.filterIsInstance<LlmStreamEvent.TextDelta>())
+        assertEquals(3, events.filterIsInstance<LlmStreamEvent.Completed>().single().usage?.totalTokens)
+        val sent = server.takeRequest()
+        assertFalse(Json.parseToJsonElement(sent.body.readUtf8()).jsonObject["stream"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals("/v1/chat/completions", sent.path)
+    }
+
+    @Test fun nonStreamingResponsesAnthropicAndGeminiParseJsonResponses() = runBlocking {
+        val cases = listOf(
+            Triple(ProviderKind.OPENAI_COMPATIBLE, OpenAiWireMode.RESPONSES, """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"response"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"""),
+            Triple(ProviderKind.ANTHROPIC, null, """{"type":"message","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}"""),
+            Triple(ProviderKind.GEMINI, null, """{"candidates":[{"content":{"parts":[{"text":"gemini"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}}"""),
+        )
+        for ((kind, mode, body) in cases) {
+            val (client, plan) = client(kind, mode)
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body))
+            val events = client.stream(plan, request(stream = false)).toList()
+            assertEquals(1, events.filterIsInstance<LlmStreamEvent.Completed>().size)
+            assertTrue(events.filterIsInstance<LlmStreamEvent.TextDelta>().isNotEmpty())
+            val path = server.takeRequest().path.orEmpty()
+            if (kind == ProviderKind.GEMINI) assertTrue(path.contains("generateContent") && !path.contains("streamGenerateContent"))
+        }
+    }
 
     @Test fun openAiChatCompletionsMapsTextToolAndUsage() = runBlocking {
         val (client, plan) = client()

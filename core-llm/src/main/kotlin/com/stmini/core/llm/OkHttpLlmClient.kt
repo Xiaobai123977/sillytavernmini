@@ -52,10 +52,17 @@ class OkHttpLlmClient(
                         emit(LlmStreamEvent.Failed(failure))
                         return@flow
                     }
-                    val result = parseStream(target, response, emitEvent = { event ->
-                        if (isObservable(event)) emittedObservable = true
-                        emit(event)
-                    })
+                    val result = if (request.stream) {
+                        parseStream(target, response) { event ->
+                            if (isObservable(event)) emittedObservable = true
+                            emit(event)
+                        }
+                    } else {
+                        parseNonStreaming(target, response) { event ->
+                            if (isObservable(event)) emittedObservable = true
+                            emit(event)
+                        }
+                    }
                     if (result != null) {
                         if (result is LlmStreamEvent.Failed) {
                             lastFailure = result.error
@@ -185,7 +192,12 @@ class OkHttpLlmClient(
         val url = when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> endpoint(target.baseUrl, "v1", if (target.apiWireMode == OpenAiWireMode.RESPONSES) "responses" else "chat/completions")
             ProviderKind.ANTHROPIC -> endpoint(target.baseUrl, "v1", "messages")
-            ProviderKind.GEMINI -> endpoint(target.baseUrl, "v1beta", "models/${target.modelId}:streamGenerateContent").newBuilder().addQueryParameter("alt", "sse").addQueryParameter("key", target.apiKey.unsafeReveal()).build()
+            ProviderKind.GEMINI -> {
+                val action = if (request.stream) "streamGenerateContent" else "generateContent"
+                val builder = endpoint(target.baseUrl, "v1beta", "models/${target.modelId}:$action").newBuilder()
+                if (request.stream) builder.addQueryParameter("alt", "sse")
+                builder.addQueryParameter("key", target.apiKey.unsafeReveal()).build()
+            }
         }
         val body = when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> if (target.apiWireMode == OpenAiWireMode.RESPONSES) openAiResponsesBody(target, request) else openAiChatBody(target, request)
@@ -195,6 +207,67 @@ class OkHttpLlmClient(
         val requestBuilder = Request.Builder().url(url).post(body).headers(headers(target, target.apiKey.unsafeReveal(), includeAuth = true))
         if (target.providerKind == ProviderKind.ANTHROPIC) requestBuilder.header("anthropic-version", "2023-06-01")
         return requestBuilder.build()
+    }
+
+    private suspend fun parseNonStreaming(target: ResolvedExecutionTarget, response: Response, emitEvent: suspend (LlmStreamEvent) -> Unit): LlmStreamEvent? {
+        val raw = response.body?.string().orEmpty()
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrElse {
+            return failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed JSON response", false)
+        }
+        val parsed = when (target.providerKind) {
+            ProviderKind.OPENAI_COMPATIBLE -> {
+                if (target.apiWireMode == OpenAiWireMode.RESPONSES) {
+                    val obj = root.jsonObject
+                    val events = mutableListOf<LlmStreamEvent>()
+                    obj["output"]?.jsonArray?.forEach { item ->
+                        val outputItem = item.jsonObject
+                        when (outputItem.stringOrNull("type")) {
+                            "message" -> outputItem["content"]?.jsonArray?.forEach { part ->
+                                val content = part.jsonObject
+                                when (content.stringOrNull("type")) {
+                                    "output_text" -> events += LlmStreamEvent.TextDelta(content["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                                    "reasoning_text", "summary_text" -> events += LlmStreamEvent.ThinkingDelta(content["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                                }
+                            }
+                            "function_call" -> events += LlmStreamEvent.ToolCallDelta(0, outputItem.stringOrNull("call_id") ?: outputItem.stringOrNull("id"), outputItem.stringOrNull("name"), outputItem.stringOrNull("arguments").orEmpty())
+                        }
+                    }
+                    val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
+                    Parsed(events, true, obj.stringOrNull("status"), usage)
+                } else {
+                    val obj = root.jsonObject
+                    val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                    val message = choice?.get("message")?.jsonObject
+                    val events = mutableListOf<LlmStreamEvent>()
+                    message?.get("content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.TextDelta(it) }
+                    message?.get("reasoning_content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.ThinkingDelta(it) }
+                    message?.get("tool_calls")?.jsonArray?.forEach { call ->
+                        val c = call.jsonObject
+                        val fn = c["function"]?.jsonObject
+                        events += LlmStreamEvent.ToolCallDelta(0, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
+                    }
+                    val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
+                    Parsed(events, true, choice?.stringOrNull("finish_reason"), usage)
+                }
+            }
+            ProviderKind.ANTHROPIC -> {
+                val obj = root.jsonObject
+                val events = obj["content"]?.jsonArray.orEmpty().flatMapIndexed { index, block ->
+                    val item = block.jsonObject
+                    when (item.stringOrNull("type")) {
+                        "text" -> listOf(LlmStreamEvent.TextDelta(item.stringOrNull("text").orEmpty()))
+                        "thinking" -> listOf(LlmStreamEvent.ThinkingDelta(item.stringOrNull("thinking").orEmpty()))
+                        "tool_use" -> listOf(LlmStreamEvent.ToolCallDelta(index, item.stringOrNull("id"), item.stringOrNull("name"), item["input"]?.toString().orEmpty()))
+                        else -> emptyList()
+                    }
+                }
+                val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), null) }
+                Parsed(events, true, obj.stringOrNull("stop_reason"), usage)
+            }
+            ProviderKind.GEMINI -> parseGemini(target, root).copy(completed = true)
+        }
+        for (event in parsed.events) emitEvent(event)
+        return LlmStreamEvent.Completed(target.providerId, target.poolEntryId, target.modelId, parsed.finishReason, parsed.usage)
     }
 
     private suspend fun parseStream(target: ResolvedExecutionTarget, response: Response, emitEvent: suspend (LlmStreamEvent) -> Unit): LlmStreamEvent? {
@@ -368,7 +441,7 @@ class OkHttpLlmClient(
         return buildJsonObject {
             put("model", target.modelId); put("messages", messages); put("stream", request.stream)
             samplingJson(target.sampling).forEach { (key, value) -> put(key, value) }
-            put("stream_options", buildJsonObject { put("include_usage", true) })
+            if (request.stream) put("stream_options", buildJsonObject { put("include_usage", true) })
         }.toString().toRequestBody(JSON)
     }
 

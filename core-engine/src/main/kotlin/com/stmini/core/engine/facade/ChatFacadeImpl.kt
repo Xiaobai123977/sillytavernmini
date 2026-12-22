@@ -370,6 +370,7 @@ class ChatFacadeImpl(
                     put("reasoning", JsonPrimitive(reasoning))
                 }),
             )
+            var memorySnapshot: ChatSessionSnapshot? = null
             chatMutex(chatId).withLock {
                 if (generation.terminal.get() != TerminalState.CANCELLED) {
                     when (val saved = saveSnapshot(snapshot, snapshot.messages + assistant)) {
@@ -378,16 +379,19 @@ class ChatFacadeImpl(
                             updateActiveSession(chatId, saved.value)
                             _streamState.value = GenerationStreamState.Completed(generation.requestId, chatId, assistant.id)
                             _events.emit(ChatUiEvent.GenerationCompleted(generation.requestId, chatId, assistant.id))
-                            if (memoryHook != null) {
-                                try {
-                                    memoryHook.onTurnCompleted(chatId, saved.value.summary.characterId, saved.value)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Throwable) {
-                                    System.err.println("Post-turn memory distillation failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
-                                }
-                            }
+                            memorySnapshot = saved.value
                         }
+                    }
+                }
+            }
+            memorySnapshot?.let { completedSnapshot ->
+                scope.launch {
+                    try {
+                        memoryHook?.onTurnCompleted(chatId, completedSnapshot.summary.characterId, completedSnapshot)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        System.err.println("Post-turn memory distillation failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
                     }
                 }
             }

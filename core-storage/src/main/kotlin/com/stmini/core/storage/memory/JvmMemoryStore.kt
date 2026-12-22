@@ -28,6 +28,8 @@ class JvmMemoryStore(
     private var state = State()
     private var loadError: Throwable? = null
 
+    private suspend fun <T> isolatedWrite(block: suspend () -> T): T = transactionRunner.withWriteLock { mutex.withLock { block() } }
+
     init {
         runCatching {
             store.recoverOnStartup()
@@ -58,24 +60,24 @@ class JvmMemoryStore(
         state.atoms[atomId]?.let { DomainResult.Ok(it) } ?: missing("recall_atom", atomId)
     }
 
-    override suspend fun save(atom: RecallAtom, expectedRevision: Long?): DomainResult<RecallAtom> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    override suspend fun save(atom: RecallAtom, expectedRevision: Long?): DomainResult<RecallAtom> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val old = state.atoms[atom.id]
-        if (old == null && expectedRevision != null) return@withLock missing("recall_atom", atom.id)
-        if (old != null && expectedRevision != old.version) return@withLock conflict("recall_atom", atom.id)
-        if (old != null && old.scope != atom.scope) return@withLock invalid("A recall atom cannot change scope")
-        if (atom.version != (old?.version ?: 0L) + 1L) return@withLock conflict("recall_atom", atom.id)
+        if (old == null && expectedRevision != null) return@isolatedWrite missing("recall_atom", atom.id)
+        if (old != null && expectedRevision != old.version) return@isolatedWrite conflict("recall_atom", atom.id)
+        if (old != null && old.scope != atom.scope) return@isolatedWrite invalid("A recall atom cannot change scope")
+        if (atom.version != (old?.version ?: 0L) + 1L) return@isolatedWrite conflict("recall_atom", atom.id)
         val next = copyState(state).also { it.atoms[atom.id] = atom }
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(atom)
     }
 
-    override suspend fun delete(atomId: String, expectedRevision: Long?): DomainResult<Unit> = mutex.withLock {
-        loaded()?.let { return@withLock it }
-        val old = state.atoms[atomId] ?: return@withLock missing("recall_atom", atomId)
-        if (expectedRevision != old.version) return@withLock conflict("recall_atom", atomId)
+    override suspend fun delete(atomId: String, expectedRevision: Long?): DomainResult<Unit> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
+        val old = state.atoms[atomId] ?: return@isolatedWrite missing("recall_atom", atomId)
+        if (expectedRevision != old.version) return@isolatedWrite conflict("recall_atom", atomId)
         val next = copyState(state).also { it.atoms.remove(atomId) }
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(Unit)
     }
 
@@ -90,14 +92,14 @@ class JvmMemoryStore(
         DomainResult.Ok(state.profiles[scope] ?: state.profiles.values.firstOrNull { it.scopeKind == scopeKind && it.scopeId == scopeId } ?: RecallProfile.of(scope))
     }
 
-    override suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?): DomainResult<RecallProfile> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    override suspend fun saveProfile(profile: RecallProfile, expectedRevision: Long?): DomainResult<RecallProfile> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val old = state.profiles[profile.scope]
-        if (old == null && expectedRevision != null) return@withLock missing("recall_profile", profile.scope)
-        if (old != null && expectedRevision != old.version) return@withLock conflict("recall_profile", profile.scope)
-        if (profile.version != (old?.version ?: 0L) + 1L) return@withLock conflict("recall_profile", profile.scope)
+        if (old == null && expectedRevision != null) return@isolatedWrite missing("recall_profile", profile.scope)
+        if (old != null && expectedRevision != old.version) return@isolatedWrite conflict("recall_profile", profile.scope)
+        if (profile.version != (old?.version ?: 0L) + 1L) return@isolatedWrite conflict("recall_profile", profile.scope)
         val next = copyState(state).also { it.profiles[profile.scope] = profile }
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(profile)
     }
 
@@ -109,11 +111,11 @@ class JvmMemoryStore(
     override suspend fun saveCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint> =
         commitCheckpoint(checkpoint, expectedRevision)
 
-    override suspend fun commitCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint> = mutex.withLock {
-        loaded()?.let { return@withLock it }
-        if (!checkpointRevisionMatches(state.checkpoints[checkpoint.chatId.value], expectedRevision)) return@withLock conflict("memory_checkpoint", checkpoint.chatId.value)
+    override suspend fun commitCheckpoint(checkpoint: MemoryCheckpoint, expectedRevision: Long?): DomainResult<MemoryCheckpoint> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
+        if (!checkpointRevisionMatches(state.checkpoints[checkpoint.chatId.value], expectedRevision)) return@isolatedWrite conflict("memory_checkpoint", checkpoint.chatId.value)
         val next = copyState(state).also { it.checkpoints[checkpoint.chatId.value] = checkpoint }
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(checkpoint)
     }
 
@@ -121,36 +123,36 @@ class JvmMemoryStore(
         profile: RecallProfile, expectedProfileVersion: Long?, expectedAtoms: List<RecallAtom>, upsertAtoms: List<RecallAtom>,
         deleteAtomIds: List<String>, checkpoint: MemoryCheckpoint, expectedCheckpointRevision: Long?, globalProfile: RecallProfile?,
         expectedGlobalVersion: Long?, globalUpsertAtoms: List<RecallAtom>, globalDeleteAtomIds: Set<String>,
-    ): DomainResult<MemoryCheckpoint> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    ): DomainResult<MemoryCheckpoint> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val currentProfile = state.profiles[profile.scope]
-        if (currentProfile?.version != expectedProfileVersion) return@withLock conflict("recall_profile", profile.scope)
-        if (profile.version != (currentProfile?.version ?: 0L) + 1L) return@withLock conflict("recall_profile", profile.scope)
+        if (currentProfile?.version != expectedProfileVersion) return@isolatedWrite conflict("recall_profile", profile.scope)
+        if (profile.version != (currentProfile?.version ?: 0L) + 1L) return@isolatedWrite conflict("recall_profile", profile.scope)
         if (globalProfile != null) {
             val currentGlobal = state.profiles[globalProfile.scope]
-            if (currentGlobal?.version != expectedGlobalVersion) return@withLock conflict("recall_profile", globalProfile.scope)
-            if (globalProfile.version != (currentGlobal?.version ?: 0L) + 1L) return@withLock conflict("recall_profile", globalProfile.scope)
+            if (currentGlobal?.version != expectedGlobalVersion) return@isolatedWrite conflict("recall_profile", globalProfile.scope)
+            if (globalProfile.version != (currentGlobal?.version ?: 0L) + 1L) return@isolatedWrite conflict("recall_profile", globalProfile.scope)
         }
-        if (!checkpointRevisionMatches(state.checkpoints[checkpoint.chatId.value], expectedCheckpointRevision)) return@withLock conflict("memory_checkpoint", checkpoint.chatId.value)
+        if (!checkpointRevisionMatches(state.checkpoints[checkpoint.chatId.value], expectedCheckpointRevision)) return@isolatedWrite conflict("memory_checkpoint", checkpoint.chatId.value)
         val expectedById = expectedAtoms.associateBy { it.id }
-        if (expectedById.size != expectedAtoms.size) return@withLock invalid("Distillation contains duplicate expected atom ids")
-        if (expectedAtoms.any { expected -> state.atoms[expected.id]?.let { sameAtom(it, expected) } != true }) return@withLock conflict("recall_atom", "distillation")
+        if (expectedById.size != expectedAtoms.size) return@isolatedWrite invalid("Distillation contains duplicate expected atom ids")
+        if (expectedAtoms.any { expected -> state.atoms[expected.id]?.let { sameAtom(it, expected) } != true }) return@isolatedWrite conflict("recall_atom", "distillation")
         val deletes = deleteAtomIds.toSet() + globalDeleteAtomIds
         for (id in deletes) {
-            val current = state.atoms[id] ?: return@withLock conflict("recall_atom", id)
-            val expected = expectedById[id] ?: return@withLock conflict("recall_atom", id)
-            if (!sameAtom(current, expected)) return@withLock conflict("recall_atom", id)
+            val current = state.atoms[id] ?: return@isolatedWrite conflict("recall_atom", id)
+            val expected = expectedById[id] ?: return@isolatedWrite conflict("recall_atom", id)
+            if (!sameAtom(current, expected)) return@isolatedWrite conflict("recall_atom", id)
         }
         val writes = upsertAtoms + globalUpsertAtoms
-        if (writes.map { it.id }.toSet().size != writes.size) return@withLock invalid("Distillation contains duplicate atom ids")
+        if (writes.map { it.id }.toSet().size != writes.size) return@isolatedWrite invalid("Distillation contains duplicate atom ids")
         for (atom in writes) {
             val old = state.atoms[atom.id]
             if (old != null) {
-                val expected = expectedById[atom.id] ?: return@withLock conflict("recall_atom", atom.id)
-                if (!sameAtom(old, expected)) return@withLock conflict("recall_atom", atom.id)
-                if (old.scope != atom.scope) return@withLock invalid("A recall atom cannot change scope")
-                if (atom.version != old.version + 1L) return@withLock conflict("recall_atom", atom.id)
-            } else if (atom.version != 1L) return@withLock conflict("recall_atom", atom.id)
+                val expected = expectedById[atom.id] ?: return@isolatedWrite conflict("recall_atom", atom.id)
+                if (!sameAtom(old, expected)) return@isolatedWrite conflict("recall_atom", atom.id)
+                if (old.scope != atom.scope) return@isolatedWrite invalid("A recall atom cannot change scope")
+                if (atom.version != old.version + 1L) return@isolatedWrite conflict("recall_atom", atom.id)
+            } else if (atom.version != 1L) return@isolatedWrite conflict("recall_atom", atom.id)
         }
         val next = copyState(state)
         deletes.forEach(next.atoms::remove)
@@ -158,40 +160,40 @@ class JvmMemoryStore(
         next.profiles[profile.scope] = profile
         globalProfile?.let { next.profiles[it.scope] = it }
         next.checkpoints[checkpoint.chatId.value] = checkpoint
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(checkpoint)
     }
 
-    suspend fun invalidateCheckpoint(chatId: ChatId): DomainResult<Unit> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    suspend fun invalidateCheckpoint(chatId: ChatId): DomainResult<Unit> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val next = copyState(state)
-        next.checkpoints[chatId.value]?.let { next.checkpoints[chatId.value] = it.invalidate() }
-        persist(next)?.let { return@withLock it }
+        next.checkpoints[chatId.value]?.let { old -> next.checkpoints[chatId.value] = old.invalidate().copy(createdAtEpochMs = maxOf(clock.nowEpochMs(), old.createdAtEpochMs + 1)) }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(Unit)
     }
 
-    override suspend fun clearHistory(chatId: ChatId): DomainResult<Unit> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    override suspend fun clearHistory(chatId: ChatId): DomainResult<Unit> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val next = copyState(state)
-        next.checkpoints[chatId.value]?.let { next.checkpoints[chatId.value] = it.clearHistory() }
+        next.checkpoints[chatId.value]?.let { old -> next.checkpoints[chatId.value] = old.clearHistory().copy(createdAtEpochMs = maxOf(clock.nowEpochMs(), old.createdAtEpochMs + 1)) }
         val rawChatScope = "chat:${chatId.value}"
         next.profiles[rawChatScope]?.let { old -> next.profiles[rawChatScope] = RecallProfile.of(
             old.scope, version = old.version + 1, accessPolicy = old.accessPolicy, capacity = old.capacity,
             distillationEnabled = old.distillationEnabled, distillationIntervalMessages = old.distillationIntervalMessages,
             core = old.core, monologue = old.monologue, extra = old.extra,
         ) }
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(Unit)
     }
 
-    override suspend fun deleteScope(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<Unit> = mutex.withLock {
-        loaded()?.let { return@withLock it }
+    override suspend fun deleteScope(scopeKind: MemoryScopeKind, scopeId: String): DomainResult<Unit> = isolatedWrite {
+        loaded()?.let { return@isolatedWrite it }
         val rawScope = scopeString(scopeKind, scopeId)
         val next = copyState(state)
         next.atoms.entries.removeAll { it.value.scope == rawScope || it.value.scopeKind == scopeKind && it.value.scopeId == scopeId }
         next.profiles.entries.removeAll { it.value.scope == rawScope || it.value.scopeKind == scopeKind && it.value.scopeId == scopeId }
         if (scopeKind == MemoryScopeKind.CHAT) next.checkpoints.remove(scopeId)
-        persist(next)?.let { return@withLock it }
+        persist(next)?.let { return@isolatedWrite it }
         DomainResult.Ok(Unit)
     }
 

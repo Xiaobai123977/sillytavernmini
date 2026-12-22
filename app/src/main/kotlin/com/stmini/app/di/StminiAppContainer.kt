@@ -30,6 +30,7 @@ class StminiAppContainer(
     filesDirectory: File,
     modelConfigResolverOverride: ModelConfigResolver? = null,
     llmClientOverride: LlmClient? = null,
+    privateRequestFilterOverride: PrivateRequestFilter? = null,
 ) {
     private val clock = SystemClock
     private val ids = UuidIdGenerator
@@ -48,7 +49,7 @@ class StminiAppContainer(
     val aiConfigRepository: AiConfigRepository = JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
     val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock)
-    val privateRequestFilter = PrivateRequestFilter()
+    val privateRequestFilter = privateRequestFilterOverride ?: PrivateRequestFilter()
     val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter)
 
     val characterFacade: CharacterFacade = CharacterFacadeImpl(characterRepository, settingsRepository, assetTransactionRunner)
@@ -59,12 +60,12 @@ class StminiAppContainer(
     val vectorIndex = JvmDerivedVectorIndex(File(filesDirectory, "memory/vectors.json"))
     val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock, privateRequestFilter = privateRequestFilter)
     val memoryGardener = MemoryGardener(ids, clock)
-    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex, gardener = memoryGardener)
+    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex, gardener = memoryGardener, identityProvider = ::embeddingIdentity)
     val memoryDistiller = AppMemoryDistiller(llmClient, modelConfigResolver, memoryGardener, recallCoordinator, memoryStore, chatRepository, clock, ids)
     val memoryFacade: MemoryFacade = MemoryFacadeImpl(memoryStore, recallCoordinator, clock, ids,
         compactor = memoryDistiller::compact,
         distiller = { chatId, through -> memoryDistiller.distill(chatId, through) },
-        turnDistiller = { snapshot -> when (val result = memoryDistiller.distill(snapshot.summary.id)) { is DomainResult.Err -> result; is DomainResult.Ok -> DomainResult.Ok(Unit) } })
+        turnDistiller = { snapshot -> memoryDistiller.distillAutomatically(snapshot) })
     val chatMemoryAtomicCoordinator: ChatMemoryAtomicCoordinator = JvmChatMemoryAtomicCoordinator(chatRepository, memoryStore, assetTransactionRunner)
     val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
@@ -215,6 +216,20 @@ class StminiAppContainer(
     }
 
     fun recoverOnStartup() = blobStore.recoverOnStartup()
+
+    private fun embeddingIdentity(): EmbeddingModelIdentity? {
+        val provider = aiConfigRepository.providers.value.firstOrNull { it.enabled && it.hasApiKey } ?: return null
+        if (provider.kind == ProviderKind.ANTHROPIC) return null
+        val configuredModel = aiConfigRepository.poolEntries.value.firstOrNull { it.enabled && it.providerId == provider.id }?.modelId
+        val model = configuredModel ?: if (provider.kind == ProviderKind.GEMINI) "gemini-embedding-001" else "text-embedding-3-small"
+        val dimensions = when {
+            provider.kind == ProviderKind.GEMINI -> 768
+            model.contains("text-embedding-3-large", ignoreCase = true) -> 3072
+            model.contains("text-embedding-3-small", ignoreCase = true) -> 1536
+            else -> return null
+        }
+        return EmbeddingModelIdentity("${provider.id.value}:$model", provider.updatedAtEpochMs.coerceAtLeast(0), dimensions)
+    }
 
     private object SystemClock : Clock { override fun nowEpochMs(): Long = System.currentTimeMillis() }
     private object UuidIdGenerator : IdGenerator {

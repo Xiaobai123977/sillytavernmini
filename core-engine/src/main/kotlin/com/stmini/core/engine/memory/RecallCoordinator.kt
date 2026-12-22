@@ -10,6 +10,7 @@ class RecallCoordinator(
     private val identity: EmbeddingModelIdentity? = null,
     private val scorer: RecallScorer = RecallScorer(),
     private val gardener: MemoryGardener? = null,
+    private val identityProvider: (() -> EmbeddingModelIdentity?)? = null,
 ) {
     suspend fun recallForTurn(scope: String, query: String, topK: Int = 8, budgetChars: Int = 4000, includeGlobal: Boolean = true): DomainResult<List<MemoryRecallHit>> {
         if (query.isBlank() || topK <= 0) return DomainResult.Ok(emptyList())
@@ -24,8 +25,8 @@ class RecallCoordinator(
             is DomainResult.Err -> Unit
             is DomainResult.Ok -> atoms += global.value
         }
+        val model = identityProvider?.invoke() ?: identity
         val vectorScores = linkedMapOf<String, Double>()
-        val model = identity
         if (embeddings != null && vectorIndex != null && model != null) {
             try {
                 val batch = embeddings.embed(listOf(query), model)
@@ -50,16 +51,18 @@ class RecallCoordinator(
         checkpoint: MemoryCheckpoint,
         expectedCheckpointRevision: Long?,
         allowGlobal: Boolean = false,
+        expectedProfile: RecallProfile? = null,
+        expectedAtomsSnapshot: List<RecallAtom>? = null,
     ): DomainResult<MemoryCheckpoint> {
         val gardenerImpl = gardener ?: return DomainResult.Err(DomainError.Validation("gardener_unavailable", "Memory gardener is unavailable"))
         val kind = scopeKind(scope)
         val id = scopeId(scope)
-        val profile = when (val result = store.getProfile(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
-        when (val initialized = store.saveProfile(profile, null)) {
+        val profile = expectedProfile ?: when (val result = store.getProfile(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+        if (expectedProfile == null) when (val initialized = store.saveProfile(profile, null)) {
             is DomainResult.Ok -> Unit
             is DomainResult.Err -> if (initialized.error !is DomainError.Conflict) return initialized
         }
-        val atoms = when (val result = store.listAtoms(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+        val atoms = expectedAtomsSnapshot ?: when (val result = store.listAtoms(kind, id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         val globalProfile = if (allowGlobal) when (val result = store.getProfile(MemoryScopeKind.GLOBAL, "global")) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } else null
         if (globalProfile != null) when (val initialized = store.saveProfile(globalProfile, null)) {
             is DomainResult.Ok -> Unit
@@ -79,7 +82,7 @@ class RecallCoordinator(
         if (committed is DomainResult.Err) return committed
         val affected = parsed.upsertAtoms + parsed.globalUpsertAtoms
         val deleted = parsed.deleteAtomIds + parsed.globalDeleteAtomIds
-        val model = identity
+        val model = identityProvider?.invoke() ?: identity
         if (model != null && vectorIndex != null) {
             for (atomId in deleted) safeIndex { vectorIndex.delete(atomId, model) }
             for (atom in affected.filterNot { it.alwaysOn }) {
