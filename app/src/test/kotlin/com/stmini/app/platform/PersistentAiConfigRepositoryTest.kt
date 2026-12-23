@@ -237,6 +237,35 @@ class PersistentAiConfigRepositoryTest {
     } }
 
     @Test
+    fun `AI journal rejects malformed transaction IDs before backup access or state publication`() = runBlocking { withTimeout(10_000) {
+        val invalidIds = listOf("ai_bad/name", """ai_bad\name""", "ai_bad..name", "ai_bad.name", "ai_" + "a".repeat(126))
+        for (txId in invalidIds) {
+            for (status in listOf("PENDING", "COMMITTED")) {
+                val f = fixture()
+                try {
+                    f.secret.writeEncryptedBackup("ai_keep", emptySet())
+                    f.secret.put("provider-secret", SecretMaterial.of("preserved"))
+                    val journal = JsonObject(journal(txId, "", "", emptyList(), emptyList()) + ("state" to JsonPrimitive(status)))
+                    f.blob.put("ai_config_tx_journal", journal.toString().toByteArray())
+                    val repository = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+                    val initialProviders = repository.providers.value
+                    val initialPools = repository.poolEntries.value
+                    val initialRouting = repository.routingConfig.value
+
+                    val result = repository.recoverOnStartup() as DomainResult.Err
+                    assertEquals("invalid_ai_journal_namespace", (result.error as DomainError.IntegrityFailed).code)
+                    assertEquals(setOf("ai_keep"), f.secret.listBackupIds())
+                    assertEquals("preserved", f.secret.get("provider-secret")?.unsafeReveal())
+                    assertSame(initialProviders, repository.providers.value)
+                    assertSame(initialPools, repository.poolEntries.value)
+                    assertSame(initialRouting, repository.routingConfig.value)
+                } finally { f.root.deleteRecursively() }
+            }
+        }
+        Unit
+    } }
+
+    @Test
     fun `AI orphan cleanup preserves speech and third party backup namespaces`() = runBlocking { withTimeout(10_000) {
         val f = fixture()
         try {

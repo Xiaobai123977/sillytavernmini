@@ -91,6 +91,30 @@ class PersistentSpeechConfigRepositoryTest {
         }
     }
 
+    @Test fun `speech journal rejects malformed transaction IDs before backup access or state publication`() = runBlocking {
+        val invalidIds = listOf("speech_bad/name", """speech_bad\name""", "speech_bad..name", "speech_bad.name", "speech_" + "a".repeat(122))
+        for (txId in invalidIds) {
+            for (status in listOf("PENDING", "COMMITTED")) {
+                val f = fixture(); try {
+                    val initialConfig = f.repo.config.value
+                    f.backup.writeEncryptedBackup("speech_keep", emptySet())
+                    f.secrets.put("speech_api_key", SecretMaterial.of("preserved"))
+                    val journal = buildJsonObject {
+                        put("txId", txId); put("state", status); put("old", ""); put("new", "")
+                        put("addedRefs", JsonArray(emptyList())); put("deleteRefs", JsonArray(emptyList()))
+                    }
+                    f.blob.put("speech_config_tx_journal", journal.toString().toByteArray())
+
+                    val result = f.repo.recoverOnStartup() as DomainResult.Err
+                    assertEquals("invalid_speech_journal_namespace", (result.error as DomainError.IntegrityFailed).code)
+                    assertEquals(setOf("speech_keep"), f.backup.values.keys)
+                    assertEquals("preserved", f.secrets.get("speech_api_key")?.unsafeReveal())
+                    assertSame(initialConfig, f.repo.config.value)
+                } finally { f.root.deleteRecursively() }
+            }
+        }
+    }
+
     @Test fun `clear endpoint deletes key and rotation sees all namespaces`() = runBlocking {
         val f = fixture(); try {
             f.repo.saveConfig(SpeechConfig.of(engine = TtsEngineKind.OPENAI_COMPATIBLE, baseUrl = "https://tts.example", hasApiKey = true), SecretUpdate.Set(SecretMaterial.of("x")))

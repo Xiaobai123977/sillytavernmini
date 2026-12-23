@@ -84,6 +84,10 @@ interface TransactionalSecretBackupStore {
 
 class SecretStoreIntegrityException(val domainError: DomainError.IntegrityFailed) : Exception(domainError.code)
 
+private val BACKUP_TX_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+fun isValidBackupTxId(txId: String): Boolean = BACKUP_TX_ID_PATTERN.matches(txId)
+
 class AndroidKeystoreSecretStore(
     private val directory: File,
     private val cipher: SecretCipher = AndroidKeystoreCipher(),
@@ -212,16 +216,16 @@ class AndroidKeystoreSecretStore(
     }
 
     override suspend fun writeEncryptedBackup(txId: String, refsToBackup: Set<String>) = ioLocked {
-        require(txId.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+        val backup = backupFile(txId)
         val snapshot = refsToBackup.associateWith { values[it] }
         val bytes = snapshot.entries.joinToString("\n") { (ref, secret) ->
             "${enc(ref)}\t${secret?.let(::enc) ?: "-"}"
         }.toByteArray()
-        atomic(File(directory, "tx_backup_$txId.enc"), envelope(currentVersion, bytes))
+        atomic(backup, envelope(currentVersion, bytes))
     }
 
     override suspend fun restoreEncryptedBackup(txId: String): Map<String, SecretMaterial?> = ioLocked {
-        val (_, bytes) = decodePayload(File(directory, "tx_backup_$txId.enc").readBytes())
+        val (_, bytes) = decodePayload(backupFile(txId).readBytes())
         String(bytes).lineSequence().filter { it.isNotEmpty() }.associate { line ->
             val parts = line.split('\t')
             if (parts.size != 2) fail("secret_backup_corrupted")
@@ -230,8 +234,16 @@ class AndroidKeystoreSecretStore(
     }
 
     override suspend fun deleteEncryptedBackup(txId: String) = ioLocked {
-        Files.deleteIfExists(File(directory, "tx_backup_$txId.enc").toPath())
+        Files.deleteIfExists(backupFile(txId).toPath())
         Unit
+    }
+
+    private fun backupFile(txId: String): File {
+        if (!isValidBackupTxId(txId)) throw SecurityException("Invalid backup transaction ID")
+        val canonicalDirectory = directory.canonicalFile
+        val candidate = File(directory, "tx_backup_$txId.enc").canonicalFile
+        if (candidate.parentFile != canonicalDirectory) throw SecurityException("Backup path escapes its directory")
+        return candidate
     }
 
     override suspend fun listBackupIds(prefix: String?): Set<String> = ioLocked { listBackupIdsUnlocked().filter { prefix == null || it.startsWith(prefix) }.toSet() }

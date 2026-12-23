@@ -34,7 +34,7 @@ class PersistentSpeechConfigRepository(
             val journal = blobStore.read(journalKey)?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
             val status = journal?.get("state")?.jsonPrimitive?.content
             val journalTxId = journal?.get("txId")?.jsonPrimitive?.content
-            if (journal != null && (journalTxId == null || !journalTxId.startsWith("speech_") || journalTxId.length <= "speech_".length)) {
+            if (journal != null && (journalTxId == null || !isOwnedSpeechBackupId(journalTxId))) {
                 return@withLock integrity("invalid_speech_journal_namespace")
             }
             if (journal != null && status == "PENDING") {
@@ -127,6 +127,9 @@ class PersistentSpeechConfigRepository(
         root.getValue("secretRef").jsonPrimitive.content, root.getValue("hasApiKey").jsonPrimitive.boolean,
     )
     private fun writeJournal(journal: JsonObject, status: String) { blobStore.put(journalKey, JsonObject(journal + ("state" to JsonPrimitive(status))).toString().toByteArray()) }
+    private fun isOwnedSpeechBackupId(txId: String): Boolean = isValidBackupTxId(txId) &&
+        txId.startsWith("speech_") && txId.length > "speech_".length
+
     private fun integrity(code: String): DomainResult.Err = DomainResult.Err(DomainError.IntegrityFailed(code, "Speech configuration integrity validation failed"))
     private fun SpeechConfig.copySecret(has: Boolean) = SpeechConfig.of(engine, autoSpeak, voiceBubbles, baseUrl, speechPath, model, voice, speed, instructions, authMode, secretRef, has)
 }

@@ -418,7 +418,8 @@ class PersistentAiConfigRepository(
         else -> null
     }
 
-    private fun isOwnedAiBackupId(id: String): Boolean = id.startsWith("ai_") || (id.isNotEmpty() && !id.contains('_'))
+    private fun isOwnedAiBackupId(id: String): Boolean = isValidBackupTxId(id) &&
+        ((id.startsWith("ai_") && id.length > "ai_".length) || !id.contains('_'))
 
     private fun isSensitive(name: String, additional: Set<String>) = name.lowercase() in
         (setOf("authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "proxy-authenticate", "www-authenticate", "api_key", "apikey", "token", "secret") + additional.map { it.lowercase() })

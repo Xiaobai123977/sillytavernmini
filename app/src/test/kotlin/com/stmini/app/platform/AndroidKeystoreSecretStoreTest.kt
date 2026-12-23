@@ -117,6 +117,32 @@ class AndroidKeystoreSecretStoreTest {
         } finally { dir.deleteRecursively() }
     } }
 
+    @Test fun `backup operations reject unsafe transaction IDs without touching backup files`() = runBlocking {
+        val root = Files.createTempDirectory("secret-backup-path").toFile()
+        val directory = root.resolve("backups").apply { mkdirs() }
+        val outside = root.resolve("escape.enc").apply { writeText("outside-sentinel") }
+        val cipher = TestCipher()
+        try {
+            val store = AndroidKeystoreSecretStore(directory, cipher)
+            store.initialize()
+            store.writeEncryptedBackup("safe-id", emptySet())
+            val safeBackup = directory.resolve("tx_backup_safe-id.enc").readBytes()
+            val unsafeIds = listOf(
+                "../escape", "ai_../foo", "speech_a/b", """speech_a\b""", "with.dot", ".", "..", "a".repeat(129),
+            )
+            unsafeIds.forEach { txId ->
+                assertThrows(SecurityException::class.java) { runBlocking { store.writeEncryptedBackup(txId, emptySet()) } }
+                assertThrows(SecurityException::class.java) { runBlocking { store.restoreEncryptedBackup(txId) } }
+                assertThrows(SecurityException::class.java) { runBlocking { store.deleteEncryptedBackup(txId) } }
+                assertArrayEquals(safeBackup, directory.resolve("tx_backup_safe-id.enc").readBytes())
+                assertEquals("outside-sentinel", outside.readText())
+            }
+            assertEquals(setOf("safe-id"), store.listBackupIds())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun `envelope has fresh iv and restores across instances`() = runBlocking { withTimeout(10_000) {
         val dir=Files.createTempDirectory("secret-test").toFile(); val cipher=TestCipher()
         try {
