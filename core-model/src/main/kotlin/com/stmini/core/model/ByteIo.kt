@@ -4,14 +4,24 @@ interface ByteSource {
     suspend fun readAll(): ByteArray
 }
 
+interface BoundedByteSource : ByteSource {
+    /** Returns null when the source exceeds the limit, without buffering beyond it. */
+    suspend fun readUpTo(maxBytes: Long): ByteArray?
+}
+
 interface ByteSink {
     suspend fun write(bytes: ByteArray)
 }
 
-class ByteArraySource private constructor(bytes: ByteArray) : ByteSource {
+class ByteArraySource private constructor(bytes: ByteArray) : BoundedByteSource {
     private val content = bytes.copyOf()
 
     override suspend fun readAll(): ByteArray = content.copyOf()
+
+    override suspend fun readUpTo(maxBytes: Long): ByteArray? {
+        require(maxBytes >= 0)
+        return if (content.size.toLong() > maxBytes) null else content.copyOf()
+    }
 
     override fun equals(other: Any?): Boolean = other is ByteArraySource && content.contentEquals(other.content)
     override fun hashCode(): Int = content.contentHashCode()

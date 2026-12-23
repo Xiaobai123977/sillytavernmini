@@ -154,6 +154,7 @@ interface ChatFacade {
     suspend fun openSession(chatId: ChatId): DomainResult<ChatSessionSnapshot>
     suspend fun deleteSession(chatId: ChatId): DomainResult<Unit>
     suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String): DomainResult<MessageId>
+    suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String, attachments: List<PendingUserAttachment>): DomainResult<MessageId> = sendUserMessage(chatId, text, clientMessageId)
     suspend fun regenerate(chatId: ChatId, messageId: MessageId? = null): DomainResult<Unit>
     suspend fun swipeMessage(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit>
     suspend fun editMessage(chatId: ChatId, messageId: MessageId, baseRevision: Long, newText: String): DomainResult<Unit>

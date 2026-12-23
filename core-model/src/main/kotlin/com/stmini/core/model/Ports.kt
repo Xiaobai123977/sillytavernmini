@@ -145,6 +145,18 @@ interface LlmClient {
     suspend fun runDiagnostics(providerId: ProviderId, modelId: String? = null): DomainResult<ConnectivityDiagnosticReport>
 }
 
+interface ImagePlatformTranscoder {
+    suspend fun decodeAndEncodeJpeg(sourceBytes: ByteArray, maxEdge: Int, maxOutputBytes: Int, qualities: List<Int>): SafeImageAttachment?
+    fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = true
+}
+interface ImageSanitizerPort { suspend fun sanitize(source: BoundedByteSource, fileName: String): DomainResult<SafeImageAttachment> }
+interface DocumentExtractorPort { suspend fun extract(source: BoundedByteSource, fileName: String, maxChars: Int = 24_000): DomainResult<ExtractedDocumentSample> }
+interface MediaAttachmentStore { suspend fun put(attachmentId: String, bytes: ByteArray): DomainResult<Unit>; suspend fun get(attachmentId: String): DomainResult<ByteArray?>; suspend fun delete(attachmentId: String): DomainResult<Unit> }
+interface SpeechClient { suspend fun synthesize(config: SpeechConfig, text: String, voiceOverride: String? = null): DomainResult<SpeechAudioPayload> }
+interface SpeechConfigRepository { val config: StateFlow<SpeechConfig>; suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig>; suspend fun clearEndpoint(): DomainResult<SpeechConfig> }
+interface SpeechOutputAdapter { suspend fun stop(); suspend fun speakSystem(text: String, voice: String, speed: Double); suspend fun playAudioBytes(audio: SpeechAudioPayload); fun release() {} }
+interface SpeechFacade { val config: StateFlow<SpeechConfig>; val playbackState: StateFlow<SpeechPlaybackState>; suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig>; suspend fun clearEndpoint(): DomainResult<SpeechConfig>; suspend fun preview(text: String): DomainResult<Unit>; suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit>; suspend fun stop(): DomainResult<Unit>; fun stopChat(chatId: ChatId) }
+
 interface WebViewBridgePort {
     suspend fun registerFrame(spec: FrameRegistration): DomainResult<FrameHandle>
     suspend fun unregisterFrame(frameId: String): DomainResult<Unit>
