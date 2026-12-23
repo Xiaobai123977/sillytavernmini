@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,8 +36,10 @@ class SpeechFacadeImpl(
     override val config: StateFlow<SpeechConfig> = configRepository.config
     private val generation = AtomicLong(0)
     private val gate = Any()
+    private val stopMutex = Mutex()
     private var activeJob: Job? = null
     private var activeChatId: ChatId? = null
+    private var stopJob: Job? = null
     private val _playbackState = MutableStateFlow(SpeechPlaybackState(null, false, false, null))
     override val playbackState: StateFlow<SpeechPlaybackState> = _playbackState.asStateFlow()
 
@@ -43,16 +47,16 @@ class SpeechFacadeImpl(
     override suspend fun clearEndpoint(): DomainResult<SpeechConfig> = configRepository.clearEndpoint()
 
     override suspend fun preview(text: String): DomainResult<Unit> {
-        val myGen = supersede(null) ?: return DomainResult.Ok(Unit)
-        launchPlayback(myGen, null, text)
+        val transition = supersede(null) ?: return DomainResult.Ok(Unit)
+        launchPlayback(transition.generation, null, text, transition.stopJob)
         return DomainResult.Ok(Unit)
     }
 
     override suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit> {
         val wasSame = synchronized(gate) { activeChatId == chatId && _playbackState.value.messageId == messageId && (_playbackState.value.loading || _playbackState.value.playing) }
-        val myGen = supersede(chatId) ?: return DomainResult.Ok(Unit)
+        val transition = supersede(chatId) ?: return DomainResult.Ok(Unit)
         if (wasSame) return DomainResult.Ok(Unit)
-        launchPlayback(myGen, messageId, text)
+        launchPlayback(transition.generation, messageId, text, transition.stopJob)
         return DomainResult.Ok(Unit)
     }
 
@@ -65,38 +69,47 @@ class SpeechFacadeImpl(
         supersede(null, onlyIfChatId = chatId)
     }
 
-    private fun supersede(nextChatId: ChatId?, onlyIfChatId: ChatId? = null): Long? {
+    private data class SupersedeResult(val generation: Long, val stopJob: Job?)
+
+    private fun supersede(nextChatId: ChatId?, onlyIfChatId: ChatId? = null): SupersedeResult? {
         var old: Job? = null
-        val next: Long
+        var result: SupersedeResult? = null
         synchronized(gate) {
             if (onlyIfChatId != null && activeChatId != onlyIfChatId) return null
-            next = generation.incrementAndGet()
+            val next = generation.incrementAndGet()
             old = activeJob
             activeJob = null
             activeChatId = nextChatId
             _playbackState.value = SpeechPlaybackState(null, false, false, null)
+            val previousStop = stopJob
+            val nextStop = scope.launch {
+                previousStop?.join()
+                stopMutex.withLock {
+                    try {
+                        outputAdapter.stop()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Error) {
+                        throw failure
+                    } catch (_: Exception) {
+                        // A device stop failure must not keep the new generation from starting.
+                    }
+                }
+            }
+            stopJob = nextStop
+            result = SupersedeResult(next, nextStop)
         }
         old?.cancel()
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                outputAdapter.stop()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Error) {
-                throw failure
-            } catch (_: Exception) {
-                // A device stop failure must not keep the new generation from starting.
-            }
-        }
-        return next
+        return result
     }
 
-    private fun launchPlayback(myGen: Long, messageId: MessageId?, text: String) {
+    private fun launchPlayback(myGen: Long, messageId: MessageId?, text: String, previousStopJob: Job?) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val currentConfig = config.value
                 if (currentConfig.engine == TtsEngineKind.SYSTEM) {
-                    if (isCurrent(myGen)) setState(myGen, SpeechPlaybackState(messageId, false, true, null))
+                    if (!awaitPreviousStop(myGen, previousStopJob)) return@launch
+                    setState(myGen, SpeechPlaybackState(messageId, false, true, null))
                     outputAdapter.speakSystem(text, currentConfig.voice, currentConfig.speed)
                 } else {
                     if (isCurrent(myGen)) setState(myGen, SpeechPlaybackState(messageId, true, false, null))
@@ -106,7 +119,7 @@ class SpeechFacadeImpl(
                             return@launch
                         }
                         is DomainResult.Ok -> {
-                            if (!isCurrent(myGen)) return@launch
+                            if (!awaitPreviousStop(myGen, previousStopJob)) return@launch
                             setState(myGen, SpeechPlaybackState(messageId, false, true, null))
                             outputAdapter.playAudioBytes(result.value)
                         }
@@ -130,6 +143,11 @@ class SpeechFacadeImpl(
                 job.start()
             } else job.cancel()
         }
+    }
+
+    private suspend fun awaitPreviousStop(myGen: Long, previousStopJob: Job?): Boolean {
+        previousStopJob?.join()
+        return isCurrent(myGen)
     }
 
     private fun isCurrent(myGen: Long): Boolean = generation.get() == myGen

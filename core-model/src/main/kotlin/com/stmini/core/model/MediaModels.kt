@@ -15,14 +15,34 @@ class SafeImageAttachment(bytes: ByteArray, val mimeType: String, val width: Int
 data class ExtractedDocumentSample(val text: String, val usedChars: Int, val omittedChars: Int, val sourceFormat: String)
 data class ChatAttachmentRef(val attachmentId: String, val kind: AttachmentKind, val mimeType: String, val fileName: String, val sizeBytes: Long, val fallbackText: String, val width: Int? = null, val height: Int? = null)
 
-class PendingUserAttachment private constructor(val kind: AttachmentKind, val mimeType: String, val fileName: String, bytes: ByteArray?, val extractedText: String?, val width: Int?, val height: Int?) {
+class PendingUserAttachment private constructor(
+    val kind: AttachmentKind,
+    val mimeType: String,
+    val fileName: String,
+    bytes: ByteArray?,
+    val extractedText: String?,
+    val fallbackText: String,
+    val width: Int?,
+    val height: Int?,
+) {
     private val content = bytes?.copyOf()
     val sizeBytes: Long get() = content?.size?.toLong() ?: 0L
     fun copyBytes(): ByteArray? = content?.copyOf()
-    override fun equals(other: Any?) = other is PendingUserAttachment && kind == other.kind && mimeType == other.mimeType && fileName == other.fileName && extractedText == other.extractedText && width == other.width && height == other.height && ((content == null && other.content == null) || (content != null && other.content != null && content.contentEquals(other.content)))
-    override fun hashCode() = 31 * (31 * (31 * (31 * (31 * kind.hashCode() + mimeType.hashCode()) + fileName.hashCode()) + (content?.contentHashCode() ?: 0)) + (extractedText?.hashCode() ?: 0)) + (width ?: 0) + (height ?: 0)
-    override fun toString() = "PendingUserAttachment(kind=$kind, mimeType=$mimeType, fileName=$fileName, sizeBytes=$sizeBytes, hasExtractedText=${extractedText != null})"
-    companion object { fun of(kind: AttachmentKind, mimeType: String, fileName: String, bytes: ByteArray? = null, extractedText: String? = null, width: Int? = null, height: Int? = null) = PendingUserAttachment(kind, mimeType, fileName, bytes, extractedText, width, height) }
+    override fun equals(other: Any?) = other is PendingUserAttachment && kind == other.kind && mimeType == other.mimeType && fileName == other.fileName && extractedText == other.extractedText && fallbackText == other.fallbackText && width == other.width && height == other.height && ((content == null && other.content == null) || (content != null && other.content != null && content.contentEquals(other.content)))
+    override fun hashCode() = 31 * (31 * (31 * (31 * (31 * (31 * kind.hashCode() + mimeType.hashCode()) + fileName.hashCode()) + (content?.contentHashCode() ?: 0)) + (extractedText?.hashCode() ?: 0)) + fallbackText.hashCode()) + (width ?: 0) + (height ?: 0)
+    override fun toString() = "PendingUserAttachment(kind=$kind, mimeType=$mimeType, fileName=$fileName, sizeBytes=$sizeBytes, hasExtractedText=${extractedText != null}, fallbackText=$fallbackText)"
+    companion object {
+        fun of(
+            kind: AttachmentKind,
+            mimeType: String,
+            fileName: String,
+            bytes: ByteArray? = null,
+            extractedText: String? = null,
+            width: Int? = null,
+            height: Int? = null,
+            fallbackText: String = extractedText.orEmpty(),
+        ) = PendingUserAttachment(kind, mimeType, fileName, bytes, extractedText, fallbackText, width, height)
+    }
 }
 
 class LlmAttachmentPart private constructor(val attachmentId: String?, val kind: AttachmentKind, val mimeType: String, val fileName: String, val sizeBytes: Long, val base64Data: String?, val fallbackText: String) {

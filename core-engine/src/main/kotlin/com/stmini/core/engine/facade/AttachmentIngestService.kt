@@ -27,7 +27,7 @@ class AttachmentIngestService(
                     is DomainResult.Err -> result
                     is DomainResult.Ok -> {
                         val image = result.value
-                        DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.IMAGE, image.mimeType, fileName, image.copyBytes(), extractedText = "Image attachment: $fileName", width = image.width, height = image.height))
+                        DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.IMAGE, image.mimeType, fileName, image.copyBytes(), fallbackText = "Image attachment: $fileName", width = image.width, height = image.height))
                     }
                 }
             } else if (normalizedMime == "application/pdf" || extension == "pdf") {
@@ -36,11 +36,11 @@ class AttachmentIngestService(
                 if (bytes.isEmpty() || !bytes.copyOfRange(0, minOf(bytes.size, PDF_HEADER_SCAN_BYTES)).toString(Charsets.ISO_8859_1).contains("%PDF-")) {
                     return DomainResult.Err(DomainError.Validation("invalid_pdf", "The selected file does not contain a valid PDF signature"))
                 }
-                DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.PDF, "application/pdf", fileName, bytes, extractedText = "PDF attachment: $fileName"))
+                DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.PDF, "application/pdf", fileName, bytes, fallbackText = "PDF attachment: $fileName"))
             } else {
                 when (val result = documentExtractor.extract(source, fileName, maxDocumentChars)) {
                     is DomainResult.Err -> result
-                    is DomainResult.Ok -> DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.DOCUMENT_TEXT, "text/plain", fileName, extractedText = result.value.text))
+                    is DomainResult.Ok -> DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.DOCUMENT_TEXT, "text/plain", fileName, extractedText = result.value.text, fallbackText = result.value.text))
                 }
             }
         } catch (cancelled: CancellationException) {

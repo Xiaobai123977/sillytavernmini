@@ -37,7 +37,66 @@ class SpeechFacadeTest {
             awaitCancellation()
         }
     }
+    private class DelayedStopAdapter : SpeechOutputAdapter {
+        val stopCalls = java.util.concurrent.atomic.AtomicInteger()
+        val firstStopEntered = CompletableDeferred<Unit>()
+        val firstStopRelease = CompletableDeferred<Unit>()
+        val secondStopEntered = CompletableDeferred<Unit>()
+        val secondStopRelease = CompletableDeferred<Unit>()
+        val started = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val speakEntered = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val speakRelease = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+
+        override suspend fun stop() {
+            when (stopCalls.incrementAndGet()) {
+                1 -> {
+                    firstStopEntered.complete(Unit)
+                    firstStopRelease.await()
+                }
+                else -> {
+                    secondStopEntered.complete(Unit)
+                    secondStopRelease.await()
+                }
+            }
+        }
+
+        override suspend fun speakSystem(text: String, voice: String, speed: Double) {
+            started += text
+            speakEntered.computeIfAbsent(text) { CompletableDeferred() }.complete(Unit)
+            speakRelease.computeIfAbsent(text) { CompletableDeferred() }.await()
+        }
+
+        override suspend fun playAudioBytes(audio: SpeechAudioPayload) = awaitCancellation()
+    }
     private fun config(engine: TtsEngineKind) = SpeechConfig.of(engine = engine, baseUrl = if (engine == TtsEngineKind.OPENAI_COMPATIBLE) "https://example.com" else "", model = "voice-model", voice = "alloy")
+
+    @Test fun `new message waits for previous adapter stop before starting playback`() = runBlocking {
+        val adapter = DelayedStopAdapter()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val facade = SpeechFacadeImpl(ConfigRepo(config(TtsEngineKind.SYSTEM)), Client(), adapter, testScope)
+        try {
+            facade.toggleMessage(ChatId("chat"), MessageId("a"), "A")
+            withTimeout(1000) { adapter.firstStopEntered.await() }
+            assertTrue(adapter.started.isEmpty())
+            adapter.firstStopRelease.complete(Unit)
+            withTimeout(1000) { adapter.speakEntered.getOrPut("A") { CompletableDeferred() }.await() }
+
+            facade.toggleMessage(ChatId("chat"), MessageId("b"), "B")
+            withTimeout(1000) { adapter.secondStopEntered.await() }
+            assertEquals(listOf("A"), adapter.started)
+            adapter.secondStopRelease.complete(Unit)
+            withTimeout(1000) { adapter.speakEntered.getOrPut("B") { CompletableDeferred() }.await() }
+            assertEquals(listOf("A", "B"), adapter.started)
+
+            adapter.speakRelease.getValue("B").complete(Unit)
+            withTimeout(1000) {
+                while (facade.playbackState.value.playing) yield()
+            }
+            assertFalse(facade.playbackState.value.playing)
+        } finally {
+            testScope.cancel()
+        }
+    }
 
     @Test fun `new message and stop immediately cancel blocked system playback`() = runBlocking {
         val adapter = Adapter()

@@ -223,8 +223,8 @@ class ChatFacadeImpl(
                             is DomainResult.Ok -> storedIds += id
                         }
                         val fallback = when (attachment.kind) {
-                            AttachmentKind.IMAGE -> attachment.extractedText?.takeIf(String::isNotBlank) ?: "Image attachment: ${attachment.fileName}"
-                            AttachmentKind.PDF -> attachment.extractedText?.takeIf(String::isNotBlank) ?: "PDF attachment: ${attachment.fileName}"
+                            AttachmentKind.IMAGE -> attachment.fallbackText.ifBlank { "Image attachment: ${attachment.fileName}" }
+                            AttachmentKind.PDF -> attachment.fallbackText.ifBlank { "PDF attachment: ${attachment.fileName}" }
                             AttachmentKind.DOCUMENT_TEXT -> error("unreachable")
                         }
                         refs += ChatAttachmentRef(id, attachment.kind, attachment.mimeType, attachment.fileName, bytes.size.toLong(), fallback, attachment.width, attachment.height)

@@ -15,6 +15,7 @@ object AttachmentBudgetAdmission {
                 if (!allowed) return@map attachment.fallbackText
                 val inline = attachment.base64Data
                 if (inline != null) {
+                    if (!isStrictBase64(inline)) return@map attachment.fallbackText
                     if (inline.length > remaining) return@map attachment.fallbackText
                     remaining -= inline.length
                     attachment
@@ -39,4 +40,8 @@ object AttachmentBudgetAdmission {
             LlmMessage(message.role, text, message.name, parts)
         }
     }
+
+    private fun isStrictBase64(value: String): Boolean = value.isNotEmpty() && BASE64_PATTERN.matches(value)
+
+    private val BASE64_PATTERN = Regex("(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
 }

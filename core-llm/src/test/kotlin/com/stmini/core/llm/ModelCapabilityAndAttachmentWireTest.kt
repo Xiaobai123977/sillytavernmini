@@ -32,6 +32,17 @@ class ModelCapabilityAndAttachmentWireTest {
         assertTrue(((20L * 1024 * 1024 + 2) / 3) * 4 <= ATTACHMENT_BUDGET_BASE64_CHARS)
     }
 
+    @Test fun invalidInlineBase64FallsBackWithoutConsumingBudget() = runBlocking {
+        val fullBudget = "A".repeat(ATTACHMENT_BUDGET_BASE64_CHARS)
+        val admitted = AttachmentBudgetAdmission.admit(listOf(LlmMessage("user", "inspect", attachments = listOf(
+            LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "bad.png", "éAAA", "invalid image"),
+            LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "full.png", fullBudget, "full image"),
+        ))), ResolvedModelCapabilities(vision = true), null).single()
+        assertEquals("inspect\ninvalid image", admitted.content)
+        assertEquals(1, admitted.attachments.size)
+        assertEquals(fullBudget, admitted.attachments.single().base64Data)
+    }
+
     @Test fun unsupportedLargePdfDoesNotLoadOrConsumeBudgetBeforeSupportedImage() = runBlocking {
         val requested = mutableListOf<String>()
         val media = object : MediaAttachmentStore {
