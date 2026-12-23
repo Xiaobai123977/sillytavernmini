@@ -25,6 +25,8 @@ class OkHttpLlmClient(
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder().build(),
     private val clock: Clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() },
     private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
+    private val mediaAttachmentStore: MediaAttachmentStore? = null,
+    private val modelCatalogRegistry: ModelCatalogRegistry = ModelCatalogRegistry.defaultOffline(),
 ) : LlmClient {
     private val httpClient = privateRequestFilter.clientBuilder(okHttpClient).build()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -96,7 +98,12 @@ class OkHttpLlmClient(
         val key = secretStore.get(provider.secretRef)
             ?: return DomainResult.Err(DomainError.AuthOrConfig("missing_api_key", "Provider has no API key"))
         return try {
-            DomainResult.Ok(fetchModelsInternal(provider, key.unsafeReveal()))
+            val remoteModels = fetchModelsInternal(provider, key.unsafeReveal())
+            DomainResult.Ok(remoteModels.map { modelCatalogRegistry.enrich(it, provider.id.value) })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Error) {
+            throw error
         } catch (error: Throwable) {
             DomainResult.Err(mapException(error))
         }
@@ -188,7 +195,9 @@ class OkHttpLlmClient(
         continuation.invokeOnCancellation { call.cancel() }
     }
 
-    private fun prepareRequest(target: ResolvedExecutionTarget, request: LlmRequest): Request {
+    private suspend fun prepareRequest(target: ResolvedExecutionTarget, request: LlmRequest): Request {
+        val admitted = AttachmentBudgetAdmission.admit(request.messages, target.capabilities, mediaAttachmentStore)
+        val preparedRequest = LlmRequest.of(request.sessionKey, admitted, request.samplingOverride, request.stream)
         val url = when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> endpoint(target.baseUrl, "v1", if (target.apiWireMode == OpenAiWireMode.RESPONSES) "responses" else "chat/completions")
             ProviderKind.ANTHROPIC -> endpoint(target.baseUrl, "v1", "messages")
@@ -200,9 +209,9 @@ class OkHttpLlmClient(
             }
         }
         val body = when (target.providerKind) {
-            ProviderKind.OPENAI_COMPATIBLE -> if (target.apiWireMode == OpenAiWireMode.RESPONSES) openAiResponsesBody(target, request) else openAiChatBody(target, request)
-            ProviderKind.ANTHROPIC -> anthropicBody(target, request)
-            ProviderKind.GEMINI -> geminiBody(target, request)
+            ProviderKind.OPENAI_COMPATIBLE -> if (target.apiWireMode == OpenAiWireMode.RESPONSES) openAiResponsesBody(target, preparedRequest) else openAiChatBody(target, preparedRequest)
+            ProviderKind.ANTHROPIC -> anthropicBody(target, preparedRequest)
+            ProviderKind.GEMINI -> geminiBody(target, preparedRequest)
         }
         val requestBuilder = Request.Builder().url(url).post(body).headers(headers(target, target.apiKey.unsafeReveal(), includeAuth = true))
         if (target.providerKind == ProviderKind.ANTHROPIC) requestBuilder.header("anthropic-version", "2023-06-01")
@@ -437,7 +446,13 @@ class OkHttpLlmClient(
     }
 
     private fun openAiChatBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
-        val messages = buildJsonArray { request.messages.forEach { add(buildJsonObject { put("role", it.role); put("content", it.content); it.name?.let { name -> put("name", name) } }) } }
+        val messages = buildJsonArray { request.messages.forEach { message -> add(buildJsonObject {
+            put("role", message.role); message.name?.let { put("name", it) }
+            if (message.attachments.isEmpty()) put("content", message.content) else put("content", buildJsonArray {
+                if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
+                message.attachments.forEach { part -> add(attachmentJson(part, responses = false)) }
+            })
+        }) } }
         return buildJsonObject {
             put("model", target.modelId); put("messages", messages); put("stream", request.stream)
             samplingJson(target.sampling).forEach { (key, value) -> put(key, value) }
@@ -447,50 +462,96 @@ class OkHttpLlmClient(
 
     private fun openAiResponsesBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody = buildJsonObject {
         put("model", target.modelId); put("stream", request.stream); put("store", false)
-        put("input", buildJsonArray { request.messages.forEach { add(buildJsonObject { put("role", it.role); put("content", it.content) }) } })
+        put("input", buildJsonArray { request.messages.forEach { message -> add(buildJsonObject { put("role", message.role); put("content", buildJsonArray {
+            if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "input_text"); put("text", message.content) })
+            message.attachments.forEach { add(attachmentJson(it, responses = true)) }
+        }) }) } })
         samplingJson(target.sampling).forEach { (key, value) -> put(key.replace("max_tokens", "max_output_tokens"), value) }
     }.toString().toRequestBody(JSON)
 
+    private fun attachmentJson(part: LlmAttachmentPart, responses: Boolean): JsonObject = when (part.kind) {
+        AttachmentKind.IMAGE -> buildJsonObject {
+            if (responses) { put("type", "input_image"); put("image_url", "data:${part.mimeType};base64,${part.base64Data}") }
+            else { put("type", "image_url"); put("image_url", buildJsonObject { put("url", "data:${part.mimeType};base64,${part.base64Data}") }) }
+        }
+        AttachmentKind.PDF -> buildJsonObject {
+            if (responses) { put("type", "input_file"); put("filename", part.fileName); put("file_data", "data:application/pdf;base64,${part.base64Data}") }
+            else { put("type", "file"); put("file", buildJsonObject { put("filename", part.fileName); put("file_data", "data:application/pdf;base64,${part.base64Data}") }) }
+        }
+        AttachmentKind.DOCUMENT_TEXT -> buildJsonObject { put("type", if (responses) "input_text" else "text"); put("text", part.fallbackText) }
+    }
+
     private fun anthropicBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
+        if (request.messages.none { it.attachments.isNotEmpty() }) {
+            val systems = request.messages.filter { it.role == "system" }.map { it.content }
+            val turns = mutableListOf<Pair<String, String>>()
+            request.messages.filterNot { it.role == "system" }.forEach { message ->
+                val role = if (message.role == "assistant") "assistant" else "user"
+                val previous = turns.lastOrNull()
+                if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}" else turns += role to message.content
+            }
+            if (turns.isEmpty()) turns += "user" to "\\u200b" else if (turns.first().first == "assistant") turns.add(0, "user" to "\\u200b")
+            return buildJsonObject {
+                put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
+                put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content.ifEmpty { "\\u200b" }) }) } })
+                if (systems.isNotEmpty()) put("system", systems.joinToString("\n\n"))
+                target.sampling.temperature?.let { put("temperature", it) }
+            }.toString().toRequestBody(JSON)
+        }
         val systems = request.messages.filter { it.role == "system" }.map { it.content }
-        val turns = mutableListOf<Pair<String, String>>()
+        val turns = mutableListOf<Pair<String, JsonArray>>()
         request.messages.filterNot { it.role == "system" }.forEach { message ->
             val role = if (message.role == "assistant") "assistant" else "user"
+            val blocks = buildJsonArray {
+                if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
+                message.attachments.forEach { part -> when (part.kind) {
+                    AttachmentKind.IMAGE -> add(buildJsonObject { put("type", "image"); put("source", buildJsonObject { put("type", "base64"); put("media_type", part.mimeType); put("data", part.base64Data.orEmpty()) }) })
+                    AttachmentKind.PDF -> add(buildJsonObject { put("type", "document"); put("source", buildJsonObject { put("type", "base64"); put("media_type", "application/pdf"); put("data", part.base64Data.orEmpty()) }) })
+                    AttachmentKind.DOCUMENT_TEXT -> add(buildJsonObject { put("type", "text"); put("text", part.fallbackText) })
+                } }
+            }
             val previous = turns.lastOrNull()
-            if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}"
-            else turns += role to message.content
+            if (previous?.first == role) turns[turns.lastIndex] = role to buildJsonArray { previous.second.forEach { add(it) }; blocks.forEach { add(it) } } else turns += role to blocks
         }
-        if (turns.isEmpty()) turns += "user" to "\u200b"
-        else if (turns.first().first == "assistant") turns.add(0, "user" to "\u200b")
+        if (turns.isEmpty()) turns += "user" to buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", "\\u200b") }) }
+        else if (turns.first().first == "assistant") turns.add(0, "user" to buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", "\\u200b") }) })
         return buildJsonObject {
             put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
-            put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content.ifEmpty { "\u200b" }) }) } })
+            put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content) }) } })
             if (systems.isNotEmpty()) put("system", systems.joinToString("\n\n"))
             target.sampling.temperature?.let { put("temperature", it) }
         }.toString().toRequestBody(JSON)
     }
 
     private fun geminiBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
+        if (request.messages.none { it.attachments.isNotEmpty() }) {
+            val systems = request.messages.filter { it.role == "system" }.map { it.content }
+            val turns = mutableListOf<Pair<String, String>>()
+            request.messages.filterNot { it.role == "system" }.forEach { message ->
+                val role = if (message.role == "assistant") "model" else "user"
+                val previous = turns.lastOrNull()
+                if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}" else turns += role to message.content
+            }
+            if (turns.isEmpty()) turns += "user" to "\\u200b" else if (turns.first().first == "model") turns.add(0, "user" to "\\u200b")
+            return buildJsonObject {
+                put("contents", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("parts", buildJsonArray { add(buildJsonObject { put("text", content) }) }) }) } })
+                if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systems.joinToString("\n\n")) }) }) })
+                put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
+            }.toString().toRequestBody(JSON)
+        }
         val systems = request.messages.filter { it.role == "system" }.map { it.content }
-        val turns = mutableListOf<Pair<String, String>>()
-        request.messages.filterNot { it.role == "system" }.forEach { message ->
-            val role = if (message.role == "assistant") "model" else "user"
-            val previous = turns.lastOrNull()
-            if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}"
-            else turns += role to message.content
-        }
-        if (turns.isEmpty()) turns += "user" to "\u200b"
-        else if (turns.first().first == "model") turns.add(0, "user" to "\u200b")
-        val modelHasNoAssistantPrefill = Regex("gemini-3\\.[67]-flash|gemini-3\\.5-flash-lite").containsMatchIn(target.modelId)
-        if (modelHasNoAssistantPrefill && turns.lastOrNull()?.first == "model") {
-            val (_, content) = turns.removeAt(turns.lastIndex)
-            val previous = turns.lastOrNull()
-            if (previous?.first == "user") turns[turns.lastIndex] = "user" to "${previous.second}\n\n$content"
-            else turns += "user" to content
-        }
         return buildJsonObject {
-            put("contents", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("parts", buildJsonArray { add(buildJsonObject { put("text", content) }) }) }) } })
-            if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systems.joinToString("\n\n")) }) }) })
+            put("contents", buildJsonArray { request.messages.filterNot { it.role == "system" }.forEach { message -> add(buildJsonObject {
+                put("role", if (message.role == "assistant") "model" else "user")
+                put("parts", buildJsonArray {
+                    if (message.content.isNotEmpty()) add(buildJsonObject { put("text", message.content) })
+                    message.attachments.forEach { part -> when (part.kind) {
+                        AttachmentKind.IMAGE, AttachmentKind.PDF -> add(buildJsonObject { put("inlineData", buildJsonObject { put("mimeType", if (part.kind == AttachmentKind.PDF) "application/pdf" else part.mimeType); put("data", part.base64Data.orEmpty()) }) })
+                        AttachmentKind.DOCUMENT_TEXT -> add(buildJsonObject { put("text", part.fallbackText) })
+                    } }
+                })
+            }) } })
+            if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { systems.forEach { add(buildJsonObject { put("text", it) }) } }) })
             put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
         }.toString().toRequestBody(JSON)
     }

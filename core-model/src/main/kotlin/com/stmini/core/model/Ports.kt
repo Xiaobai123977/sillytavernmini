@@ -135,6 +135,20 @@ interface RequestLogRepository {
     suspend fun clear(): DomainResult<Unit>
 }
 
+interface ModelCatalogCacheStore {
+    suspend fun read(): String?
+    suspend fun write(serialized: String)
+    suspend fun delete()
+}
+
+data class ModelCatalogStatus(
+    val source: String,
+    val providerCount: Int,
+    val modelCount: Int,
+    val updatedAtEpochMs: Long?,
+    val lastError: String? = null,
+)
+
 interface ModelConfigResolver {
     suspend fun resolvePlan(request: PlanResolveRequest): DomainResult<GenerationPlan>
 }

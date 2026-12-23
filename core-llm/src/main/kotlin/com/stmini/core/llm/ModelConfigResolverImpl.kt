@@ -8,6 +8,7 @@ class ModelConfigResolverImpl(
     private val configRepository: AiConfigRepository,
     private val secretStore: SecretStore,
     private val clock: Clock,
+    private val modelCatalogRegistry: ModelCatalogRegistry = ModelCatalogRegistry.defaultOffline(),
 ) : ModelConfigResolver {
     private val cooldownUntil = ConcurrentHashMap<PoolEntryId, Long>()
 
@@ -43,6 +44,7 @@ class ModelConfigResolverImpl(
                 additionalSensitiveHeaderNames = provider.additionalSensitiveHeaderNames,
                 apiKey = key,
                 sampling = mergeSampling(entry.sampling, request.presetSamplingOverride),
+                capabilities = ModelCapabilityResolver.resolve(provider.kind, provider.apiWireMode, entry.modelId, provider.id.value, modelCatalogRegistry, entry.capabilities),
             )
         }
         if (targets.isEmpty()) {

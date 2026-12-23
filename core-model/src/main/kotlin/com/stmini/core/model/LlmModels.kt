@@ -28,7 +28,16 @@ class LlmMessage private constructor(val role:String,val content:String,val name
 class LlmRequest private constructor(val sessionKey:String?,val messages:List<LlmMessage>,val samplingOverride:SamplingConfig,val stream:Boolean) { companion object { fun of(sessionKey:String?,messages:List<LlmMessage>,samplingOverride:SamplingConfig,stream:Boolean)=LlmRequest(sessionKey,freezeList(messages),samplingOverride,stream) } }
 data class TokenUsage(val promptTokens:Int?,val completionTokens:Int?,val totalTokens:Int?)
 sealed interface LlmStreamEvent { data class TextDelta(val text:String):LlmStreamEvent; data class ThinkingDelta(val text:String):LlmStreamEvent; data class ToolCallDelta(val index:Int,val id:String?,val name:String?,val argumentsDelta:String):LlmStreamEvent; data class StructuredOutputDelta(val payload:String):LlmStreamEvent; data class Completed(val resolvedProviderId:ProviderId,val resolvedPoolEntryId:PoolEntryId,val resolvedModel:String,val finishReason:String?,val usage:TokenUsage?):LlmStreamEvent; data class Failed(val error:DomainError.LlmFailure):LlmStreamEvent }
-data class RemoteModelInfo(val id:String,val displayName:String,val contextWindow:Int?=null)
+data class RemoteModelInfo(
+    val id: String,
+    val displayName: String,
+    val contextWindow: Int? = null,
+    val maxOutputTokens: Int? = null,
+    val vision: Boolean = false,
+    val pdf: Boolean = false,
+    val reasoning: Boolean = false,
+    val video: Boolean = false,
+)
 data class RedactedRequestLog(val id:String,val timestampEpochMs:Long,val providerId:ProviderId,val poolEntryId:PoolEntryId?,val modelId:String,val httpStatus:Int?,val durationMs:Long,val succeeded:Boolean,val errorCode:String?,val redactedSummary:String)
 data class DiagnosticStepResult(val step:String,val passed:Boolean,val durationMs:Long,val detail:String,val suggestion:String?=null)
 class ConnectivityDiagnosticReport private constructor(val providerId:ProviderId,val modelId:String?,val steps:List<DiagnosticStepResult>,val allPassed:Boolean) { companion object { fun of(providerId:ProviderId,modelId:String?,steps:List<DiagnosticStepResult>,allPassed:Boolean)=ConnectivityDiagnosticReport(providerId,modelId,freezeList(steps),allPassed) } }
