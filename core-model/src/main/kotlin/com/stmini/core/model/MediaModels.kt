@@ -12,8 +12,12 @@ class SafeImageAttachment(bytes: ByteArray, val mimeType: String, val width: Int
     override fun toString() = "SafeImageAttachment(sizeBytes=$sizeBytes, mimeType=$mimeType, width=$width, height=$height, converted=$converted)"
 }
 
-data class ExtractedDocumentSample(val text: String, val usedChars: Int, val omittedChars: Int, val sourceFormat: String)
-data class ChatAttachmentRef(val attachmentId: String, val kind: AttachmentKind, val mimeType: String, val fileName: String, val sizeBytes: Long, val fallbackText: String, val width: Int? = null, val height: Int? = null)
+data class ExtractedDocumentSample(val text: String, val usedChars: Int, val omittedChars: Int, val sourceFormat: String) {
+    override fun toString() = "ExtractedDocumentSample(usedChars=$usedChars, omittedChars=$omittedChars, sourceFormat=$sourceFormat)"
+}
+data class ChatAttachmentRef(val attachmentId: String, val kind: AttachmentKind, val mimeType: String, val fileName: String, val sizeBytes: Long, val fallbackText: String, val width: Int? = null, val height: Int? = null) {
+    override fun toString() = "ChatAttachmentRef(attachmentId=$attachmentId, kind=$kind, mimeType=$mimeType, fileName=$fileName, sizeBytes=$sizeBytes, hasFallbackText=${fallbackText.isNotEmpty()}, width=$width, height=$height)"
+}
 
 class PendingUserAttachment private constructor(
     val kind: AttachmentKind,
@@ -30,7 +34,7 @@ class PendingUserAttachment private constructor(
     fun copyBytes(): ByteArray? = content?.copyOf()
     override fun equals(other: Any?) = other is PendingUserAttachment && kind == other.kind && mimeType == other.mimeType && fileName == other.fileName && extractedText == other.extractedText && fallbackText == other.fallbackText && width == other.width && height == other.height && ((content == null && other.content == null) || (content != null && other.content != null && content.contentEquals(other.content)))
     override fun hashCode() = 31 * (31 * (31 * (31 * (31 * (31 * kind.hashCode() + mimeType.hashCode()) + fileName.hashCode()) + (content?.contentHashCode() ?: 0)) + (extractedText?.hashCode() ?: 0)) + fallbackText.hashCode()) + (width ?: 0) + (height ?: 0)
-    override fun toString() = "PendingUserAttachment(kind=$kind, mimeType=$mimeType, fileName=$fileName, sizeBytes=$sizeBytes, hasExtractedText=${extractedText != null}, fallbackText=$fallbackText)"
+    override fun toString() = "PendingUserAttachment(kind=$kind, mimeType=$mimeType, fileName=$fileName, sizeBytes=$sizeBytes, hasExtractedText=${extractedText != null}, fallbackLength=${fallbackText.length})"
     companion object {
         fun of(
             kind: AttachmentKind,

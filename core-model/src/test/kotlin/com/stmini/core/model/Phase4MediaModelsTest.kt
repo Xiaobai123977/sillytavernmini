@@ -19,6 +19,34 @@ class Phase4MediaModelsTest {
         assertEquals("LlmMessage(role=user, content=hello, name=n, attachments=[$part])",msg.toString())
         assertNotEquals(msg,msg.copy(content="different"))
     }
+    @Test fun attachmentToStringsRedactDocumentContentAndInlineData() {
+        val sensitiveBody = "private document body 7f3a"
+        val sensitiveBase64 = "c2Vuc2l0aXZlLWJhc2U2NA=="
+        val pending = PendingUserAttachment.of(
+            AttachmentKind.DOCUMENT_TEXT,
+            "text/plain",
+            "private.txt",
+            extractedText = sensitiveBody,
+            fallbackText = sensitiveBody,
+        )
+        val inlinePart = LlmAttachmentPart.ofInline(
+            AttachmentKind.DOCUMENT_TEXT,
+            "text/plain",
+            "private.txt",
+            sensitiveBase64,
+            sensitiveBody,
+        )
+        val extractedSample = ExtractedDocumentSample(sensitiveBody, sensitiveBody.length, 0, "txt")
+        val chatRef = ChatAttachmentRef("attachment-1", AttachmentKind.DOCUMENT_TEXT, "text/plain", "private.txt", 42L, sensitiveBody)
+
+        assertFalse(pending.toString().contains(sensitiveBody))
+        assertTrue(pending.toString().contains("fallbackLength=${sensitiveBody.length}"))
+        assertFalse(inlinePart.toString().contains(sensitiveBody))
+        assertFalse(inlinePart.toString().contains(sensitiveBase64))
+        assertFalse(extractedSample.toString().contains(sensitiveBody))
+        assertFalse(chatRef.toString().contains(sensitiveBody))
+    }
+
     @Test fun byteAndMediaValuesDefensivelyCopy() {
         val source=byteArrayOf(1,2,3); val pending=PendingUserAttachment.of(AttachmentKind.IMAGE,"image/png","x.png",source)
         source[0]=9; val copied=pending.copyBytes()!!; assertEquals(1,copied[0].toInt()); copied[1]=8; assertEquals(2,pending.copyBytes()!![1].toInt())
