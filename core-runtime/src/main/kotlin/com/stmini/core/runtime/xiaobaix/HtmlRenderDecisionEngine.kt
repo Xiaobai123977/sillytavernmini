@@ -16,7 +16,7 @@ class HtmlRenderDecisionEngine {
             .findAll(content).map { it.value.trimEnd('.', ',') }.toList()
         val deniedHosts = urls.filterNot { url ->
             val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
-            security.allowExternalHttps && host != null && (security.allowedExternalHttpsHosts.isEmpty() || host in security.allowedExternalHttpsHosts)
+            security.allowExternalHttps && host != null && security.allowedExternalHttpsHosts.isNotEmpty() && host in security.allowedExternalHttpsHosts
         }
         val externalAllowed = urls.isEmpty() || deniedHosts.isEmpty()
         if (hasScript && "html_script" in capabilities.capabilities && externalAllowed) {

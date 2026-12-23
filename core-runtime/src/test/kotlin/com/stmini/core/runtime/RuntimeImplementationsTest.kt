@@ -82,6 +82,12 @@ class RuntimeImplementationsTest {
             "th_probe_card.json" to (setOf("th_scripts") to CapabilityLevel.L2),
             "world_simulator_render_card.json" to (setOf("html_script") to CapabilityLevel.L2),
             "xiaobaix_chicago_world.json" to (setOf("LittleWhiteBox", "varevent") to CapabilityLevel.L3),
+            "legacy_quirky_v1_v2_card.json" to (emptySet<String>() to CapabilityLevel.L0),
+            "mvu_nested_status_card.json" to (setOf("mvu") to CapabilityLevel.L3),
+            "th_full_bridge_card.json" to (setOf("tavern_helper", "html_script") to CapabilityLevel.L2),
+            "xbx_l3_external_card.json" to (setOf("LittleWhiteBox", "varevent", "html_script", "external_https_resources", "external_urls") to CapabilityLevel.L3),
+            "charx_multi_asset_card.json" to (setOf("world") to CapabilityLevel.L3),
+            "byaf_native_card.json" to (emptySet<String>() to CapabilityLevel.L0),
         )
         expected.forEach { (name, result) ->
             val raw = checkNotNull(javaClass.getResourceAsStream("/test_cards/$name")).bufferedReader().use { RawJsonDocument.fromJsonString(it.readText()) }

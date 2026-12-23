@@ -85,9 +85,9 @@ class PngCardCodec : CardCodec {
 
     private fun decodeCandidate(text: Pair<String, String>): Candidate {
         val decoded = Base64.getDecoder().decode(text.second)
-        val document = RawJsonDocument.fromJsonString(decoded.toString(Charsets.UTF_8))
-        val validation = CardValidator.validate(document)
-        val version = validation.version ?: throw IllegalArgumentException(validation.error ?: "invalid card")
+        val document = parseJsonDocument(decoded)
+        val validationVersion = tolerantSpecVersion(document)
+        val version = validationVersion ?: throw IllegalArgumentException(CardValidator.lastValidationError ?: "invalid card")
         return Candidate(document, decoded, version)
     }
 

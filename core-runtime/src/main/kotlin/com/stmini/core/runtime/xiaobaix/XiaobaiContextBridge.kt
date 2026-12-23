@@ -176,6 +176,6 @@ class XiaobaiContextBridge(
     fun pendingCount(frameId: String, scopeEpoch: Long): Int = synchronized(lock) { frames[Key(frameId, scopeEpoch)]?.pending?.size ?: 0 }
 
     companion object {
-        val EVENT_NAMES = setOf("chat_created", "chat_branched", "chat_deleted", "message_swiped", "message_updated", "variables_updated")
+        val EVENT_NAMES = setOf("chat_created", "chat_branched", "chat_deleted", "chat_changed", "message_swiped", "message_updated", "variables_updated")
     }
 }

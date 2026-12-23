@@ -21,44 +21,139 @@ internal fun deepMerge(existing: JsonElement, incoming: JsonElement): JsonElemen
     return JsonObject(merged)
 }
 
-internal fun setJsonPath(root: JsonElement, path: List<String>, value: JsonElement): JsonElement {
-    require(path.isNotEmpty())
-    fun set(node: JsonObject, index: Int): JsonObject {
-        val result = LinkedHashMap(node)
-        val key = path[index]
-        result[key] = if (index == path.lastIndex) frozen(value)
-        else set(node[key] as? JsonObject ?: JsonObject(emptyMap()), index + 1)
-        return JsonObject(result)
-    }
-    return set(root as? JsonObject ?: JsonObject(emptyMap()), 0)
+internal sealed interface JsonPathPart {
+    data class Key(val value: String) : JsonPathPart
+    data class Index(val value: Int) : JsonPathPart
 }
 
-internal fun removeJsonPath(root: JsonElement, path: List<String>): JsonElement {
-    if (path.isEmpty() || root !is JsonObject) return root
-    fun remove(node: JsonObject, index: Int): JsonObject {
-        val result = LinkedHashMap(node)
-        if (index == path.lastIndex) result.remove(path[index])
-        else (node[path[index]] as? JsonObject)?.let { result[path[index]] = remove(it, index + 1) }
-        return JsonObject(result)
+data class JsonPathLookup(val found: Boolean, val value: JsonElement?)
+
+internal fun parseJsonPath(path: String): List<JsonPathPart> {
+    val result = mutableListOf<JsonPathPart>()
+    var index = 0
+    fun skipDot() {
+        if (index < path.length && path[index] == '.') index++
+    }
+    while (index < path.length) {
+        if (path[index] == '.') {
+            index++
+            continue
+        }
+        if (path[index] == '[') {
+            index++
+            if (index >= path.length) throw IllegalArgumentException("Unclosed path bracket")
+            val quote = path[index].takeIf { it == '\'' || it == '"' }
+            if (quote != null) {
+                index++
+                val value = StringBuilder()
+                var escaped = false
+                while (index < path.length) {
+                    val char = path[index++]
+                    if (escaped) {
+                        value.append(char)
+                        escaped = false
+                    } else if (char == '\\') escaped = true
+                    else if (char == quote) break
+                    else value.append(char)
+                }
+                if (index > path.length || index == 0 || path.getOrNull(index - 1) != quote || path.getOrNull(index) != ']') {
+                    throw IllegalArgumentException("Invalid quoted path bracket")
+                }
+                index++
+                result += JsonPathPart.Key(value.toString())
+            } else {
+                val start = index
+                while (index < path.length && path[index] != ']') index++
+                if (index >= path.length) throw IllegalArgumentException("Unclosed path bracket")
+                val token = path.substring(start, index).trim()
+                index++
+                val numeric = token.toIntOrNull() ?: throw IllegalArgumentException("Array index must be numeric")
+                if (numeric < 0) throw IllegalArgumentException("Array index must be non-negative")
+                result += JsonPathPart.Index(numeric)
+            }
+            skipDot()
+            continue
+        }
+        val start = index
+        while (index < path.length && path[index] != '.' && path[index] != '[') index++
+        if (start == index) throw IllegalArgumentException("Empty path segment")
+        result += JsonPathPart.Key(path.substring(start, index))
+        skipDot()
+    }
+    if (result.isEmpty()) throw IllegalArgumentException("Path cannot be empty")
+    return result
+}
+
+internal fun pathParts(path: String): List<JsonPathPart> = parseJsonPath(path)
+
+internal fun setJsonPath(root: JsonElement, path: List<JsonPathPart>, value: JsonElement): JsonElement {
+    require(path.isNotEmpty())
+    fun set(node: JsonElement, at: Int): JsonElement {
+        val last = at == path.lastIndex
+        return when (val part = path[at]) {
+            is JsonPathPart.Key -> {
+                val objectValue = node as? JsonObject ?: JsonObject(emptyMap())
+                val result = LinkedHashMap(objectValue)
+                result[part.value] = if (last) frozen(value) else {
+                    val child = objectValue[part.value]
+                    set(child ?: if (path[at + 1] is JsonPathPart.Index) JsonArray(emptyList()) else JsonObject(emptyMap()), at + 1)
+                }
+                JsonObject(result)
+            }
+            is JsonPathPart.Index -> {
+                val array = node as? JsonArray ?: JsonArray(emptyList())
+                if (part.value !in array.indices) throw IllegalArgumentException("Array index ${part.value} is out of range")
+                val result = array.toMutableList()
+                result[part.value] = if (last) frozen(value) else set(result[part.value], at + 1)
+                JsonArray(result)
+            }
+        }
+    }
+    return set(root, 0)
+}
+
+internal fun removeJsonPath(root: JsonElement, path: List<JsonPathPart>): JsonElement {
+    if (path.isEmpty()) return root
+    fun remove(node: JsonElement, at: Int): JsonElement {
+        val last = at == path.lastIndex
+        return when (val part = path[at]) {
+            is JsonPathPart.Key -> {
+                val objectValue = node as? JsonObject ?: return node
+                if (part.value !in objectValue) return node
+                val result = LinkedHashMap(objectValue)
+                if (last) result.remove(part.value)
+                else result[part.value] = remove(objectValue.getValue(part.value), at + 1)
+                JsonObject(result)
+            }
+            is JsonPathPart.Index -> {
+                val array = node as? JsonArray ?: return node
+                if (part.value !in array.indices) return node
+                val result = array.toMutableList()
+                if (last) result.removeAt(part.value) else result[part.value] = remove(result[part.value], at + 1)
+                JsonArray(result)
+            }
+        }
     }
     return remove(root, 0)
 }
 
-internal fun getJsonPath(root: JsonElement, path: List<String>): JsonElement? {
-    var current: JsonElement? = root
-    path.forEach { key -> current = (current as? JsonObject)?.get(key) }
-    return current
+internal fun lookupJsonPath(root: JsonElement, path: List<JsonPathPart>): JsonPathLookup {
+    var current: JsonElement = root
+    for (part in path) {
+        current = when (part) {
+            is JsonPathPart.Key -> (current as? JsonObject)?.get(part.value) ?: return JsonPathLookup(false, null)
+            is JsonPathPart.Index -> (current as? JsonArray)?.getOrNull(part.value) ?: return JsonPathLookup(false, null)
+        }
+    }
+    return JsonPathLookup(true, current)
 }
 
-internal fun pathParts(path: String): List<String> = path
-    .replace("[", ".")
-    .replace("]", "")
-    .split('.')
-    .filter { it.isNotEmpty() }
+internal fun getJsonPath(root: JsonElement, path: List<JsonPathPart>): JsonElement? = lookupJsonPath(root, path).value
 
 internal fun parseLooseJson(raw: String): JsonElement {
     val text = raw.trim()
     if (text.isEmpty()) return JsonNull
+    if (text.length >= 2 && text.first() == '\'' && text.last() == '\'') return JsonPrimitive(text.substring(1, text.lastIndex))
     return runCatching { Json.parseToJsonElement(text) }.getOrElse {
         when (text.lowercase()) {
             "true" -> JsonPrimitive(true)

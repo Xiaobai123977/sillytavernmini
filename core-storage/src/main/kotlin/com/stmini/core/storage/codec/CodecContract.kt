@@ -8,7 +8,9 @@ import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.ImportWarning
 import com.stmini.core.model.RawJsonDocument
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -33,11 +35,12 @@ data class DecodedCard(
     val byafPrimaryCharacterPath: String? = null,
     val resolvedAssets: List<DecodedAsset> = emptyList(),
     val mainAssetPath: String? = null,
+    val originalJsonDocument: RawJsonDocument? = null,
 ) {
     val rawJsonDocument: RawJsonDocument get() = rawJson
     /** Alias retained for callers that use the CharX terminology. */
     val charxAssets: List<DecodedAsset> get() = resolvedAssets
-    fun withDocument(document: RawJsonDocument): DecodedCard = copy(rawJson = document, rawJsonBytes = document.root.toString().toByteArray(Charsets.UTF_8))
+    fun withDocument(document: RawJsonDocument): DecodedCard = copy(rawJson = document, rawJsonBytes = byteArrayOf())
 }
 
 data class CardValidationResult(val valid: Boolean, val version: CardSpecVersion? = null, val error: String? = null)
@@ -95,4 +98,41 @@ internal fun specVersion(root: JsonElement): CardSpecVersion? {
         else -> null
     }
 }
-internal fun jsonBytes(card: DecodedCard): ByteArray = card.rawJson.root.toString().toByteArray(Charsets.UTF_8)
+internal fun jsonBytes(card: DecodedCard): ByteArray = if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes.copyOf() else card.rawJson.root.toString().toByteArray(Charsets.UTF_8)
+
+/** Parsing tolerance belongs at codec boundaries. The original bytes remain available for lossless export. */
+internal fun normalizedJsonBytes(bytes: ByteArray): ByteArray {
+    var start = 0
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) start = 3
+    val text = bytes.copyOfRange(start, bytes.size).toString(Charsets.UTF_8)
+        .removePrefix("\uFEFF")
+        .trimEnd { it.isWhitespace() }
+    return text.toByteArray(Charsets.UTF_8)
+}
+
+internal fun parseJsonDocument(bytes: ByteArray): RawJsonDocument =
+    RawJsonDocument.fromJsonString(normalizedJsonBytes(bytes).toString(Charsets.UTF_8))
+
+internal fun tolerantSpecVersion(document: RawJsonDocument): CardSpecVersion? {
+    CardValidator.validate(document).version?.let { return it }
+    val root = document.root as? JsonObject ?: return null
+    val spec = (root["spec"] as? JsonPrimitive)?.content
+    val version = (root["spec_version"] as? JsonPrimitive)?.content
+    if (spec == "chara_card_v2" && version == "2.0") {
+        val data = root["data"] as? JsonObject ?: return null
+        val required = listOf("name", "description", "personality", "scenario", "first_mes", "mes_example",
+            "creator_notes", "system_prompt", "post_history_instructions", "alternate_greetings", "tags",
+            "creator", "character_version", "extensions")
+        if (required.any { !data.containsKey(it) } || data["extensions"] !is JsonObject) return null
+    val greetings = data["alternate_greetings"]
+    val tags = data["tags"]
+    val book = data["character_book"]
+    val hasSupportedQuirk = greetings == JsonNull || tags == JsonNull || book == JsonNull || book == JsonObject(emptyMap())
+    if (!hasSupportedQuirk) return null
+    if (greetings != null && greetings !is JsonArray && greetings !is JsonNull) return null
+    if (tags != null && tags !is JsonArray && tags !is JsonNull) return null
+    if (book != null && book != JsonNull && book != JsonObject(emptyMap())) return null
+    return CardSpecVersion.V2
+    }
+    return specVersion(document.root)
+}

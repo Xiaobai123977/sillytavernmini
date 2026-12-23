@@ -13,13 +13,16 @@ class BridgeSecurityPolicy private constructor(
     val requestTimeoutMs: Long,
     val allowExternalHttps: Boolean,
     val allowedExternalHttpsHosts: Set<String>,
+    val allowExternalHttpsScripts: Boolean,
 ) {
     companion object {
         fun of(maxMessageBytes: Int = 256 * 1024, maxJsonDepth: Int = 16, maxIdentifierLength: Int = 128,
                maxStringValueLength: Int = 128 * 1024, requestTimeoutMs: Long = 15000,
-               allowExternalHttps: Boolean = false, allowedExternalHttpsHosts: Set<String> = emptySet()) =
+               allowExternalHttps: Boolean = false, allowedExternalHttpsHosts: Set<String> = emptySet(),
+               allowExternalHttpsScripts: Boolean = false) =
             BridgeSecurityPolicy(maxMessageBytes, maxJsonDepth, maxIdentifierLength, maxStringValueLength,
-                requestTimeoutMs, allowExternalHttps, freezeSet(allowedExternalHttpsHosts.map { it.lowercase() }.toSet()))
+                requestTimeoutMs, allowExternalHttps, freezeSet(allowedExternalHttpsHosts.map { it.lowercase() }.toSet()),
+                allowExternalHttpsScripts)
     }
 }
 

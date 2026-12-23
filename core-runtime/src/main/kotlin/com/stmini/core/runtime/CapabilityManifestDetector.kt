@@ -39,6 +39,15 @@ class CapabilityManifestDetector {
                     }
                     if (Regex("\\bxbgetvar(?:\\s*::|\\s*\\()", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "LittleWhiteBox"
                     if (Regex("\\[(?:initvar|mvu_update|mvu\\b)[^]]*]", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("\\bmvu_update\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "mvu"
+                    if (Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).any { it.value.startsWith("https://", true) }) {
+                        val externalResource = listOf(
+                        Regex("<\\s*link\\b(?=[^>]*\\bhref\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                        Regex("<\\s*script\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                        Regex("<\\s*img\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                        Regex("@font-face\\s*\\{[^}]*url\\(\\s*['\"]?https://", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                    ).any { it.containsMatchIn(text) }
+                        if (externalResource) caps += "external_https_resources"
+                    }
                     Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).forEach { urls += it.value }
                 }
             }

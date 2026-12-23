@@ -164,6 +164,26 @@ interface ImagePlatformTranscoder {
     /** Returns true only after explicitly validating the first frame. Without this validation, the original image must not pass through unchanged. */
     suspend fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = false
 }
+
+enum class SlashPermissionTier { READ, WRITE_CHAT, FORBIDDEN }
+
+data class SlashClassification(
+    val tier: SlashPermissionTier,
+    val requiredCapability: String?,
+    val forbiddenCommand: String? = null,
+)
+
+interface SlashCommandPort {
+    fun classify(script: String): DomainResult<SlashClassification>
+    suspend fun execute(
+        script: String,
+        chatId: ChatId?,
+        messageId: MessageId?,
+        swipeIndex: Int?,
+        extensionId: String?,
+    ): DomainResult<String>
+}
+
 interface ImageSanitizerPort { suspend fun sanitize(source: BoundedByteSource, fileName: String): DomainResult<SafeImageAttachment> }
 interface DocumentExtractorPort { suspend fun extract(source: BoundedByteSource, fileName: String, maxChars: Int = 24_000): DomainResult<ExtractedDocumentSample> }
 interface MediaAttachmentStore { suspend fun put(attachmentId: String, bytes: ByteArray): DomainResult<Unit>; suspend fun get(attachmentId: String): DomainResult<ByteArray?>; suspend fun delete(attachmentId: String): DomainResult<Unit> }
@@ -254,11 +274,14 @@ interface ChatMemoryAtomicCoordinator : AssetTransactionRunner {
 class ScriptCommandContext private constructor(
     val commandName: String, val arguments: List<String>, val input: String?, val scopeKey: ScopeKey?,
     val variables: RawJsonDocument, val scopeEpoch: Long,
+    val chatId: ChatId? = null, val messageId: MessageId? = null, val swipeIndex: Int? = null, val extensionId: String? = null,
 ) {
     companion object {
         fun of(commandName: String, arguments: List<String> = emptyList(), input: String? = null,
-               scopeKey: ScopeKey? = null, variables: RawJsonDocument = RawJsonDocument.empty(), scopeEpoch: Long = 0L) =
-            ScriptCommandContext(commandName, freezeList(arguments), input, scopeKey, variables, scopeEpoch)
+               scopeKey: ScopeKey? = null, variables: RawJsonDocument = RawJsonDocument.empty(), scopeEpoch: Long = 0L,
+               chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null) =
+            ScriptCommandContext(commandName, freezeList(arguments), input, scopeKey, variables, scopeEpoch,
+                chatId, messageId, swipeIndex, extensionId)
     }
 }
 

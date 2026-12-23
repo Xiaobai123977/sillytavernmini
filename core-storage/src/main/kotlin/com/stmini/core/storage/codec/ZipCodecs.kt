@@ -131,10 +131,9 @@ class CharxCardCodec : CardCodec {
         val byPath = entries.associateBy { it.path }
         val cardEntry = byPath["card.json"] ?: return validationError("missing_card_json")
         val raw = cardEntry.bytes.copyOf()
-        val document = RawJsonDocument.fromJsonString(raw.toString(StandardCharsets.UTF_8))
+        val document = parseJsonDocument(raw)
         val root = document.root as? JsonObject ?: return validationError("invalid_card", "card.json must be an object")
-        val validation = CardValidator.validate(document)
-        val detected = validation.version ?: return validationError("invalid_card", validation.error ?: "invalid card")
+        val detected = tolerantSpecVersion(document) ?: return validationError("invalid_card", CardValidator.lastValidationError ?: "invalid card")
 
         val warnings = mutableListOf<com.stmini.core.model.ImportWarning>()
         val assets = collectAssets(root, byPath, warnings)
@@ -160,6 +159,9 @@ class CharxCardCodec : CardCodec {
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("charx_container_missing")
+        if (card.rawJsonBytes.isNotEmpty()) {
+            return DomainResult.Ok(original.copyOf())
+        }
         val originalArchive = findZipStart(original)
         val entries = ZipSupport.read(originalArchive).map { if (it.path == "card.json") it.copy(bytes = jsonBytes(card)) else it }
         DomainResult.Ok(ZipSupport.write(entries))

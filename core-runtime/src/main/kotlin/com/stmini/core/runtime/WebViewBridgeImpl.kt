@@ -19,6 +19,7 @@ class WebViewBridgeImpl(
     },
     private val grantedCapabilities: (FrameRegistration) -> Set<String> = { emptySet() },
     private val handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Err(DomainError.Validation("unknown_method", "No bridge handler is installed")) },
+    private val slashCommandPort: SlashCommandPort? = null,
 ) : WebViewBridgePort {
     private data class Frame(val spec: FrameRegistration, var handle: FrameHandle, val staticGrants: Set<String>, var proxyId: String? = null, var closed: Boolean = false)
     private data class FrameSnapshot(val spec: FrameRegistration, val handle: FrameHandle, val staticGrants: Set<String>, val proxyId: String?, val closed: Boolean)
@@ -142,10 +143,22 @@ class WebViewBridgeImpl(
         if (frameId != auth.frameId) return response(requestId, BridgeResponseStatus.DENIED, "Envelope frame mismatch")
         if (number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch) != snapshot.spec.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         val method = (parsed["method"] as? JsonPrimitive)?.contentOrNull ?: return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing method")
-        if (isPermanentlyExcluded(method)) return response(requestId, BridgeResponseStatus.DENIED, "Permanently excluded capability: $method", "capability_unsupported")
         val params = parsed["params"] as? JsonObject ?: JsonObject(emptyMap())
+        val slashClassification = if (method == "tavern.triggerSlash" && slashCommandPort != null) {
+            val script = (params["script"] as? JsonPrimitive)?.contentOrNull
+                ?: (params["command"] as? JsonPrimitive)?.contentOrNull
+            if (script == null) return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing script")
+            when (val classified = slashCommandPort.classify(script)) {
+                is DomainResult.Err -> return response(requestId, BridgeResponseStatus.DENIED, classified.error.message, classified.error.code)
+                is DomainResult.Ok -> classified.value
+            }
+        } else null
+        if (slashClassification?.tier == SlashPermissionTier.FORBIDDEN) {
+            return response(requestId, BridgeResponseStatus.DENIED, "STscript command is forbidden", "stscript_command_forbidden")
+        }
+        if (isPermanentlyExcluded(method)) return response(requestId, BridgeResponseStatus.DENIED, "Permanently excluded capability: $method", "capability_unsupported")
         if (!matchesBoundScope(snapshot.spec, parsed, params)) return response(requestId, BridgeResponseStatus.DENIED, "Request target is outside the frame resource scope")
-        val capability = canonicalCapability(method, (parsed["capability"] as? JsonPrimitive)?.contentOrNull)
+        val capability = canonicalCapability(method, (parsed["capability"] as? JsonPrimitive)?.contentOrNull, slashClassification)
         val staticAuthorized = capability in snapshot.staticGrants
         val persisted = (approvals.listPersisted() as? DomainResult.Ok)?.value?.firstOrNull {
             it.frameId == frameId && it.runtimeId == snapshot.spec.runtimeId && it.capability == capability && it.scopeEpoch == snapshot.spec.scopeEpoch
@@ -227,7 +240,7 @@ class WebViewBridgeImpl(
                 outcome is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, outcome.value)
                 outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, when {
                     synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> BridgeResponseStatus.EXPIRED_EPOCH
-                    outcome.error.code == "frame_chat_revoked" || outcome.error.code == "frame_resource_mismatch" -> BridgeResponseStatus.DENIED
+                    outcome.error.code == "frame_chat_revoked" || outcome.error.code == "frame_resource_mismatch" || outcome.error.code == "stscript_command_forbidden" -> BridgeResponseStatus.DENIED
                     outcome.error.code == "conflict" -> BridgeResponseStatus.CONFLICT
                     outcome.error.code == "expired_epoch" -> BridgeResponseStatus.EXPIRED_EPOCH
                     else -> BridgeResponseStatus.INTERNAL_ERROR
@@ -263,7 +276,8 @@ class WebViewBridgeImpl(
             matches(spec.extensionId, "extensionId", "extension_id")
     }
 
-    private fun canonicalCapability(method: String, requested: String?): String = when {
+    private fun canonicalCapability(method: String, requested: String?, slash: SlashClassification? = null): String = when {
+        method == "tavern.triggerSlash" -> slash?.requiredCapability ?: requested ?: method
         method.startsWith("tavern.") || method.startsWith("xiaobai.") || method.startsWith("xiaobaix.") -> method
         else -> requested ?: method
     }

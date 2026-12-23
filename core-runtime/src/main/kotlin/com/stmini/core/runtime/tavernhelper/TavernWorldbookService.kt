@@ -12,6 +12,20 @@ class TavernWorldbookService(
     private val repository: WorldbookRepository,
     private val settings: SettingsRepository? = null,
 ) {
+    suspend fun listSummaries(): DomainResult<List<WorldbookSummary>> {
+        val collected = mutableListOf<WorldbookSummary>()
+        var cursor: String? = null
+        do {
+            val page = when (val result = repository.listPage(PageRequest(limit = 200, cursor = cursor))) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            collected += page.items
+            cursor = page.nextCursor
+        } while (cursor != null)
+        return DomainResult.Ok(collected)
+    }
+
     suspend fun getWorldbook(id: WorldbookId): DomainResult<List<TavernWorldbookEntry>> = readEntries(id)
 
     suspend fun readEntries(id: WorldbookId): DomainResult<List<TavernWorldbookEntry>> {

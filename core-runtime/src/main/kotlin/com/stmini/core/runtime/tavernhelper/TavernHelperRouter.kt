@@ -11,6 +11,7 @@ class TavernHelperRouter(
     private val scripts: ScriptTreeRepository? = null,
     private val mvu: MvuService? = null,
     private val generateDelegate: (suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument>)? = null,
+    private val slashCommandPort: SlashCommandPort? = null,
 ) {
     suspend fun route(auth: BridgeAuthContext, request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         if (auth.frameId != request.frameId || auth.runtimeId != request.runtimeId || auth.tokenGeneration != request.tokenGeneration) {
@@ -24,6 +25,7 @@ class TavernHelperRouter(
             request.method.startsWith("tavern.mvu.") -> routeMvu(request)
             request.method == "tavern.generate" -> generateDelegate?.invoke(auth, request)
                 ?: unsupported(request.method)
+            request.method == "tavern.triggerSlash" -> routeTriggerSlash(request)
             request.method == "tavern.updateCheck" || request.method.contains("developer", true) || request.method.contains("devtab", true) -> unsupported(request.method)
             else -> unsupported(request.method)
         }
@@ -96,6 +98,20 @@ class TavernHelperRouter(
     private suspend fun routeWorldbook(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         val service = worldbook ?: return unsupported("tavern.worldbook")
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+        val operation = request.method.removePrefix("tavern.worldbook.")
+        if (operation == "getByName") {
+            val name = params["name"]?.jsonPrimitive?.contentOrNull
+                ?: params["worldbook_name"]?.jsonPrimitive?.contentOrNull
+                ?: return validation("missing_worldbook_name", "name is required")
+            val summaries = when (val listed = service.listSummaries()) {
+                is DomainResult.Err -> return listed
+                is DomainResult.Ok -> listed.value
+            }
+            val matches = summaries.filter { it.name == name }
+            if (matches.isEmpty()) return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
+            if (matches.size > 1) return validation("ambiguous_worldbook_name", "More than one worldbook is named '$name'")
+            return service.readEntries(matches.single().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
+        }
         val id = params["worldbook_id"]?.jsonPrimitive?.contentOrNull?.let(::WorldbookId)
             ?: return validation("missing_worldbook_id", "worldbook_id is required")
         return when (request.method.removePrefix("tavern.worldbook.")) {
@@ -113,6 +129,24 @@ class TavernHelperRouter(
         }
     }
 
+    private suspend fun routeTriggerSlash(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
+        val port = slashCommandPort ?: return unsupported("stscript")
+        val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+        val script = params["script"]?.jsonPrimitive?.contentOrNull
+            ?: params["command"]?.jsonPrimitive?.contentOrNull
+            ?: return validation("missing_script", "script is required")
+        val classification = when (val result = port.classify(script)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        if (classification.tier == SlashPermissionTier.FORBIDDEN) {
+            return DomainResult.Err(DomainError.Validation("stscript_command_forbidden", "STscript command is forbidden: ${classification.forbiddenCommand ?: "unknown"}"))
+        }
+        return when (val result = port.execute(script, request.chatId, request.messageId, request.swipeId?.toIntOrNull(), request.extensionId)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(JsonObject(mapOf("result" to JsonPrimitive(result.value)))))
+        }
+    }
     private suspend fun routeScripts(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         val service = scripts ?: return unsupported("tavern.scripts")
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())

@@ -30,18 +30,18 @@ class MvuService(
             val markerStart = initStart
             commands += MvuCommand("initvar", "", parseLooseJson(initObject), message.substring(markerStart, markerStart + initObject.length).trim())
         }
-        val pattern = Regex("_\\.(set|insert|remove|assign|add)\\s*\\(", RegexOption.IGNORE_CASE)
+        val pattern = Regex("_\\.(set|insert|remove|unset|assign|add)\\s*\\(", RegexOption.IGNORE_CASE)
         var searchFrom = 0
         while (true) {
             val match = pattern.find(message, searchFrom) ?: break
             val open = match.range.last
             val close = matchingParen(message, open)
-            if (close < 0) break
+            if (close < 0) throw IllegalArgumentException("Unclosed MVU command")
             val args = splitArguments(message.substring(open + 1, close))
             val operation = match.groupValues[1].lowercase()
             val path = args.firstOrNull()?.trim()?.removeSurrounding("'", "'")?.removeSurrounding("\"", "\"") ?: ""
             val value = when {
-                operation == "remove" -> null
+                operation == "remove" || operation == "unset" -> null
                 args.size < 2 -> JsonNull
                 else -> parseLooseJson(args[1].trim())
             }
@@ -52,32 +52,39 @@ class MvuService(
     }
 
     suspend fun applyToData(old: RawJsonDocument, message: String): DomainResult<MvuApplyResult> {
-        val commands = parseCommands(message)
+        val commands = try {
+            parseCommands(message)
+        } catch (error: IllegalArgumentException) {
+            return DomainResult.Err(DomainError.Validation("invalid_mvu_command", error.message ?: "Invalid MVU command"))
+        }
         val init = commands.firstOrNull { it.operation == "initvar" }?.value
         var current = if (init != null && old.root == JsonObject(emptyMap())) RawJsonDocument.of(init) else old
         listeners[MvuLifecycle.COMMAND_PARSED].orEmpty().toList().forEach { it(MvuApplyResult(current, commands = commands)) }
-        for (command in commands) {
-            if (command.operation == "initvar") continue
-            val path = pathParts(command.path)
-            if (path.isEmpty()) return DomainResult.Err(DomainError.Validation("invalid_mvu_path", "MVU path cannot be empty"))
-            current = when (command.operation) {
-                "set", "assign" -> RawJsonDocument.of(setJsonPath(current.root, path, command.value ?: JsonNull))
-                "insert" -> {
-                    val prior = getJsonPath(current.root, path)
-                    RawJsonDocument.of(setJsonPath(current.root, path, if (prior == null) command.value ?: JsonNull else deepMerge(prior, command.value ?: JsonNull)))
+        return try {
+            for (command in commands) {
+                if (command.operation == "initvar") continue
+                val path = pathParts(command.path)
+                current = when (command.operation) {
+                    "set", "assign" -> RawJsonDocument.of(setJsonPath(current.root, path, command.value ?: JsonNull))
+                    "insert" -> {
+                        val lookup = lookupJsonPath(current.root, path)
+                        RawJsonDocument.of(setJsonPath(current.root, path, if (!lookup.found) command.value ?: JsonNull else deepMerge(lookup.value ?: JsonNull, command.value ?: JsonNull)))
+                    }
+                    "remove", "unset" -> RawJsonDocument.of(removeJsonPath(current.root, path))
+                    "add" -> {
+                        val oldNumber = getJsonPath(current.root, path)?.jsonPrimitive?.doubleOrNull ?: 0.0
+                        val addNumber = command.value?.jsonPrimitive?.doubleOrNull ?: 0.0
+                        val sum = oldNumber + addNumber
+                        val value = if (sum % 1.0 == 0.0) JsonPrimitive(sum.toLong()) else JsonPrimitive(sum)
+                        RawJsonDocument.of(setJsonPath(current.root, path, value))
+                    }
+                    else -> return DomainResult.Err(DomainError.Validation("unsupported_mvu_operation", "Unsupported MVU operation: ${command.operation}"))
                 }
-                "remove" -> RawJsonDocument.of(removeJsonPath(current.root, path))
-                "add" -> {
-                    val oldNumber = getJsonPath(current.root, path)?.jsonPrimitive?.doubleOrNull ?: 0.0
-                    val addNumber = command.value?.jsonPrimitive?.doubleOrNull ?: 0.0
-                    val sum = oldNumber + addNumber
-                    val value = if (sum % 1.0 == 0.0) JsonPrimitive(sum.toLong()) else JsonPrimitive(sum)
-                    RawJsonDocument.of(setJsonPath(current.root, path, value))
-                }
-                else -> return DomainResult.Err(DomainError.Validation("unsupported_mvu_operation", "Unsupported MVU operation: ${command.operation}"))
             }
+            DomainResult.Ok(MvuApplyResult(current, commands = commands))
+        } catch (error: IllegalArgumentException) {
+            DomainResult.Err(DomainError.Validation("invalid_mvu_path", error.message ?: "Invalid MVU path"))
         }
-        return DomainResult.Ok(MvuApplyResult(current, commands = commands))
     }
 
     suspend fun applyMessageUpdate(

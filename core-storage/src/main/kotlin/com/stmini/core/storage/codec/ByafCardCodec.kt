@@ -37,10 +37,9 @@ class ByafCardCodec : CardCodec {
         if (characters.size > 1) {
             warnings += ImportWarning("multiple_characters", "manifest.json", "Only the first BYAF character is imported")
         }
-        val sourceDocument = RawJsonDocument.fromJsonString(characterEntry.bytes.toString(Charsets.UTF_8))
-        val sourceValidation = CardValidator.validate(sourceDocument)
+        val sourceDocument = parseJsonDocument(characterEntry.bytes)
         val explicitTavernSpec = (sourceDocument.root as? JsonObject)?.get("spec") as? JsonPrimitive
-        val sourceVersion = sourceValidation.version ?: specVersion(sourceDocument.root)
+        val sourceVersion = tolerantSpecVersion(sourceDocument)
         if (sourceVersion != null && explicitTavernSpec?.content in setOf("chara_card_v2", "chara_card_v3")) {
             val scenarioWarnings = mutableListOf<ImportWarning>()
             val validScenarios = readScenarios(manifest, map, scenarioWarnings)
@@ -58,6 +57,7 @@ class ByafCardCodec : CardCodec {
                     characterPath,
                     resolvedAssets,
                     resolvedAssets.firstOrNull { it.type == "icon" }?.zipPath,
+                    sourceDocument,
                 ),
             )
         }
@@ -83,6 +83,7 @@ class ByafCardCodec : CardCodec {
                 characterPath,
                 resolvedAssets,
                 resolvedAssets.firstOrNull { it.type == "icon" }?.zipPath,
+                document,
             ),
         )
     } catch (e: SecurityException) {
@@ -95,6 +96,9 @@ class ByafCardCodec : CardCodec {
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("byaf_container_missing")
+        if (card.rawJsonBytes.isNotEmpty()) {
+            return DomainResult.Ok(original.copyOf())
+        }
         val path = card.byafPrimaryCharacterPath ?: return validationError("byaf_primary_path_missing")
         val entries = ZipSupport.read(original)
         val primary = entries.firstOrNull { it.path == path }
@@ -103,9 +107,9 @@ class ByafCardCodec : CardCodec {
         // Tavern card remain patchable for compatibility with earlier exports.
         val sourceIsTavernCard = primary?.let {
             runCatching {
-                val source = RawJsonDocument.fromJsonString(it.bytes.toString(Charsets.UTF_8))
+                val source = parseJsonDocument(it.bytes)
                 val spec = (source.root as? JsonObject)?.get("spec") as? JsonPrimitive
-                CardValidator.validate(source).valid || spec?.content in setOf("chara_card_v2", "chara_card_v3")
+                tolerantSpecVersion(source) != null || spec?.content in setOf("chara_card_v2", "chara_card_v3")
             }.getOrDefault(false)
         } == true
         val output = if (sourceIsTavernCard) {
@@ -115,10 +119,11 @@ class ByafCardCodec : CardCodec {
                 ?: return validationError("invalid_byaf_manifest")
             val data = (card.rawJson.root as? JsonObject)?.get("data") as? JsonObject
                 ?: return validationError("invalid_card", "BYAF card data is missing")
-            val updatedCharacter = updateBackyardCharacter(primary?.let { parseObject(it.bytes, "invalid_byaf_character") } ?: return validationError("invalid_byaf_character"), data)
+            val baseline = ((card.originalJsonDocument?.root as? JsonObject)?.get("data") as? JsonObject) ?: JsonObject(emptyMap())
+            val updatedCharacter = updateBackyardCharacter(primary?.let { parseObject(it.bytes, "invalid_byaf_character") } ?: return validationError("invalid_byaf_character"), data, baseline)
             val scenarioPath = selectedScenarioPath(manifest, entries)
             val updatedScenario = scenarioPath?.let { target ->
-                entries.firstOrNull { it.path == target }?.let { entry -> updateBackyardScenario(parseObject(entry.bytes, "corrupt_scenario"), data) }
+                entries.firstOrNull { it.path == target }?.let { entry -> updateBackyardScenario(parseObject(entry.bytes, "corrupt_scenario"), data, baseline) }
             }
             entries.map { entry ->
                 when (entry.path) {
@@ -135,16 +140,19 @@ class ByafCardCodec : CardCodec {
         validationError("invalid_byaf", e.message ?: "invalid BYAF")
     }
 
-    private fun updateBackyardCharacter(source: JsonObject, data: JsonObject): JsonObject {
+    private fun updateBackyardCharacter(source: JsonObject, data: JsonObject, baseline: JsonObject): JsonObject {
         val updated = LinkedHashMap(source)
-        val name = string(data, "name")
-        updated["name"] = JsonPrimitive(name)
-        val displayName = (data["extensions"] as? JsonObject)?.get("display_name") as? JsonPrimitive
-        if (displayName != null) updated["displayName"] = displayName
-        updated["persona"] = JsonPrimitive(unreplaceMacros(string(data, "description")))
-        updated["isNSFW"] = JsonPrimitive((data["tags"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull.equals("nsfw", ignoreCase = true) } == true)
-        val entries = ((data["character_book"] as? JsonObject)?.get("entries") as? JsonArray).orEmpty()
-        if (entries.isNotEmpty() || source["loreItems"] is JsonArray) {
+        if (baseline["name"] != data["name"]) updated["name"] = JsonPrimitive(string(data, "name"))
+        val extensions = data["extensions"] as? JsonObject
+        if (baseline["extensions"] != data["extensions"]) {
+            (extensions?.get("display_name") as? JsonPrimitive)?.let { updated["displayName"] = it }
+        }
+        if (baseline["description"] != data["description"]) updated["persona"] = JsonPrimitive(unreplaceMacros(string(data, "description")))
+        if (baseline["tags"] != data["tags"]) {
+            updated["isNSFW"] = JsonPrimitive((data["tags"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull.equals("nsfw", ignoreCase = true) } == true)
+        }
+        if (baseline["character_book"] != data["character_book"]) {
+            val entries = ((data["character_book"] as? JsonObject)?.get("entries") as? JsonArray).orEmpty()
             val sourceItems = (source["loreItems"] as? JsonArray).orEmpty()
             updated["loreItems"] = JsonArray(entries.mapIndexedNotNull { index, element ->
                 val item = element as? JsonObject ?: return@mapIndexedNotNull null
@@ -158,15 +166,17 @@ class ByafCardCodec : CardCodec {
         return JsonObject(updated)
     }
 
-    private fun updateBackyardScenario(source: JsonObject, data: JsonObject): JsonObject {
+    private fun updateBackyardScenario(source: JsonObject, data: JsonObject, baseline: JsonObject): JsonObject {
         val updated = LinkedHashMap(source)
-        updated["narrative"] = JsonPrimitive(unreplaceMacros(string(data, "scenario")))
-        updated["formattingInstructions"] = JsonPrimitive(unreplaceMacros(string(data, "system_prompt")))
-        val firstMessages = (source["firstMessages"] as? JsonArray)?.toMutableList() ?: mutableListOf()
-        val firstMessageObject = (firstMessages.firstOrNull() as? JsonObject)?.toMutableMap() ?: linkedMapOf()
-        firstMessageObject["text"] = JsonPrimitive(unreplaceMacros(string(data, "first_mes")))
-        if (firstMessages.isEmpty()) firstMessages += JsonObject(firstMessageObject) else firstMessages[0] = JsonObject(firstMessageObject)
-        updated["firstMessages"] = JsonArray(firstMessages)
+        if (baseline["scenario"] != data["scenario"]) updated["narrative"] = JsonPrimitive(unreplaceMacros(string(data, "scenario")))
+        if (baseline["system_prompt"] != data["system_prompt"]) updated["formattingInstructions"] = JsonPrimitive(unreplaceMacros(string(data, "system_prompt")))
+        if (baseline["first_mes"] != data["first_mes"]) {
+            val firstMessages = (source["firstMessages"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+            val firstMessageObject = (firstMessages.firstOrNull() as? JsonObject)?.toMutableMap() ?: linkedMapOf()
+            firstMessageObject["text"] = JsonPrimitive(unreplaceMacros(string(data, "first_mes")))
+            if (firstMessages.isEmpty()) firstMessages += JsonObject(firstMessageObject) else firstMessages[0] = JsonObject(firstMessageObject)
+            updated["firstMessages"] = JsonArray(firstMessages)
+        }
         return JsonObject(updated)
     }
 
@@ -326,7 +336,7 @@ class ByafCardCodec : CardCodec {
     }
 
     private fun parseObject(bytes: ByteArray, code: String): JsonObject =
-        (Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject)
+        (parseJsonDocument(bytes).root as? JsonObject)
             ?: throw ByafValidationException(code, code)
 
     private fun selectedScenarioPath(manifest: JsonObject, entries: List<ZipItem>): String? {

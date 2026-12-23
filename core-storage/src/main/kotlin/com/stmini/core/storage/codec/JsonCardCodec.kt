@@ -8,9 +8,8 @@ import kotlinx.serialization.json.Json
 class JsonCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
         val raw = bytes.copyOf()
-        val doc = RawJsonDocument.fromJsonString(raw.toString(Charsets.UTF_8))
-        val validation = CardValidator.validate(doc)
-        val detected = validation.version ?: return validationError("invalid_card", validation.error ?: "invalid card")
+        val doc = parseJsonDocument(raw)
+        val detected = tolerantSpecVersion(doc) ?: return validationError("invalid_card", CardValidator.lastValidationError ?: "invalid card")
         DomainResult.Ok(DecodedCard(doc, raw, CardContainerFormat.JSON, detected, fileName))
     } catch (e: Exception) { validationError("invalid_json", e.message ?: "invalid JSON") }
 
