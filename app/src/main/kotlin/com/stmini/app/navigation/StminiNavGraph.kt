@@ -7,6 +7,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -27,6 +29,8 @@ private val primaryDestinations = listOf(
 
 @Composable
 fun StminiNavGraph(container: StminiAppContainer) {
+    val context = LocalContext.current.applicationContext
+    remember { AppearancePreference.mode = context.getSharedPreferences("stmini_ui", android.content.Context.MODE_PRIVATE).getString("appearance", "跟随系统") ?: "跟随系统" }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -47,7 +51,7 @@ fun StminiNavGraph(container: StminiAppContainer) {
             composable("chat") { ChatScreen(container, onSwitchToCharacters = { navController.navigate("characters") }) }
             composable("characters") { CharactersScreen(container) { navController.navigate("chat") } }
             composable("resources") { ResourcesScreen(container) }
-            composable("settings") { SettingsScreen(container, AppearancePreference.mode) { AppearancePreference.mode = it } }
+            composable("settings") { SettingsScreen(container) }
         }
     }
 }

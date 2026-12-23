@@ -235,6 +235,12 @@ class WebViewChromiumTest {
         try {
             await("initial Chat host ready") { container.webViewHostCoordinator.status.value.state == HostLifecycleState.READY }
             val oldStatus = container.webViewHostCoordinator.status.value
+            val oldChat = com.stmini.core.model.ChatId("old-chat")
+            val oldFrameId = "old-chat-frame-${SystemClock.elapsedRealtime()}"
+            val oldRegistration = com.stmini.core.model.FrameRegistration.of(oldFrameId, com.stmini.core.model.FrameKind.MESSAGE_FRAME, "null", oldStatus.scopeEpoch!!, chatId = oldChat, requestedCapabilities = setOf("xiaobai.context.get"), runtimeId = oldStatus.runtimeId!!, authMode = com.stmini.core.model.OriginAuthMode.OPAQUE_WINDOW_PROXY)
+            val oldHandle = (kotlinx.coroutines.runBlocking { container.webViewBridge.registerFrame(oldRegistration) } as com.stmini.core.model.DomainResult.Ok).value
+            assertTrue(container.webViewBridge.bindWindowProxy(oldFrameId, "old-proxy"))
+            val oldAuth = com.stmini.core.model.BridgeAuthContext.of("old-proxy", oldHandle.runtimeId, oldHandle.frameId, oldHandle.frameToken, "null", oldHandle.tokenGeneration, oldHandle.authMode)
             kotlinx.coroutines.runBlocking { container.webViewHostCoordinator.requestRebuild("instrumentation_regression") }
             await("new generation ready") {
                 container.webViewHostCoordinator.status.value.generation == oldStatus.generation + 1 &&
@@ -244,6 +250,11 @@ class WebViewChromiumTest {
             assertNotEquals(oldStatus.scopeEpoch, rebuilt.scopeEpoch)
             assertEquals(rebuilt.generation, container.webViewHostCoordinator.hostGeneration.value)
             assertEquals(1, container.webViewBridge.activeFrameCount())
+            container.webViewHostCoordinator.submitRenderRequest(WebViewRenderRequest("after_rebuild", "<p>new epoch</p>", chatId = container.chatFacade.activeSession.value?.summary?.id))
+            await("rebuilt Host mounted and registered a new frame") { container.webViewBridge.activeFrameCount() == 2 }
+            val oldResponse = kotlinx.coroutines.runBlocking { container.webViewBridge.handleAuthenticatedMessage(oldAuth, "{\"requestId\":\"old\",\"frameId\":\"$oldFrameId\",\"method\":\"xiaobai.context.get\",\"scopeEpoch\":${oldStatus.scopeEpoch},\"params\":{\"chatId\":\"${oldChat.value}\"}}".toByteArray()) }
+            assertTrue(oldResponse.status == com.stmini.core.model.BridgeResponseStatus.DENIED || oldResponse.status == com.stmini.core.model.BridgeResponseStatus.EXPIRED_EPOCH)
+            assertEquals(HostLifecycleState.READY, container.webViewHostCoordinator.status.value.state)
         } finally {
             onMain { activity.finish() }
         }
