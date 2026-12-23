@@ -25,6 +25,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -169,18 +170,19 @@ class PersistentAiConfigRepositoryTest {
     fun `force detach recovery replays deletion and commits before backup cleanup`() = runBlocking { withTimeout(10_000) {
         val f = fixture()
         try {
-            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("provider-key"))) is DomainResult.Ok)
+            assertTrue(f.repository.saveProvider(provider(mapOf("Authorization" to "provider-key-header")), SecretUpdate.Set(SecretMaterial.of("provider-key"))) is DomainResult.Ok)
             val pool = AiPoolEntry.of(PoolEntryId("pool"), ProviderId("provider-1"), "model", "Pool", 1, overrideSecretRef = "override")
             assertTrue(f.repository.savePoolEntry(pool, SecretUpdate.Set(SecretMaterial.of("override-key"))) is DomainResult.Ok)
             val oldSnapshot = f.blob.read("ai_config_snapshot")!!.decodeToString()
             val oldRoot = Json.parseToJsonElement(oldSnapshot).jsonObject
             val newSnapshot = JsonObject(oldRoot + ("providers" to JsonArray(emptyList())) + ("poolEntries" to JsonArray(emptyList()))).toString()
-            f.secret.writeEncryptedBackup("detach-tx", setOf("provider-secret", "override"))
+            f.secret.writeEncryptedBackup("detach-tx", setOf("provider-secret", "header:provider-1:authorization", "override"))
             f.blob.put("ai_config_snapshot", newSnapshot.toByteArray())
-            f.blob.put("ai_config_tx_journal", journal("detach-tx", oldSnapshot, newSnapshot, emptyList(), listOf("provider-secret", "override")).toString().toByteArray())
+            f.blob.put("ai_config_tx_journal", journal("detach-tx", oldSnapshot, newSnapshot, emptyList(), listOf("provider-secret", "header:provider-1:authorization", "override")).toString().toByteArray())
             val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
             assertTrue(reloaded.recoverOnStartup() is DomainResult.Ok)
             assertFalse(f.secret.has("provider-secret"))
+            assertFalse(f.secret.has("header:provider-1:authorization"))
             assertFalse(f.secret.has("override"))
             assertTrue(reloaded.providers.value.isEmpty())
             assertEquals("COMMITTED", Json.parseToJsonElement(f.blob.read("ai_config_tx_journal")!!.decodeToString()).jsonObject.getValue("state").jsonPrimitive.content)
@@ -253,6 +255,77 @@ class PersistentAiConfigRepositoryTest {
         assertEquals("imported_asset.bin", sanitizeSafDisplayName(""))
         Unit
     } }
+
+    @Test
+    fun `sensitive header refs are deleted for partial clear complete clear and provider deletion`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.saveProvider(provider(mapOf("Authorization" to "auth", "X-Custom-Secret" to "custom")), SecretUpdate.Set(SecretMaterial.of("key"))) is DomainResult.Ok)
+            assertTrue(f.secret.has("header:provider-1:authorization"))
+            assertTrue(f.secret.has("header:provider-1:x-custom-secret"))
+
+            val partial = provider(mapOf("Authorization" to "auth"))
+            assertTrue(f.repository.saveProvider(partial, SecretUpdate.Keep) is DomainResult.Ok)
+            assertFalse(f.secret.has("header:provider-1:x-custom-secret"))
+            assertTrue(f.secret.has("header:provider-1:authorization"))
+            val afterPartial = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(afterPartial.recoverOnStartup() is DomainResult.Ok)
+            assertEquals(mapOf("Authorization" to "auth"), afterPartial.providers.value.single().defaultHeaders)
+
+            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Keep) is DomainResult.Ok)
+            assertFalse(f.secret.has("header:provider-1:authorization"))
+            val afterClear = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(afterClear.recoverOnStartup() is DomainResult.Ok)
+            assertTrue(afterClear.providers.value.single().defaultHeaders.isEmpty())
+
+            assertTrue(f.repository.saveProvider(provider(mapOf("Cookie" to "cookie-value")), SecretUpdate.Keep) is DomainResult.Ok)
+            assertTrue(f.repository.deleteProvider(ProviderId("provider-1"), forceDetach = false) is DomainResult.Ok)
+            assertFalse(f.secret.has("header:provider-1:cookie"))
+            val afterDelete = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(afterDelete.recoverOnStartup() is DomainResult.Ok)
+            assertTrue(afterDelete.providers.value.isEmpty())
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `persisted routing values outside update ranges fail closed without publishing state`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("key"))) is DomainResult.Ok)
+            val original = Json.parseToJsonElement(f.blob.read("ai_config_snapshot")!!.decodeToString()).jsonObject
+            val invalids = listOf(
+                buildJsonObject { put("stickySessionEnabled", JsonPrimitive(true)); put("cooldownSeconds", JsonPrimitive(-1)); put("maxFailoverAttempts", JsonPrimitive(3)); put("connectTimeoutMs", JsonPrimitive(1)); put("readTimeoutMs", JsonPrimitive(1)) },
+                buildJsonObject { put("stickySessionEnabled", JsonPrimitive(true)); put("cooldownSeconds", JsonPrimitive(0)); put("maxFailoverAttempts", JsonPrimitive(-1)); put("connectTimeoutMs", JsonPrimitive(1)); put("readTimeoutMs", JsonPrimitive(1)) },
+                buildJsonObject { put("stickySessionEnabled", JsonPrimitive(true)); put("cooldownSeconds", JsonPrimitive(0)); put("maxFailoverAttempts", JsonPrimitive(0)); put("connectTimeoutMs", JsonPrimitive(0)); put("readTimeoutMs", JsonPrimitive(1)) },
+                buildJsonObject { put("stickySessionEnabled", JsonPrimitive(true)); put("cooldownSeconds", JsonPrimitive(0)); put("maxFailoverAttempts", JsonPrimitive(0)); put("connectTimeoutMs", JsonPrimitive(1)); put("readTimeoutMs", JsonPrimitive(0)) },
+            )
+            invalids.forEach { routing ->
+                f.blob.put("ai_config_snapshot", JsonObject(original + ("routing" to routing)).toString().toByteArray())
+                val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+                val result = reloaded.recoverOnStartup()
+                assertTrue(result is DomainResult.Err)
+                assertEquals("invalid_routing_config", (result as DomainResult.Err).error.code)
+                assertTrue(reloaded.providers.value.isEmpty())
+                assertTrue(reloaded.poolEntries.value.isEmpty())
+            }
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `cancellation propagates from recovery instead of becoming integrity failure`() = runBlocking {
+        val f = fixture()
+        try {
+            val result = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Job()) {
+                    kotlinx.coroutines.currentCoroutineContext().cancel()
+                    f.repository.recoverOnStartup()
+                }
+            }
+            assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        } finally { f.root.deleteRecursively() }
+    }
 
     private fun journal(tx: String, old: String, next: String, added: List<String>, deletes: List<String>) = buildJsonObject {
         put("txId", JsonPrimitive(tx))

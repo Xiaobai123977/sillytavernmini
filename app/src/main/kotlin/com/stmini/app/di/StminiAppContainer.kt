@@ -5,6 +5,7 @@ import android.util.Log
 import android.webkit.WebView
 import com.stmini.app.platform.PersistentAiConfigRepository
 import com.stmini.app.platform.AndroidKeystoreSecretStore
+import com.stmini.app.platform.SafAssetTransferCoordinator
 import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.app.webview.BlobUrlRegistry
 import com.stmini.app.webview.HeightReportTracker
@@ -36,6 +37,7 @@ class StminiAppContainer(
     secretStoreOverride: SecretStore? = null,
     blobStoreOverride: RecoverableBlobStore? = null,
     aiConfigRepositoryOverride: AiConfigRepository? = null,
+    platformContext: Context? = null,
 ) {
     private val clock = SystemClock
     private val ids = UuidIdGenerator
@@ -59,6 +61,7 @@ class StminiAppContainer(
 
     val characterFacade: CharacterFacade = CharacterFacadeImpl(characterRepository, settingsRepository, assetTransactionRunner)
     val resourceFacade: ResourceFacade = ResourceFacadeImpl(worldbookRepository, presetRepository, regexRepository, quickReplyRepository, personaRepository, settingsRepository, assetTransactionRunner)
+    val safAssetTransferCoordinator = SafAssetTransferCoordinator(characterFacade, resourceFacade, platformContext)
     val groupFacade: GroupFacade = GroupFacadeImpl(groupRepository)
     val aiGatewayFacade: AiGatewayFacade = AiGatewayFacadeImpl(aiConfigRepository, requestLogRepository, modelConfigResolver, llmClient)
     val memoryStore = JvmMemoryStore(blobStore, assetTransactionRunner, clock)
