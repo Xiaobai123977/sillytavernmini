@@ -1,6 +1,6 @@
-# STmini Android · Phase 4（前置外围能力）设计方案：1:1 移植 BASS 四大成熟子系统（v2.4）
+# STmini Android · Phase 4（前置外围能力）设计方案：1:1 移植 BASS 四大成熟子系统 + `models.dev` 现代化模型目录（v2.7）
 
-- **版本**：v2.4（完整保留 `LlmMessage` 全部公开数据类 API 语义：`copy`/`component1..4`/`equals`/`hashCode`/`toString`，且任何构造与 `copy` 路径均强制经由 `freezeList` 冻结 `attachments`）
+- **版本**：v2.7（明确 `CHAT_COMPLETIONS` 与 `RESPONSES` 的官方 PDF 契约依据、默认门控、手动 `pdfOverride` 覆盖规则与独立准入测试矩阵）
 - **基线**：`D:\STmini\stmini_android` `main @ 1eb18f4`（Phase 1 + Phase 2 + Phase 3A 全线 `PASS`，418 JVM + 8 真机测试全绿，0 警告）
 - **参考源（只读）**：`D:\codex\BASS`（`lib/data/speech_config.dart`、`lib/data/ai/speech.dart`、`lib/core/speech.dart`、`lib/data/image_attachment.dart`、`lib/data/ai/media_probe.dart`、`lib/data/file_text.dart`、`lib/data/ai/wire.dart`、`lib/data/ai/schema.dart`、`test/pdf_capabilities_test.dart`）
 - **定位**：在进入 Phase 3B UI 精装修之前，先将项目宪章（`D:\STmini\docs_archive\stmini_dart_docs\PRODUCT_CHARTER.md` 第三节）明确要求复用的 **BASS 四大成熟外围子系统**（① TTS 语音、② 图片压缩与清洗过滤、③ Office 文档解析器、④ 原生 PDF 多模态支持）移植到 STmini 原生 Kotlin 架构中，并在现有 Phase 3A 极简调试壳子里接通端到端真机入口。
@@ -92,18 +92,33 @@
 
 ## 二、Batch 4.2 · 原生 PDF 多模态协议与 TTS 客户端（`:core-llm`）+ 聊天附件闭环与语音编排（`:core-engine`）
 
-### 1. `:core-llm` · 能力解析、精确 Base64 预算准入、四大 Wire 协议与 TTS 客户端
-- **`ModelCapabilityResolver.kt`（闭合 P0-4）**：
-  - 明确区分 **BASS 1:1 协议范围** 与 **STmini 扩展协议范围**：
-    - **协议门控（1:1 对齐 BASS `schema.dart:1029-1037` + STmini Gemini 扩展）**：
-      - `OPENAI_COMPATIBLE`（`CHAT_COMPLETIONS` / `RESPONSES`）与 `ANTHROPIC`：支持原生图片与原生 PDF（1:1 对齐 BASS `wire.dart`）；
-      - `GEMINI`（STmini 扩展能力，明确标注非 BASS `wire.dart` 原生逻辑）：通过官方 `inlineData` 原生支持图片与 `application/pdf`。
-    - **离线模型能力白名单（精确匹配、不宽泛猜测）**：
-      - OpenAI 系：`gpt-4o`、`gpt-4o-*`、`gpt-4.1`、`gpt-4.1-*`、`gpt-5`、`gpt-5-*`（仅限已知子版本如 `mini`/`nano`，排除 `gpt-5-unknown`）；
-      - Anthropic 系：`claude-3-5-*`、`claude-3-7-*`、`claude-sonnet-4*`、`claude-opus-4*`；
-      - Gemini 系（仅 `ProviderKind.GEMINI`）：`gemini-2.5-pro*`、`gemini-2.5-flash`（排除 `*-image*`）、`gemini-3-*`；
-      - 手动覆写 `visionOverride` / `pdfOverride` 优先于自动推断，但**不会在不支持的协议上越权开启**。
-  - `ModelConfigResolverImpl` 在构建每个 `ResolvedExecutionTarget` 时调用 `ModelCapabilityResolver.resolve(provider.kind, provider.apiWireMode, entry.modelId, entry.capabilities)` 并写入 `target.capabilities`。
+### 1. `:core-llm` · `models.dev` 现代化模型目录、能力解析、精确 Base64 预算准入、四大 Wire 协议与 TTS 客户端
+- **`models.dev` 现代化模型目录（1:1 复刻 BASS `registry.dart` + `model_catalog.dart` + `catalog_file.dart`）**：
+  - **`:core-model` 轻量扩展（Kotlin 源码/API 100% 向后兼容）**：
+    - `RemoteModelInfo` 扩展可选默认值字段：`val maxOutputTokens: Int? = null`、`val vision: Boolean = false`、`val pdf: Boolean = false`、`val reasoning: Boolean = false`、`val video: Boolean = false`（保持既有 Kotlin 调用 `RemoteModelInfo(id, displayName, contextWindow)` 100% 源码兼容）；
+    - 新增 `interface ModelCatalogCacheStore { suspend fun read(): String?; suspend fun write(serialized: String); suspend fun delete() }` 与 `data class ModelCatalogStatus(val source: String, val providerCount: Int, val modelCount: Int, val updatedAtEpochMs: Long?, val lastError: String? = null)`（零文件路径暴露）。
+  - **`ModelCatalogRegistry.kt`（`:core-llm`）**：
+    - 远端源：`https://models.dev/api.json`（30s 超时、响应体流式上限 `16 MiB`、复用 `PrivateRequestFilter`、`Mutex` / single-flight 防并发重复拉取）；
+    - **14 天 TTL 紧凑 v4 缓存格式与损坏自动清除（1:1 对齐 BASS `encodeCatalogCache`/`decodeCatalogCache`）**：
+      - 缓存版本 `v = 4`（同时兼容读取 `v = 3` 并自动忽略 `v <= 2` 过期结构）；v3 规范化缺省规则确定性对齐 BASS `registry.dart:128-140`：缺失 `limit.context`/`limit.output` 填 `0`、`reasoning` 缺省 `false`、`modalities == null` 时 `vision = (attachment == true)` 且 `pdf = false`、`video = false`；
+      - 当 `restoreFromCache()` 读到损坏 JSON 或 `v <= 2` 过期缓存时，**显式调用 `cacheStore.delete()` 清除坏文件**，防止下次启动重复读到坏缓存；
+      - 刷新失败时的确定性回退优先级：**若存在有效（即使超过 14 天 TTL 的）远端缓存，继续保留该缓存作为第一查找层、内置离线子集作为第二兜底层；若无有效缓存，直接使用内置离线子集**；
+      - **取消与异常传播红线**：`restoreFromCache()` 与 `refresh()` 内部**永远优先重抛 `CancellationException` 与 `Error`**；仅捕获预期网络/I/O/解析 `Exception` 并记录脱敏 `lastError` 于 `ModelCatalogStatus`，**绝不阻断或污染 `AppBootstrapState`**；
+    - **内置离线精选子集（`BundledModelCatalog.kt`）**：收录 BASS `model_catalog.dart` 中 OpenAI / Anthropic / Google / DeepSeek / OpenRouter 等核心主流模型及其精确 `context`、`maxOutput`、`vision`、`pdf`、`reasoning`、`video` 元数据，保证离线冷启动或 `models.dev` 拉取失败时依然开箱即用；
+    - **两段式精准查找与中转站权威匹配（1:1 对齐 BASS `_lookupIn` + `_matchModelId`）**：
+      1. 按 provider 精确名 / 别名（`google`/`gemini`、`alibaba`/`qwen`/`dashscope`、`zhipuai`/`glm`、`moonshotai`/`kimi`、`xai`/`grok`、`openai`/`anthropic`/`deepseek`/`openrouter`/`siliconflow` 等）在远端缓存查找，未命中再查内置子集；
+      2. 对中转站/自定义聚合商（provider key 不在目录中）：对 `modelId` 剥离斜杠前缀（如 `openai/gpt-4o`）与尾部 `-latest` 后按精确 dash-token 匹配（绝不把 `gpt-5-unknown` 模糊匹配成 `gpt-5`），**优先采用官方厂商权威条目**（provider key 匹配或 `api` host 匹配厂商域名）而非中转限流条目；
+    - **`fetchModels()` 自动 `enrich`**：`OkHttpLlmClient.fetchModels()` 拉回远端模型后自动用 `ModelCatalogRegistry.enrich(...)` 补全展示名、`contextWindow`、`maxOutputTokens`、`vision`、`pdf`、`reasoning`、`video`；
+    - **自动模式实时跟随远端更新**：当 `refreshCatalog()` 更新了 `models.dev` 缓存，未手动覆写的模型立即跟随新目录的 `vision`/`pdf` 能力（1:1 对齐 BASS `pdf_capabilities_test.dart` 的 `"automatic capability follows changes to the catalog"`）。
+- **`ModelCapabilityResolver.kt`（闭合 P0-4，与 `ModelCatalogRegistry` 深度联动）**：
+  - **三层能力解析优先级**：① 用户手动覆写（`AiPoolEntry.capabilities.visionOverride` / `pdfOverride`，永久随配置持久化，刷新模型列表不覆盖）> ② `ModelCatalogRegistry` 远端 `models.dev` 缓存 > ③ `BundledModelCatalog` 内置离线子集；
+  - **协议门控与默认/覆盖规则（精确对齐 OpenAI/Anthropic/Gemini 官方契约及 BASS `schema.dart:1029-1037`）**：
+    - **`OPENAI_COMPATIBLE` + `RESPONSES`**（1:1 对齐 BASS）：支持官方 `input_file`（`data:application/pdf;base64,...`）；默认跟随 `models.dev`/离线目录的 `pdf` 能力，`pdfOverride = true/false` 可按模型池项覆盖；
+    - **`OPENAI_COMPATIBLE` + `CHAT_COMPLETIONS`**（1:1 对齐 BASS `schema.dart:1029-1037` & `wire.dart:339-345` 与 OpenAI 官方 Chat Completions PDF 输入契约）：支持官方 `{"type":"file","file":{"filename":...,"file_data":"data:application/pdf;base64,..."}}`；默认仅当 `models.dev`/离线目录明确标记该模型 `modalities.input` 含 `"pdf"` 时放行（非 PDF 模型如 `gpt-4`、`o3-mini`、`deepseek-*` 等一律默认关闭），且支持按模型池项通过 `pdfOverride = false` 对不兼容 `type:"file"` 的第三方中转网关关闭并无损降级为 `fallbackText`，或通过 `pdfOverride = true` 显式开启；单测分别覆盖 `CHAT_COMPLETIONS` 与 `RESPONSES` 的默认放行、非 PDF 模型默认拒绝、`pdfOverride = false` 降级与 `pdfOverride = true` 开启；
+    - **`ANTHROPIC`**（1:1 对齐 BASS）：支持官方 `type: "document"` + `base64` `application/pdf`；默认跟随目录，`pdfOverride` 可覆盖；
+    - **`GEMINI`**（STmini 扩展能力，明确标注非 BASS `wire.dart` 原生逻辑）：支持 Gemini 官方 `generateContent` `inlineData`（`mimeType: "application/pdf"`）；默认跟随目录（排除 `*-image` 等非 PDF 模型），`pdfOverride` 可覆盖；
+    - 协议门控保持可独立扩展，任何未知/不支持 PDF 的协议均拒绝 PDF 放行，手动覆写不可越过协议门控；
+  - `ModelConfigResolverImpl` 注入 `ModelCatalogRegistry`（默认使用内置离线子集，零破坏既有单测），在构建每个 `ResolvedExecutionTarget` 时动态解析并写入 `target.capabilities`。
 - **`AttachmentBudgetAdmission.kt`（闭合 P0-3 & P0-4 与目标级懒加载）**：
   - **精确对齐 BASS `wire.dart:162-184` 单位**：`ATTACHMENT_BUDGET_BASE64_CHARS = 28 * 1024 * 1024`（统计编码后的 **ASCII Base64 字符长度**，确保 20 MiB 原始 PDF 编码后约 `26.7 MiB` 可合法准入，且给 32 MiB 请求体留出 `>= 4 MiB` JSON 与文本余量）；
   - **严格按当前 `target.capabilities` 先门控、再按时间正序计预算与懒加载编码**（绝不做目标无关的提前丢弃）：
@@ -163,16 +178,16 @@
      3. `secret.initialize(hasPersistedData)`；
      4. `aiRepo.recoverOnStartup()` → `speechRepo.recoverOnStartup()`（任一失败进入 `AppBootstrapState.Failed`）；
      5. `secret.cleanupOldAliases()`（确保 AI 与 Speech 的 pending 事务和备份均已清理后才删旧 alias）；
-     6. `StminiAppContainer` 接收并装配：`mediaAttachmentStore = JvmMediaAttachmentStore(blob)`、`imageSanitizer = JvmImageSanitizer(AndroidImageTranscoder())`、`documentExtractor = JvmOfficeDocumentExtractor()`、`attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)`、`llmClient = OkHttpLlmClient(..., mediaAttachmentStore = mediaAttachmentStore)`、`chatFacade`（注入 `mediaAttachmentStore`）、`speechClient = OkHttpSpeechClient(secret, ...)`、`speechOutput = AndroidSpeechOutput(context)`、`speechFacade = SpeechFacadeImpl(speechRepo, speechClient, speechOutput)`，并暴露 `close()` 释放 `speechOutput.release()`。
+     6. `StminiAppContainer` 接收并装配：`catalogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)`（容器级作用域，在 `close()` 中显式 `cancel()`）、`catalogCacheStore = FileModelCatalogCacheStore(File(dataDir, "ai-catalog-v4.json"))`（全部 `read`/`write`/`delete` 在 `Dispatchers.IO` 执行，原子写 `.tmp -> fsync -> rename`）、`modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore, okHttpClient, privateRequestFilter)`（在 `catalogScope` 中启动 `restoreFromCache()` + 后台静默 `refreshIfStale()`，失败仅更新 `ModelCatalogStatus.lastError` 绝不令 `AppBootstrapState` 进入 `Failed`，`CancellationException`/`Error` 按结构化并发传播）、`mediaAttachmentStore = JvmMediaAttachmentStore(blob)`、`imageSanitizer = JvmImageSanitizer(AndroidImageTranscoder())`、`documentExtractor = JvmOfficeDocumentExtractor()`、`attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)`、`modelConfigResolver`（注入 `modelCatalogRegistry`）、`llmClient = OkHttpLlmClient(..., mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)`、`chatFacade`（注入 `mediaAttachmentStore`）、`speechClient = OkHttpSpeechClient(secret, ...)`、`speechOutput = AndroidSpeechOutput(context)`、`speechFacade = SpeechFacadeImpl(speechRepo, speechClient, speechOutput)`，并暴露 `close()` 同步取消 `catalogScope` 与释放 `speechOutput.release()`。
    - **`PersistentAiConfigRepository` 向后兼容扩展**：同步序列化/反序列化 `AiPoolEntry.capabilities`（`visionOverride` / `pdfOverride`），旧快照缺少该字段时平滑默认为 `ModelCapabilities(null, null)`。
 4. **现有 Phase 3A 调试壳子增量接线（不精装修）**：
    - **Chat**：输入栏新增「附带文件（图片/PDF/Office）」按钮（SAF `OpenDocument` → `BoundedByteSource` → `AttachmentIngestService` → 展示待发附件芯片 → 调用 `chatFacade.sendUserMessage(chatId, text, clientId, pendingAttachments)`）+ AI 消息操作区新增「朗读 / 停止」按钮；
-   - **Settings**：新增独立卡片「语音朗读（TTS）」（L1 默认系统语音一键试听；切 API 模式后配置 URL/Key/Model/Voice/语速/试听并走 Keystore 持久化）；L2 模型池编辑区增加 `Vision` / `PDF` 三态开关（自动 / 强制开 / 强制关）。
+   - **Settings**：新增独立卡片「语音朗读（TTS）」（L1 默认系统语音一键试听；切 API 模式后配置 URL/Key/Model/Voice/语速/试听并走 Keystore 持久化）；L2 高级区新增「`models.dev` 模型目录状态 + 一键刷新」以及模型池单项的 `Vision` / `PDF` 三态开关（自动跟随 `models.dev` / 强制开 / 强制关，并展示目录解析出的上下文窗口与能力标签）。
 
 ---
 
 ## 四、分层测试与出口标准
 - **Batch 4.1（JVM 单测）**：`MediaHeaderProbeTest`、`JvmImageSanitizerTest`（原图直通动图、扩展名/魔数不符重编码、超 64 MiB 有界截断、90/75/55 梯度）、`JvmOfficeDocumentExtractorTest`（`.docx`/`.xlsx`/`.pptx`/`.epub` 真实提取、2 MiB 有界读取截断、ZIP 炸弹单条目 8 MiB / 总量 16 MiB / 加密条目 / `encryption.xml`、XXE `<!ENTITY`、EPUB `../`/绝对路径/`\` 越界拒绝、`.xlsx` 共享表炸弹熔断、70%/30% 文本采样与二进制探针）。
-- **Batch 4.2（JVM 单测）**：`ModelCapabilityAndAttachmentWireTest`（BASS `pdf_capabilities_test.dart` 矩阵 + 协议门控 + 20 MiB PDF Base64 膨胀与 28 MiB Base64 预算时间正序准入 + **“较早的 20 MiB 不支持 PDF + 较晚的 2 MiB 支持图片”场景中图片正常准入且不加载 PDF 字节 + failover 切换目标能力时重新准入** + OpenAI Chat/Responses/Anthropic/Gemini 四大真实 HTTP 请求体 JSON 断言）、`OkHttpSpeechClientTest`（正常音频、speed clamp、instructions、200 JSON 伪装错误拦截与密钥脱敏、空响应、16 MiB 限流）、`ChatAttachmentE2ETest`（发送→持久化→重开会话→regenerate/failover 附件保留、分支共享附件防误删与旧消息兼容）、`SpeechFacadeTest`（无锁即时抢占、切会话停止、取消传播）。
+- **Batch 4.2（JVM 单测）**：`ModelCatalogRegistryTest`（1:1 复刻 BASS `pdf_capabilities_test.dart` 全套断言：v4/v3 缓存编解码、v2 过期缓存丢弃、`modalities.input` 独立解析 `image`/`pdf`、`attachment=true` 不误判为 PDF、中转站跨 provider 精确 token 匹配且权威厂商优先、不模糊猜测 `gpt-5-unknown`、手动覆写覆盖自动目录且刷新不丢失、远端目录更新后自动能力实时跟随、MockWebServer 拉取 `models.dev` 14 天 TTL 缓存命中与失败回退离线子集、16 MiB 流式限额）、`ModelCapabilityAndAttachmentWireTest`（协议门控 + 20 MiB PDF Base64 膨胀与 28 MiB Base64 预算时间正序准入 + **“较早的 20 MiB 不支持 PDF + 较晚的 2 MiB 支持图片”场景中图片正常准入且不加载 PDF 字节 + failover 切换目标能力时重新准入** + OpenAI Chat/Responses/Anthropic/Gemini 四大真实 HTTP 请求体 JSON 断言）、`OkHttpSpeechClientTest`（正常音频、speed clamp、instructions、200 JSON 伪装错误拦截与密钥脱敏、空响应、16 MiB 限流）、`ChatAttachmentE2ETest`（发送→持久化→重开会话→regenerate/failover 附件保留、分支共享附件防误删与旧消息兼容）、`SpeechFacadeTest`（无锁即时抢占、切会话停止、取消传播）。
 - **Batch 4.3（JVM + 真机测试）**：`PersistentSpeechConfigRepositoryTest`（崩溃回滚、旧快照、clear、轮换互斥、损坏 fail-closed、无 key 时系统 TTS 可用、**以及“speech `PENDING` 备份存在时先执行 `aiRepo.recoverOnStartup()` 不会误删 speech 备份且随后 `speechRepo.recoverOnStartup()` 成功回滚/重放”的跨仓库隔离测试**）、`PersistentAiConfigRepositoryTest`（`capabilities` 往返与旧快照兼容）、真机 `AndroidImageTranscoderTest`（大图缩放、1 亿像素溢出拒绝、90/75/55 梯度与 Bitmap 回收）+ 保持既有全部 8 项真机测试全绿。
 - **架构红线校验**：核心 4 模块只依赖 `:core-model`，0 Kotlin 编译警告，`git diff --check` 通过。
