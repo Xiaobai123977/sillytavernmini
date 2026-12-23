@@ -33,6 +33,10 @@ class PersistentSpeechConfigRepository(
         try {
             val journal = blobStore.read(journalKey)?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
             val status = journal?.get("state")?.jsonPrimitive?.content
+            val journalTxId = journal?.get("txId")?.jsonPrimitive?.content
+            if (journal != null && (journalTxId == null || !journalTxId.startsWith("speech_") || journalTxId.length <= "speech_".length)) {
+                return@withLock integrity("invalid_speech_journal_namespace")
+            }
             if (journal != null && status == "PENDING") {
                 val tx = journal.getValue("txId").jsonPrimitive.content
                 val old = journal.getValue("old").jsonPrimitive.content
@@ -48,8 +52,8 @@ class PersistentSpeechConfigRepository(
                     writeJournal(journal, "ORPHANED")
                 }
                 backupStore.deleteEncryptedBackup(tx)
-            } else if (journal != null && status in setOf("COMMITTED", "ORPHANED")) backupStore.deleteEncryptedBackup(journal.getValue("txId").jsonPrimitive.content)
-            val active = journal?.get("txId")?.jsonPrimitive?.content
+            } else if (journal != null && status in setOf("COMMITTED", "ORPHANED")) backupStore.deleteEncryptedBackup(journalTxId!!)
+            val active = journalTxId
             backupStore.listBackupIds("speech_").filterNot { it == active }.forEach { backupStore.deleteEncryptedBackup(it) }
             val raw = blobStore.read(snapshotKey)
             if (raw != null) {

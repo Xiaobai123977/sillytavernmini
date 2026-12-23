@@ -216,6 +216,27 @@ class PersistentAiConfigRepositoryTest {
     } }
 
     @Test
+    fun `AI journal rejects speech backup namespace without touching backup or secret`() = runBlocking { withTimeout(10_000) {
+        for (status in listOf("PENDING", "COMMITTED")) {
+            val f = fixture()
+            try {
+                f.secret.put("speech_api_key", SecretMaterial.of("current-speech-key"))
+                f.secret.writeEncryptedBackup("speech_tx1", setOf("speech_api_key"))
+                val entry = JsonObject(journal("speech_tx1", "", "", emptyList(), emptyList()) + ("state" to JsonPrimitive(status)))
+                f.blob.put("ai_config_tx_journal", entry.toString().toByteArray())
+                val repository = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+
+                val result = repository.recoverOnStartup() as DomainResult.Err
+                assertEquals("invalid_ai_journal_namespace", (result.error as DomainError.IntegrityFailed).code)
+                assertEquals(setOf("speech_tx1"), f.secret.listBackupIds())
+                assertEquals("current-speech-key", f.secret.get("speech_api_key")?.unsafeReveal())
+                assertTrue(repository.providers.value.isEmpty())
+            } finally { f.root.deleteRecursively() }
+        }
+        Unit
+    } }
+
+    @Test
     fun `AI orphan cleanup preserves speech and third party backup namespaces`() = runBlocking { withTimeout(10_000) {
         val f = fixture()
         try {

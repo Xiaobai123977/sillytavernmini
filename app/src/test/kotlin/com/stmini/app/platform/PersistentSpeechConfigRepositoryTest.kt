@@ -67,6 +67,30 @@ class PersistentSpeechConfigRepositoryTest {
         } finally { f.root.deleteRecursively() }
     }
 
+    @Test fun `speech journal rejects AI and legacy backup namespaces without touching backups or secrets`() = runBlocking {
+        for (txId in listOf("ai_tx1", "legacytx")) {
+            for (status in listOf("PENDING", "COMMITTED")) {
+                val f = fixture(); try {
+                    val initialConfig = f.repo.config.value
+                    val ref = "secret_$txId"
+                    f.secrets.put(ref, SecretMaterial.of("current-$txId"))
+                    f.backup.writeEncryptedBackup(txId, setOf(ref))
+                    val journal = buildJsonObject {
+                        put("txId", txId); put("state", status); put("old", ""); put("new", "")
+                        put("addedRefs", JsonArray(emptyList())); put("deleteRefs", JsonArray(emptyList()))
+                    }
+                    f.blob.put("speech_config_tx_journal", journal.toString().toByteArray())
+
+                    val result = f.repo.recoverOnStartup() as DomainResult.Err
+                    assertEquals("invalid_speech_journal_namespace", (result.error as DomainError.IntegrityFailed).code)
+                    assertTrue(f.backup.values.containsKey(txId))
+                    assertEquals("current-$txId", f.secrets.get(ref)?.unsafeReveal())
+                    assertSame(initialConfig, f.repo.config.value)
+                } finally { f.root.deleteRecursively() }
+            }
+        }
+    }
+
     @Test fun `clear endpoint deletes key and rotation sees all namespaces`() = runBlocking {
         val f = fixture(); try {
             f.repo.saveConfig(SpeechConfig.of(engine = TtsEngineKind.OPENAI_COMPATIBLE, baseUrl = "https://tts.example", hasApiKey = true), SecretUpdate.Set(SecretMaterial.of("x")))

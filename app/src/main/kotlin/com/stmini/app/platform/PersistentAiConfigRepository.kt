@@ -39,6 +39,10 @@ class PersistentAiConfigRepository(
         try {
             val journal = blobStore.read(journalKey)?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
             val journalState = journal?.get("state")?.jsonPrimitive?.content
+            val journalTxId = journal?.get("txId")?.jsonPrimitive?.content
+            if (journal != null && (journalTxId == null || !isOwnedAiBackupId(journalTxId))) {
+                return@withLock integrity("invalid_ai_journal_namespace")
+            }
             if (journal != null && journalState == "PENDING") {
                 val tx = journal.getValue("txId").jsonPrimitive.content
                 val old = journal.getValue("old").jsonPrimitive.content
@@ -56,9 +60,9 @@ class PersistentAiConfigRepository(
                 }
                 backupStore.deleteEncryptedBackup(tx)
             } else if (journal != null && (journalState == "COMMITTED" || journalState == "ORPHANED")) {
-                backupStore.deleteEncryptedBackup(journal.getValue("txId").jsonPrimitive.content)
+                backupStore.deleteEncryptedBackup(journalTxId!!)
             }
-            val referencedTx = journal?.get("txId")?.jsonPrimitive?.content
+            val referencedTx = journalTxId
             backupStore.listBackupIds().filter(::isOwnedAiBackupId).filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
 
             val raw = blobStore.read(snapshotKey)
@@ -414,7 +418,7 @@ class PersistentAiConfigRepository(
         else -> null
     }
 
-    private fun isOwnedAiBackupId(id: String): Boolean = id.startsWith("ai_") || !id.contains('_')
+    private fun isOwnedAiBackupId(id: String): Boolean = id.startsWith("ai_") || (id.isNotEmpty() && !id.contains('_'))
 
     private fun isSensitive(name: String, additional: Set<String>) = name.lowercase() in
         (setOf("authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "proxy-authenticate", "www-authenticate", "api_key", "apikey", "token", "secret") + additional.map { it.lowercase() })
