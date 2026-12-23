@@ -12,6 +12,78 @@ class Phase5A1LosslessRepositoryTest {
     private class Clock : com.stmini.core.model.Clock { override fun nowEpochMs() = 1L }
     private class Ids : IdGenerator { private var next = 0; override fun nextId(prefix: String) = "$prefix-${++next}"; override fun nextToken(bytes: Int) = "token" }
 
+    @Test fun `PNG preserves unknown chunk order across repository reload and refreshes ccv3 on edit`() = runBlocking {
+        val directory = Files.createTempDirectory("phase5a-png")
+        try {
+            val cardJson = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"PNG card","description":"","personality":"","scenario":"","first_mes":"","mes_example":"","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":null,"creator":"","character_version":"1","extensions":{"vendor":{"keep":true}},"character_book":null}}"""
+            val unknown = listOf(
+                "gAMA" to byteArrayOf(0, 0, 3, 232.toByte()),
+                "tEXt" to "vendor.one\u0000payload-one".toByteArray(Charsets.ISO_8859_1),
+                "vpAg" to byteArrayOf(4, 0, 2, 9, 8),
+                "iTXt" to "vendor.two\u00000\u0000\u0000\u0000payload-two".toByteArray(Charsets.ISO_8859_1),
+            )
+            val ccv3 = pngTextChunk("ccv3", java.util.Base64.getEncoder().encodeToString(cardJson.toByteArray(Charsets.UTF_8)))
+            val original = pngContainer(listOf("IHDR" to byteArrayOf(0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0), ccv3) + unknown)
+            val clock = Clock()
+            val initialRepository = JvmCharacterRepository(RecoverableBlobStore(directory.toFile(), clock), clock, Ids())
+            val id = (initialRepository.importBytes(original, "community.png") as DomainResult.Ok).value.character.summary.id
+            val reloadedRepository = JvmCharacterRepository(RecoverableBlobStore(directory.toFile(), clock), clock, Ids())
+            val unchanged = (reloadedRepository.exportBytes(id, CardContainerFormat.PNG) as DomainResult.Ok).value
+            assertEquals(unknown.map { it.first to it.second.toList() }, extractExpectedUnknown(parsePngChunks(unchanged), unknown))
+            val raw = (reloadedRepository.get(id) as DomainResult.Ok).value.rawDocument.root.jsonObject
+            assertEquals(JsonNull, raw["data"]!!.jsonObject["tags"])
+            assertEquals(JsonNull, raw["data"]!!.jsonObject["character_book"])
+
+            val patched = reloadedRepository.patch(id, FieldPatch.of(0, listOf(FieldPatchOp.of(
+                listOf("data", "name"), PatchExpected.Present.of(JsonPrimitive("PNG card")), PatchValue.Set.of(JsonPrimitive("PNG edited"))
+            ))))
+            assertTrue(patched is DomainResult.Ok)
+            val edited = (reloadedRepository.exportBytes(id, CardContainerFormat.PNG) as DomainResult.Ok).value
+            val chunks = parsePngChunks(edited)
+            assertEquals(unknown.map { it.first to it.second.toList() }, extractExpectedUnknown(chunks, unknown))
+            val metadata = chunks.filter { it.first == "tEXt" }.mapNotNull { (_, data) ->
+                val zero = data.indexOf(0)
+                if (zero > 0) data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1) to data.copyOfRange(zero + 1, data.size).toString(Charsets.ISO_8859_1) else null
+            }.toMap()
+            val editedCard = java.util.Base64.getDecoder().decode(metadata.getValue("ccv3")).toString(Charsets.UTF_8)
+            assertTrue(editedCard.contains("PNG edited"))
+            assertTrue(editedCard.contains("\"tags\":null"))
+            assertTrue(editedCard.contains("\"character_book\":null"))
+        } finally { directory.toFile().deleteRecursively() }
+    }
+
+    private fun pngTextChunk(keyword: String, text: String): Pair<String, ByteArray> =
+        "tEXt" to (keyword + "\u0000" + text).toByteArray(Charsets.ISO_8859_1)
+
+    private fun pngContainer(chunks: List<Pair<String, ByteArray>>): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        output.write(byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10))
+        (chunks + ("IEND" to byteArrayOf())).forEach { (type, data) ->
+            val typeBytes = type.toByteArray(Charsets.ISO_8859_1)
+            output.write(java.nio.ByteBuffer.allocate(4).putInt(data.size).array())
+            output.write(typeBytes)
+            output.write(data)
+            val crc = java.util.zip.CRC32().apply { update(typeBytes); update(data) }.value.toInt()
+            output.write(java.nio.ByteBuffer.allocate(4).putInt(crc).array())
+        }
+        return output.toByteArray()
+    }
+
+    private fun extractExpectedUnknown(chunks: List<Pair<String, ByteArray>>, expected: List<Pair<String, ByteArray>>): List<Pair<String, List<Byte>>> =
+        chunks.mapNotNull { chunk -> expected.firstOrNull { it.first == chunk.first && it.second.contentEquals(chunk.second) }?.let { it.first to it.second.toList() } }
+
+    private fun parsePngChunks(bytes: ByteArray): List<Pair<String, ByteArray>> {
+        val chunks = mutableListOf<Pair<String, ByteArray>>()
+        var offset = 8
+        while (offset < bytes.size) {
+            val length = java.nio.ByteBuffer.wrap(bytes, offset, 4).int
+            val type = bytes.copyOfRange(offset + 4, offset + 8).toString(Charsets.ISO_8859_1)
+            chunks += type to bytes.copyOfRange(offset + 8, offset + 8 + length)
+            offset += length + 12
+        }
+        return chunks
+    }
+
     @Test fun `programmatic CharX preserves assets and unknown ZIP entry through reload and name patch`() = runBlocking {
         val directory = Files.createTempDirectory("phase5a-charx")
         try {

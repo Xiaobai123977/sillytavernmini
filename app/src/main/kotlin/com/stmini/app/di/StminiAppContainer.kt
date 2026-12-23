@@ -116,12 +116,14 @@ class StminiAppContainer(
     val tavernWorldbookService = TavernWorldbookService(worldbookRepository, settingsRepository)
     val scriptTreeRepository = ScriptTreeRepository(extensionDocumentStore)
     val mvuService get() = MvuService(tavernChatMessageService)
-    val tavernHelperRouter get() = TavernHelperRouter(
+    val tavernHelperRouter: TavernHelperRouter by lazy {
+        TavernHelperRouter(
         variables = tavernVariableService,
         messages = TavernChatMessageService(chatRepository, runtimeChatId),
         worldbook = tavernWorldbookService,
         scripts = scriptTreeRepository,
         mvu = MvuService(TavernChatMessageService(chatRepository, runtimeChatId)),
+        slashCommandPort = stscriptSlashBridge,
         generateDelegate = generateDelegate@{ _, request ->
             val session = chatFacade.activeSession.value?.summary?.id
                 ?: return@generateDelegate DomainResult.Err(DomainError.Validation("chat_unavailable", "No active chat is available for generation"))
@@ -129,6 +131,7 @@ class StminiAppContainer(
             val text = params["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
             chatFacade.sendUserMessage(session, text, "bridge-${request.requestId}").mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("messageId", it.value) }) }
         })
+    }
     val xiaobaiStateService = XiaobaiStateService(extensionDocumentStore, scopedVariableRepository)
     val xiaobaiWorldbookBridge = XiaobaiWorldbookBridge(worldbookRepository)
     val xiaobaiVarResolver = XiaobaiVarResolver(scopedVariableRepository)
@@ -241,7 +244,8 @@ class StminiAppContainer(
             }
         },
     ))
-    val webViewBridge = WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
+    val webViewBridge: WebViewBridgeImpl by lazy {
+        WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
         val frameRegistration = bridgeForGeneration?.frameRegistration(auth.frameId)
         if (frameRegistration?.chatId != null && chatFacade.activeSession.value?.summary?.id != frameRegistration.chatId) {
             DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
@@ -251,11 +255,20 @@ class StminiAppContainer(
                 ?: DomainResult.Err(DomainError.IntegrityFailed("empty_bridge_payload", "Bridge returned an empty success payload"))
                 else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
         }
-    }).also { bridgeForGeneration = it }
-    val extensionFacade: ExtensionFacade = ExtensionFacadeImpl(webViewBridge, extensionApprovalStore)
-    val appStscriptHostBridge = AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade)
-    val stscriptExecutor = StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge)
-    val runtimeEpochCoordinator = RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge)
+        }, slashCommandPort = deferredStscriptSlashPort).also { bridgeForGeneration = it }
+    }
+    private val deferredStscriptSlashPort: SlashCommandPort by lazy {
+        object : SlashCommandPort {
+            override fun classify(script: String) = stscriptSlashBridge.classify(script)
+            override suspend fun execute(script: String, chatId: ChatId?, messageId: MessageId?, swipeIndex: Int?, extensionId: String?, scopeEpoch: Long) =
+                stscriptSlashBridge.execute(script, chatId, messageId, swipeIndex, extensionId, scopeEpoch)
+        }
+    }
+    val extensionFacade: ExtensionFacade by lazy { ExtensionFacadeImpl(webViewBridge, extensionApprovalStore) }
+    val appStscriptHostBridge: AppStscriptHostBridge by lazy { AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade) }
+    val stscriptExecutor: StscriptExecutor by lazy { StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge) }
+    val stscriptSlashBridge: com.stmini.core.engine.stscript.StscriptSlashBridge by lazy { com.stmini.core.engine.stscript.StscriptSlashBridge(stscriptExecutor) }
+    val runtimeEpochCoordinator by lazy { RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge) }
     val webViewHostCoordinator = WebViewHostCoordinator(runtimeEpochCoordinator)
 
     private val webViewEpochs = AtomicLong()

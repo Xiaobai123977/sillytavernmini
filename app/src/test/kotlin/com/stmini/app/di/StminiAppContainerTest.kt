@@ -77,6 +77,40 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
+    @Test fun `container triggerSlash rejects forbidden requires approval then writes at authenticated epoch`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-trigger-slash-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val bridge = container.webViewBridge
+            val spec = FrameRegistration.of("slash-app-frame", FrameKind.MESSAGE_FRAME, "null", 7,
+                runtimeId = "slash-runtime", authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY)
+            val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
+            assertTrue(bridge.bindWindowProxy(spec.frameId, "slash-proxy"))
+            val auth = BridgeAuthContext.of("slash-proxy", spec.runtimeId, spec.frameId, handle.frameToken, "null", handle.tokenGeneration)
+            fun request(script: String) = """{"requestId":"slash-request","frameId":"${spec.frameId}","scopeEpoch":7,"method":"tavern.triggerSlash","params":{"script":${JsonPrimitive(script)}}}""".toByteArray()
+
+            val forbidden = bridge.handleAuthenticatedMessage(auth, request("/deletechat"))
+            assertEquals(BridgeResponseStatus.DENIED, forbidden.status)
+            assertTrue((container.extensionApprovalStore.listPending() as DomainResult.Ok).value.isEmpty())
+
+            val pending = bridge.handleAuthenticatedMessage(auth, request("/setvar phase5a 7"))
+            assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, pending.status)
+            val approval = (container.extensionApprovalStore.listPending() as DomainResult.Ok).value.single()
+            assertEquals("stscript.write_chat", approval.capability)
+            assertTrue(container.extensionFacade.resolveApproval(approval.requestId, true, false, approval.revision) is DomainResult.Ok)
+            val atZeroBefore = container.scopedVariableRepository.read(ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default"), 0) as DomainResult.Ok
+            assertFalse("phase5a" in atZeroBefore.value.data.root.jsonObject)
+
+            val executed = bridge.handleAuthenticatedMessage(auth, request("/setvar phase5a 7"))
+            assertEquals(BridgeResponseStatus.OK, executed.status, executed.errorMessage ?: "triggerSlash did not execute")
+            val globalScope = ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default")
+            val atSeven = container.scopedVariableRepository.read(globalScope, 7) as DomainResult.Ok
+            assertEquals("7", atSeven.value.data.root.jsonObject["phase5a"]?.jsonPrimitive?.content)
+            assertEquals(1, container.scopedVariableRepository.revokeEpoch(7))
+            assertTrue(container.scopedVariableRepository.read(globalScope, 7) is DomainResult.Err)
+        } finally { directory.deleteRecursively() }
+    } }
+
     @Test
     fun `webview factory binds independent epochs and closes native frame state`() = runBlocking { withTimeout(10_000) {
         val directory = Files.createTempDirectory("stmini-webview-runtime-").toFile()

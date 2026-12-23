@@ -181,6 +181,7 @@ interface SlashCommandPort {
         messageId: MessageId?,
         swipeIndex: Int?,
         extensionId: String?,
+        scopeEpoch: Long,
     ): DomainResult<String>
 }
 

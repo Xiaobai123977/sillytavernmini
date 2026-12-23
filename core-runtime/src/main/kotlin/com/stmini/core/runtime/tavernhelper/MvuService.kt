@@ -59,7 +59,6 @@ class MvuService(
         }
         val init = commands.firstOrNull { it.operation == "initvar" }?.value
         var current = if (init != null && old.root == JsonObject(emptyMap())) RawJsonDocument.of(init) else old
-        listeners[MvuLifecycle.COMMAND_PARSED].orEmpty().toList().forEach { it(MvuApplyResult(current, commands = commands)) }
         return try {
             for (command in commands) {
                 if (command.operation == "initvar") continue
@@ -81,7 +80,9 @@ class MvuService(
                     else -> return DomainResult.Err(DomainError.Validation("unsupported_mvu_operation", "Unsupported MVU operation: ${command.operation}"))
                 }
             }
-            DomainResult.Ok(MvuApplyResult(current, commands = commands))
+            val applied = MvuApplyResult(current, commands = commands)
+            listeners[MvuLifecycle.COMMAND_PARSED].orEmpty().toList().forEach { it(applied) }
+            DomainResult.Ok(applied)
         } catch (error: IllegalArgumentException) {
             DomainResult.Err(DomainError.Validation("invalid_mvu_path", error.message ?: "Invalid MVU path"))
         }

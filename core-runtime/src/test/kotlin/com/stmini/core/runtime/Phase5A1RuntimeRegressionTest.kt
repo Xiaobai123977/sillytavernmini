@@ -1,6 +1,8 @@
 package com.stmini.core.runtime
 
 import com.stmini.core.model.*
+import com.stmini.core.runtime.tavernhelper.MvuApplyResult
+import com.stmini.core.runtime.tavernhelper.MvuLifecycle
 import com.stmini.core.runtime.tavernhelper.MvuService
 import com.stmini.core.runtime.tavernhelper.TavernHelperRouter
 import com.stmini.core.runtime.xiaobaix.HtmlRenderDecisionEngine
@@ -45,9 +47,12 @@ class Phase5A1RuntimeRegressionTest {
         assertFalse("a.b" in data["stats"]!!.jsonObject)
         assertEquals(90, data["状态"]!!.jsonObject["生命.当前"]!!.jsonPrimitive.int)
 
+        val events = mutableListOf<MvuApplyResult>()
+        service.on(MvuLifecycle.COMMAND_PARSED) { events += it as MvuApplyResult }
         val failed = service.applyToData(input, "_.set('stats.good', 2); _.set('inventory[8].name', 'bad')")
         assertTrue(failed is DomainResult.Err)
         assertEquals("invalid_mvu_path", (failed as DomainResult.Err).error.code)
+        assertTrue(events.isEmpty(), "failed command blocks must not publish intermediate MVU state")
     }
 
     @Test fun `worldbook by name resolves absent and ambiguous names and slash rejects before execute`() = runBlocking {
@@ -65,7 +70,7 @@ class Phase5A1RuntimeRegressionTest {
         val executions = AtomicInteger()
         val slash = object : SlashCommandPort {
             override fun classify(script: String) = DomainResult.Ok(SlashClassification(SlashPermissionTier.FORBIDDEN, null, "deletechat"))
-            override suspend fun execute(script: String, chatId: ChatId?, messageId: MessageId?, swipeIndex: Int?, extensionId: String?): DomainResult<String> {
+            override suspend fun execute(script: String, chatId: ChatId?, messageId: MessageId?, swipeIndex: Int?, extensionId: String?, scopeEpoch: Long): DomainResult<String> {
                 executions.incrementAndGet()
                 return DomainResult.Ok("ran")
             }

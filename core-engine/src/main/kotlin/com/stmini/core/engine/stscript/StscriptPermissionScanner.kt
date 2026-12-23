@@ -73,6 +73,7 @@ class StscriptSlashBridge(
         messageId: com.stmini.core.model.MessageId?,
         swipeIndex: Int?,
         extensionId: String?,
+        scopeEpoch: Long,
     ): DomainResult<String> {
         val classification = when (val result = classify(script)) {
             is DomainResult.Err -> return result
@@ -90,6 +91,7 @@ class StscriptSlashBridge(
             messageId = messageId,
             swipeIndex = swipeIndex,
             extensionId = extensionId,
+            scopeEpoch = scopeEpoch,
         )
         return when (val result = executor.execute(script, context)) {
             is DomainResult.Err -> result

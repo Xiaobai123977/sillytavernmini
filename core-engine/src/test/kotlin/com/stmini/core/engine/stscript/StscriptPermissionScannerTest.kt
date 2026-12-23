@@ -36,7 +36,7 @@ class StscriptPermissionScannerTest {
                 DomainResult.Ok(ScriptExecutionResult("ran", null))
             }))
             assertEquals(SlashPermissionTier.FORBIDDEN, (bridge.classify(script) as DomainResult.Ok).value.tier, script)
-            val result = bridge.execute(script, null, null, null, null)
+            val result = bridge.execute(script, null, null, null, null, 0L)
             assertTrue(result is DomainResult.Err, script)
             assertEquals(0, sideEffects.get(), script)
         }

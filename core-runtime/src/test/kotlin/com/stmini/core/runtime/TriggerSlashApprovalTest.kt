@@ -16,7 +16,7 @@ class TriggerSlashApprovalTest {
                 "setvar" in script -> DomainResult.Ok(SlashClassification(SlashPermissionTier.WRITE_CHAT, "stscript.write_chat"))
                 else -> DomainResult.Ok(SlashClassification(SlashPermissionTier.READ, "stscript.read"))
             }
-            override suspend fun execute(script: String, chatId: ChatId?, messageId: MessageId?, swipeIndex: Int?, extensionId: String?): DomainResult<String> {
+            override suspend fun execute(script: String, chatId: ChatId?, messageId: MessageId?, swipeIndex: Int?, extensionId: String?, scopeEpoch: Long): DomainResult<String> {
                 executions.incrementAndGet()
                 return DomainResult.Ok("ok")
             }

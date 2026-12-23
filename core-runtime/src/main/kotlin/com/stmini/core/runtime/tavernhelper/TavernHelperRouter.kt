@@ -142,7 +142,7 @@ class TavernHelperRouter(
         if (classification.tier == SlashPermissionTier.FORBIDDEN) {
             return DomainResult.Err(DomainError.Validation("stscript_command_forbidden", "STscript command is forbidden: ${classification.forbiddenCommand ?: "unknown"}"))
         }
-        return when (val result = port.execute(script, request.chatId, request.messageId, request.swipeId?.toIntOrNull(), request.extensionId)) {
+        return when (val result = port.execute(script, request.chatId, request.messageId, request.swipeId?.toIntOrNull(), request.extensionId, request.scopeEpoch)) {
             is DomainResult.Err -> result
             is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(JsonObject(mapOf("result" to JsonPrimitive(result.value)))))
         }
