@@ -39,6 +39,9 @@ class StminiWebViewHost internal constructor(
     private val newSession: (revokeBlob: (String) -> Unit) -> HostRuntime,
     private val hostCapabilities: Set<String>,
     private val currentChatId: () -> ChatId? = { null },
+    private val generation: Long = 0,
+    private val onStatus: (Long, String, Long, HostLifecycleState) -> Unit = { _, _, _, _ -> },
+    private val onRendererGone: (Long) -> Unit = {},
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(val id: String, val documentId: String, val proof: String, val capabilities: Set<String>,
@@ -63,6 +66,7 @@ class StminiWebViewHost internal constructor(
     private var closing = false
     private var rendererGone = false
     private var destroyed = false
+    private val closed = CompletableDeferred<Unit>()
     private val epochHook = epochs.registerCleanupHook { epoch ->
         if (epoch == session.epoch) withContext(dispatcher) {
             runtime.blobs.revokeEpoch(epoch)
@@ -72,6 +76,7 @@ class StminiWebViewHost internal constructor(
     }
 
     init {
+        onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CREATING)
         session.contextEventSink = { frameId, event ->
             withContext(dispatcher) {
                 val card = cards[frameId] ?: error("Context event frame is no longer registered")
@@ -100,24 +105,22 @@ class StminiWebViewHost internal constructor(
                 }
                 return resource?.let { response(it.mime, it.body, "default-src 'none'; sandbox", binary = true) } ?: forbidden()
             }
-
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 WebViewNavigationPolicy.shouldBlockNavigation(request.url.toString(), request.isForMainFrame, resources::containsKey)
-
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (!loaded || pageStarted || !WebViewNavigationPolicy.allowsMainFrame(url)) {
                     Log.w(TAG, "Unexpected WebView document navigation")
                     close()
                 } else pageStarted = true
             }
-
             override fun onPageFinished(view: WebView, url: String) {
                 if (!closing && pageStarted && url == HOST_PAGE && nativePort == null) attachNativePort()
             }
-
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 Log.w(TAG, "WebView renderer exited")
                 rendererGone = true
+                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.RENDERER_GONE)
+                onRendererGone(generation)
                 close()
                 destroyOnce()
                 return true
@@ -143,7 +146,6 @@ class StminiWebViewHost internal constructor(
         }
     }
 
-    /** Install or recreate a card. An existing floor keeps its native frame and rotates its token. */
     fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet(),
                 chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null) {
         checkMain()
@@ -158,13 +160,11 @@ class StminiWebViewHost internal constructor(
             for (evicted in change.evicted) retire(evicted)
             val id = session.cardId(floorId)
             val existing = session[id]
-            // Capabilities and the trusted resource range are immutable on a registration.
             if (existing != null && (existing.registration.requestedCapabilities != grants || existing.registration.chatId != trustedChatId ||
                     existing.registration.messageId != messageId || existing.registration.swipeIndex != swipeIndex || existing.registration.extensionId != extensionId)) session.remove(id)
             val documentId = UUID.randomUUID().toString()
             cards.remove(id)?.let { resources.remove(it.path) }
             session[id]?.let { session.installDocument(it, documentId) }
-            // A new frame stays unregistered until the shell verifies the sandbox, window and document proof.
             val card = Card(id, documentId, UUID.randomUUID().toString(), grants, trustedChatId, messageId, swipeIndex, extensionId)
             resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
                 .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, card.proof, html))
@@ -175,43 +175,41 @@ class StminiWebViewHost internal constructor(
 
     fun removeCard(floorId: String) {
         checkMain()
-        if (!closing) lifecycle {
-            floors.remove(floorId)
-            retire(floorId)
+        if (!closing) lifecycle { floors.remove(floorId); retire(floorId) }
+    }
+
+    /** Retires every registered card, closes the host and waits until its epoch is revoked and WebView destroyed. */
+    suspend fun clearCardsAndCloseAndRevoke() {
+        withContext(dispatcher) {
+            if (!closing) {
+                dispatch.withLock {
+                    val floorsToRetire = floors.floors().map { it.id }
+                    floorsToRetire.forEach { floorId -> floors.remove(floorId); retire(floorId) }
+                }
+                beginClose(revokeEpoch = true)
+            }
         }
+        closed.await()
     }
 
     private suspend fun retire(floorId: String, summary: String? = null) {
         val id = session.cardId(floorId)
         cards.remove(id)?.let { resources.remove(it.path) }
         session.remove(id)
-        if (hostFrame != null) send(buildJsonObject {
-            put("kind", "remove"); put("frameId", id); put("summary", summary)
-        })
+        if (hostFrame != null) send(buildJsonObject { put("kind", "remove"); put("frameId", id); put("summary", summary) })
     }
 
-    /** Mints a host-owned object URL tagged to the current card document. Main-thread only. */
     fun createBlobUrl(floorId: String, bytes: ByteArray, mime: String, result: (String?) -> Unit) {
         checkMain()
         val card = cards[session.cardId(floorId)]
         if (closing || hostFrame == null || card == null || card.frame?.activated != true || bytes.size > 256 * 1024 ||
-            mime !in setOf("image/png", "image/jpeg", "image/webp", "audio/mpeg", "audio/ogg")) {
-            result(null)
-            return
-        }
+            mime !in setOf("image/png", "image/jpeg", "image/webp", "audio/mpeg", "audio/ogg")) { result(null); return }
         val encoded = JsonPrimitive(Base64.getEncoder().encodeToString(bytes))
         view.evaluateJavascript("URL.createObjectURL(new Blob([Uint8Array.from(atob($encoded), c => c.charCodeAt(0))], {type:${JsonPrimitive(mime)}}))") { raw ->
             val url = WebViewBridgeWire.parse("{\"url\":$raw}")?.string("url")
-            if (url == null) {
-                Log.e(TAG, "WebView failed to create an object URL")
-                result(null)
-            } else if (closing || cards[card.id] !== card) {
-                revokeBlob(url)
-                result(null)
-            } else {
-                val accepted = runtime.blobs.register(BlobUrlRegistry.Entry(url, card.id, session.epoch, bytes.size.toLong(), System.currentTimeMillis()))
-                result(url.takeIf { accepted })
-            }
+            if (url == null) { Log.e(TAG, "WebView failed to create an object URL"); result(null) }
+            else if (closing || cards[card.id] !== card) { revokeBlob(url); result(null) }
+            else result(url.takeIf { runtime.blobs.register(BlobUrlRegistry.Entry(url, card.id, session.epoch, bytes.size.toLong(), System.currentTimeMillis())) })
         }
     }
 
@@ -222,14 +220,11 @@ class StminiWebViewHost internal constructor(
             override fun onMessage(port: WebMessagePort, message: WebMessage) {
                 if (!closing && port === nativePort) {
                     val transferred = message.ports
-                    if (!transferred.isNullOrEmpty()) {
-                        transferred.forEach(WebMessagePort::close)
-                        invalid("Unexpected transferred port")
-                    } else receive(WebViewBridgeWire.parse(message.data))
+                    if (!transferred.isNullOrEmpty()) { transferred.forEach(WebMessagePort::close); invalid("Unexpected transferred port") }
+                    else receive(WebViewBridgeWire.parse(message.data))
                 }
             }
         }, main)
-        // The deferred bootstrap is served as part of the document. onPageFinished runs after its listener is installed.
         view.postWebMessage(WebMessage("stmini-native", arrayOf(ports[0])), Uri.parse(HOST_ORIGIN))
     }
 
@@ -239,8 +234,8 @@ class StminiWebViewHost internal constructor(
                 val origin = message.string("sourceOrigin")
                 if (hostFrame != null || origin != HOST_ORIGIN) return@lifecycle invalid("Invalid shell origin")
                 val frame = session.register(session.hostId, FrameKind.HOST, hostCapabilities)
-                check(session.activate(frame, origin))
-                hostFrame = frame
+                check(session.activate(frame, origin)); hostFrame = frame
+                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.READY)
                 floors.floors().filterNot { it.active }.asReversed().forEach { floor ->
                     send(buildJsonObject { put("kind", "remove"); put("frameId", session.cardId(floor.id)); put("summary", floor.summary) })
                 }
@@ -251,151 +246,58 @@ class StminiWebViewHost internal constructor(
                 val origin = message.string("sourceOrigin")
                 if (origin != "null" || card.frame != null) return@lifecycle invalid("Invalid card activation", card)
                 val frame = session[card.id] ?: session.register(card.id, FrameKind.MESSAGE_FRAME, card.capabilities,
-                    card.chatId, card.messageId, card.swipeIndex, card.extensionId).also {
-                    session.installDocument(it, card.documentId)
-                }
-                check(session.activate(frame, origin))
-                card.frame = frame
-                session.markReady(frame)
-                resources.remove(card.path) // The bootstrap and its proof are served only for the initial load.
-                send(buildJsonObject {
-                    put("kind", "binding"); put("frameId", card.id); put("documentId", card.documentId); put("auth", frame.binding())
-                })
+                    card.chatId, card.messageId, card.swipeIndex, card.extensionId).also { session.installDocument(it, card.documentId) }
+                check(session.activate(frame, origin)); card.frame = frame; session.markReady(frame)
+                resources.remove(card.path)
+                send(buildJsonObject { put("kind", "binding"); put("frameId", card.id); put("documentId", card.documentId); put("auth", frame.binding()) })
             }
-            "drop" -> lifecycle {
-                val card = cardFor(message) ?: return@lifecycle
-                val floorId = card.id.substringAfter(":card:")
-                floors.remove(floorId)
-                retire(floorId)
-            }
-            "host-request" -> {
-                val frame = hostFrame ?: return invalid("Shell is not registered")
-                val origin = message.string("sourceOrigin") ?: return invalid("Missing shell origin")
-                request(frame, null, JsonObject(frame.binding() + ("sourceOrigin" to JsonPrimitive(origin))), message.obj("request"))
-            }
+            "drop" -> lifecycle { val card = cardFor(message) ?: return@lifecycle; floors.remove(card.id.substringAfter(":card:")); retire(card.id.substringAfter(":card:")) }
+            "host-request" -> { val frame = hostFrame ?: return invalid("Shell is not registered"); val origin = message.string("sourceOrigin") ?: return invalid("Missing shell origin"); request(frame, null, JsonObject(frame.binding() + ("sourceOrigin" to JsonPrimitive(origin))), message.obj("request")) }
             "request", "stmini:height" -> {
-                val card = cardFor(message) ?: return
-                val frame = card.frame ?: return invalid("Card is not registered", card)
-                val binding = message.obj("auth") ?: return invalid("Missing card binding", card)
-                val body = message.obj("request")
+                val card = cardFor(message) ?: return; val frame = card.frame ?: return invalid("Card is not registered", card)
+                val binding = message.obj("auth") ?: return invalid("Missing card binding", card); val body = message.obj("request")
                 if (message.string("kind") == "request") request(frame, card, binding, body)
-                else {
-                    val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
-                    if (auth == null || body == null) return invalid("Invalid height authorization", card)
-                    val height = session.height(auth, body) ?: return
-                    send(buildJsonObject {
-                        put("kind", "height"); put("frameId", card.id); put("documentId", card.documentId)
-                        put("tokenGeneration", height.key.tokenGeneration); put("height", height.height)
-                    })
-                }
+                else { val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding); if (auth == null || body == null) return invalid("Invalid height authorization", card)
+                    val height = session.height(auth, body) ?: return; send(buildJsonObject { put("kind", "height"); put("frameId", card.id); put("documentId", card.documentId); put("tokenGeneration", height.key.tokenGeneration); put("height", height.height) }) }
             }
             else -> invalid("Invalid native transport envelope")
         }
     }
 
     private fun request(frame: NativeFrameSession.Frame, card: Card?, binding: JsonObject, body: JsonObject?) {
-        val generation = frame.handle.tokenGeneration
-        val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
-        scope.launch {
-            val reply = session.request(frame, auth, body)
-            if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == generation &&
-                (card == null || cards[frame.id] === card)) respond(card, reply, generation)
-        }
+        val tokenGeneration = frame.handle.tokenGeneration; val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
+        scope.launch { val reply = session.request(frame, auth, body)
+            if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == tokenGeneration && (card == null || cards[frame.id] === card)) respond(card, reply, tokenGeneration) }
     }
-
     private fun cardFor(message: JsonObject): Card? = cards[message.string("frameId")]?.takeIf { it.documentId == message.string("documentId") }
-
-    private fun mount(card: Card) = send(buildJsonObject {
-        put("kind", "mount"); put("frameId", card.id)
-        put("html", buildJsonObject { put("url", "$CARD_ORIGIN${card.path}") })
-        put("options", buildJsonObject { put("documentId", card.documentId); put("proof", card.proof) })
-    })
-
-    private fun respond(card: Card?, reply: BridgeResponseEnvelope, generation: Long? = card?.frame?.handle?.tokenGeneration) = send(buildJsonObject {
-        put("kind", "response"); put("frameId", card?.id ?: session.hostId)
-        put("documentId", card?.documentId); put("tokenGeneration", generation)
-        put("response", WebViewBridgeWire.encode(reply))
-    })
-
+    private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$CARD_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId); put("proof", card.proof) }) })
+    private fun respond(card: Card?, reply: BridgeResponseEnvelope, generation: Long? = card?.frame?.handle?.tokenGeneration) = send(buildJsonObject { put("kind", "response"); put("frameId", card?.id ?: session.hostId); put("documentId", card?.documentId); put("tokenGeneration", generation); put("response", WebViewBridgeWire.encode(reply)) })
     private fun invalid(reason: String, card: Card? = null) = respond(card, errorResponse("", BridgeResponseStatus.PROTOCOL_ERROR, reason))
-
-    private fun send(message: JsonObject) {
-        if (!closing) nativePort?.postMessage(WebMessage(message.toString()))
-    }
-
-    private fun lifecycle(block: suspend () -> Unit) {
-        scope.launch {
-            try { dispatch.withLock { block() } }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (failure: Exception) {
-                Log.e(TAG, "WebView lifecycle operation failed", failure)
-                respond(null, errorResponse("", BridgeResponseStatus.INTERNAL_ERROR, "WebView lifecycle operation failed"))
-                close()
-            }
-        }
-    }
-
-    private fun networkPolicy(policy: com.stmini.core.model.BridgeSecurityPolicy) =
-        WebViewRequestInterceptor(WebViewOriginPolicy(policy), cardResource = resources::get)
-
-    private fun revokeBlob(url: String) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (!destroyed && !rendererGone) view.evaluateJavascript("URL.revokeObjectURL(${JsonPrimitive(url)})", null)
-        } else main.post { revokeBlob(url) }
-    }
-
+    private fun send(message: JsonObject) { if (!closing) nativePort?.postMessage(WebMessage(message.toString())) }
+    private fun lifecycle(block: suspend () -> Unit) { scope.launch { try { dispatch.withLock { block() } } catch (cancel: CancellationException) { throw cancel } catch (failure: Exception) { Log.e(TAG, "WebView lifecycle operation failed", failure); respond(null, errorResponse("", BridgeResponseStatus.INTERNAL_ERROR, "WebView lifecycle operation failed")); close() } } }
+    private fun networkPolicy(policy: com.stmini.core.model.BridgeSecurityPolicy) = WebViewRequestInterceptor(WebViewOriginPolicy(policy), cardResource = resources::get)
+    private fun revokeBlob(url: String) { if (Looper.myLooper() == Looper.getMainLooper()) { if (!destroyed && !rendererGone) view.evaluateJavascript("URL.revokeObjectURL(${JsonPrimitive(url)})", null) } else main.post { revokeBlob(url) } }
     override fun close() = beginClose(revokeEpoch = true)
-
     private fun beginClose(revokeEpoch: Boolean) {
-        checkMain()
-        if (closing) return
-        closing = true
-        scope.cancel()
-        nativePort?.close()
-        nativePort = null
-        resources.clear()
+        checkMain(); if (closing) return
+        closing = true; onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSING)
+        scope.cancel(); nativePort?.close(); nativePort = null; resources.clear()
         CoroutineScope(dispatcher).launch {
-            try {
-                dispatch.withLock {
-                    session.close()
-                    if (revokeEpoch) epochs.revokeEpoch(session.epoch)
-                }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                Log.e(TAG, "WebView epoch cleanup failed", failure)
-            } finally {
-                epochHook.close()
-                runtime.blobs.clearAll()
-                runtime.heights.revokeEpoch(session.epoch)
-                floors.clear()
-                cards.clear()
-                if (!rendererGone && !destroyed && loaded) {
-                    // Drain queued revokeObjectURL calls before tearing down the document.
-                    main.postDelayed(::destroyOnce, 1_000)
-                    view.evaluateJavascript("true") { destroyOnce() }
-                } else destroyOnce()
+            try { dispatch.withLock { session.close(); if (revokeEpoch) epochs.revokeEpoch(session.epoch) } }
+            catch (failure: Exception) { if (failure is CancellationException) throw failure; Log.e(TAG, "WebView epoch cleanup failed", failure) }
+            finally {
+                epochHook.close(); runtime.blobs.clearAll(); runtime.heights.revokeEpoch(session.epoch); floors.clear(); cards.clear()
+                if (!rendererGone && !destroyed && loaded) { main.postDelayed(::destroyOnce, 1_000); view.evaluateJavascript("true") { destroyOnce() } } else destroyOnce()
+                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSED)
+                closed.complete(Unit)
             }
         }
     }
-
-    private fun destroyOnce() {
-        if (destroyed) return
-        destroyed = true
-        (view.parent as? ViewGroup)?.removeView(view)
-        if (!rendererGone) view.stopLoading()
-        view.destroy()
-    }
-
+    private fun destroyOnce() { if (destroyed) return; destroyed = true; (view.parent as? ViewGroup)?.removeView(view); if (!rendererGone) view.stopLoading(); view.destroy() }
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper()) { "WebView host requires the main thread" }
-
     private companion object {
         const val TAG = "StminiWebViewHost"
         fun forbidden() = WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
-        fun response(mime: String, body: ByteArray, csp: String, binary: Boolean = false) = WebResourceResponse(
-            mime, if (binary) null else "UTF-8", 200, "OK", mapOf(
-                "Content-Security-Policy" to csp, "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store",
-                "Referrer-Policy" to "no-referrer", "Permissions-Policy" to "camera=(), microphone=(), geolocation=()",
-            ), ByteArrayInputStream(body),
-        )
+        fun response(mime: String, body: ByteArray, csp: String, binary: Boolean = false) = WebResourceResponse(mime, if (binary) null else "UTF-8", 200, "OK", mapOf("Content-Security-Policy" to csp, "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer", "Permissions-Policy" to "camera=(), microphone=(), geolocation=()"), ByteArrayInputStream(body))
     }
 }

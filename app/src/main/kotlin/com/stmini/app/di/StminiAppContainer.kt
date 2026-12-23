@@ -10,6 +10,7 @@ import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.app.webview.BlobUrlRegistry
 import com.stmini.app.webview.HeightReportTracker
 import com.stmini.app.webview.NativeFrameSession
+import com.stmini.app.webview.WebViewHostCoordinator
 import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.core.engine.facade.*
 import com.stmini.core.engine.memory.MemoryFacadeImpl
@@ -27,6 +28,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 
 /** Explicit application composition root. */
 class StminiAppContainer(
@@ -229,14 +232,20 @@ class StminiAppContainer(
     val appStscriptHostBridge = AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade)
     val stscriptExecutor = StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge)
     val runtimeEpochCoordinator = RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge)
+    val webViewHostCoordinator = WebViewHostCoordinator(runtimeEpochCoordinator)
 
     private val webViewEpochs = AtomicLong()
 
-    fun createWebViewHost(context: Context): StminiWebViewHost = StminiWebViewHost(
+    fun createWebViewHost(context: Context, generation: Long = webViewHostCoordinator.hostGeneration.value): StminiWebViewHost = StminiWebViewHost(
         WebView(context), extensionFacade, runtimeEpochCoordinator,
         newSession = { revoke -> createWebViewRuntime(revoke) { message, error -> Log.e("StminiWebViewHost", message, error) } },
         hostCapabilities = SAFE_READ_ONLY_CAPABILITIES,
         currentChatId = { chatFacade.activeSession.value?.summary?.id },
+        generation = generation,
+        onStatus = webViewHostCoordinator::onHostStatus,
+        onRendererGone = { callbackGeneration ->
+            MainScope().launch { webViewHostCoordinator.requestRebuild("renderer_gone:$callbackGeneration", callbackGeneration) }
+        },
     )
 
     internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {

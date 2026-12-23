@@ -226,6 +226,29 @@ class WebViewChromiumTest {
         }
     }
 
+    @Test(timeout = 35_000)
+    fun clearAndRebuildClosesOldGenerationBeforeNewHostIsReady() {
+        val app = instrumentation.targetContext.applicationContext as StminiApplication
+        await("application bootstrap") { app.bootstrapHolder.bootstrapState.value is com.stmini.app.di.AppBootstrapState.Ready }
+        val container = app.container
+        val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            await("initial Chat host ready") { container.webViewHostCoordinator.status.value.state == HostLifecycleState.READY }
+            val oldStatus = container.webViewHostCoordinator.status.value
+            kotlinx.coroutines.runBlocking { container.webViewHostCoordinator.requestRebuild("instrumentation_regression") }
+            await("new generation ready") {
+                container.webViewHostCoordinator.status.value.generation == oldStatus.generation + 1 &&
+                    container.webViewHostCoordinator.status.value.state == HostLifecycleState.READY
+            }
+            val rebuilt = container.webViewHostCoordinator.status.value
+            assertNotEquals(oldStatus.scopeEpoch, rebuilt.scopeEpoch)
+            assertEquals(rebuilt.generation, container.webViewHostCoordinator.hostGeneration.value)
+            assertEquals(1, container.webViewBridge.activeFrameCount())
+        } finally {
+            onMain { activity.finish() }
+        }
+    }
+
     private fun hostRequest(view: WebView) {
         evaluate(view, "StminiBridge.request('xiaobai.context.get').then(result => window.hostRoundTrip = !!result.frameId)")
         await("host bridge request returned") { evaluate(view, "window.hostRoundTrip === true") == "true" }
