@@ -17,28 +17,88 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal class SpeechInitLifecycle<T> {
+    val gate = Any()
+    var released = false
+        private set
+    var engine: T? = null
+        private set
+    var ready: Boolean? = null
+        private set
+    private val waiters = mutableListOf<kotlinx.coroutines.CancellableContinuation<T>>()
+
+    fun register(waiter: kotlinx.coroutines.CancellableContinuation<T>): Boolean = synchronized(gate) {
+        if (released) false else { waiters += waiter; true }
+    }
+
+    fun remove(waiter: kotlinx.coroutines.CancellableContinuation<T>) = synchronized(gate) { waiters.remove(waiter) }
+
+    fun setEngine(value: T?) = synchronized(gate) { engine = value }
+
+    fun setReady(value: Boolean?) = synchronized(gate) { ready = value }
+
+    fun complete(created: T, succeeded: Boolean): Boolean = synchronized(gate) {
+        if (released) false else {
+            engine = created
+            ready = succeeded
+            val pending = waiters.toList()
+            waiters.clear()
+            pending.forEach { waiter ->
+                if (waiter.isActive) {
+                    if (succeeded) waiter.resume(created)
+                    else waiter.resumeWithException(IllegalStateException("System speech engine unavailable"))
+                }
+            }
+            true
+        }
+    }
+
+    fun release(): List<kotlinx.coroutines.CancellableContinuation<T>> = synchronized(gate) {
+        if (released) emptyList() else {
+            released = true
+            waiters.toList().also { waiters.clear() }
+        }
+    }
+}
+
 class AndroidSpeechOutput(context: Context) : SpeechOutputAdapter {
     private val appContext = context.applicationContext
-    private val gate = Any()
-    private var tts: TextToSpeech? = null
-    private var initResult: Boolean? = null
-    private var initWaiters = mutableListOf<kotlinx.coroutines.CancellableContinuation<TextToSpeech>>()
+    private val lifecycle = SpeechInitLifecycle<TextToSpeech>()
+    private val gate = lifecycle.gate
+    private var tts: TextToSpeech?
+        get() = lifecycle.engine
+        set(value) { lifecycle.setEngine(value) }
+    private var ttsReady: Boolean?
+        get() = lifecycle.ready
+        set(value) { lifecycle.setReady(value) }
+    private val released: Boolean get() = lifecycle.released
     private var player: MediaPlayer? = null
     private var activePlayback: kotlinx.coroutines.CancellableContinuation<Unit>? = null
     private val tempFiles = mutableSetOf<File>()
 
     private suspend fun engine(): TextToSpeech = suspendCancellableCoroutine { continuation ->
         synchronized(gate) {
-            initResult?.let { ok -> if (ok) continuation.resume(requireNotNull(tts)) else continuation.resumeWithException(IllegalStateException("System speech engine unavailable")); return@synchronized }
-            initWaiters += continuation
-            if (tts == null) {
-                tts = TextToSpeech(appContext) { status ->
-                    val ok = status == TextToSpeech.SUCCESS
-                    val waiters = synchronized(gate) { initResult = ok; initWaiters.toList().also { initWaiters.clear() } }
-                    waiters.forEach { waiter -> if (waiter.isActive) if (ok) waiter.resume(requireNotNull(tts)) else waiter.resumeWithException(IllegalStateException("System speech engine unavailable")) }
-                }
+            if (released) {
+                continuation.cancel(CancellationException("Speech output released"))
+                return@synchronized
             }
-            continuation.invokeOnCancellation { synchronized(gate) { initWaiters.remove(continuation) } }
+            ttsReady?.let { ready ->
+                if (ready) tts?.let(continuation::resume)
+                    ?: continuation.resumeWithException(IllegalStateException("System speech engine unavailable"))
+                else continuation.resumeWithException(IllegalStateException("System speech engine unavailable"))
+                return@synchronized
+            }
+            lifecycle.register(continuation)
+            continuation.invokeOnCancellation { lifecycle.remove(continuation) }
+            if (tts == null) {
+                lateinit var createdTts: TextToSpeech
+                createdTts = TextToSpeech(appContext) { status ->
+                    val ok = status == TextToSpeech.SUCCESS
+                    val wasReleased = !lifecycle.complete(createdTts, ok)
+                    if (wasReleased) try { createdTts.shutdown() } catch (_: Exception) { }
+                }
+                tts = createdTts
+            }
         }
     }
 
@@ -97,15 +157,19 @@ class AndroidSpeechOutput(context: Context) : SpeechOutputAdapter {
     }
 
     override fun release() {
+        val cancellation = CancellationException("Speech output released")
         synchronized(gate) {
+            if (released) return
+            val waiters = lifecycle.release()
+            waiters.forEach { if (it.isActive) it.cancel(cancellation) }
             try { player?.stop() } catch (_: Exception) { }
             try { player?.release() } catch (_: Exception) { }
             activePlayback?.let { if (it.isActive) it.cancel(CancellationException("Speech output released")) }
             activePlayback = null
             player = null
-            tts?.shutdown()
+            try { tts?.shutdown() } catch (_: Exception) { }
             tts = null
-            initResult = null
+            ttsReady = null
             tempFiles.toList().forEach { it.delete() }
             tempFiles.clear()
         }

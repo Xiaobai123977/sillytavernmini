@@ -9,11 +9,12 @@ import com.stmini.core.model.SafeImageAttachment
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class AndroidImageTranscoder : ImagePlatformTranscoder {
-    override fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+class AndroidImageTranscoder(private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO) : ImagePlatformTranscoder {
+    override suspend fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = withContext(ioDispatcher) {
         var bitmap: Bitmap? = null
         try {
             bitmap = BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size)
@@ -24,7 +25,7 @@ class AndroidImageTranscoder : ImagePlatformTranscoder {
         } finally { bitmap?.let { if (!it.isRecycled) it.recycle() } }
     }
 
-    override suspend fun decodeAndEncodeJpeg(sourceBytes: ByteArray, maxEdge: Int, maxOutputBytes: Int, qualities: List<Int>): SafeImageAttachment? = withContext(Dispatchers.IO) {
+    override suspend fun decodeAndEncodeJpeg(sourceBytes: ByteArray, maxEdge: Int, maxOutputBytes: Int, qualities: List<Int>): SafeImageAttachment? = withContext(ioDispatcher) {
         if (sourceBytes.isEmpty() || maxEdge <= 0 || maxOutputBytes <= 0 || qualities.isEmpty()) return@withContext null
         var bitmap: Bitmap? = null
         var scaled: Bitmap? = null

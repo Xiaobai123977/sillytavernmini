@@ -59,7 +59,7 @@ class PersistentAiConfigRepository(
                 backupStore.deleteEncryptedBackup(journal.getValue("txId").jsonPrimitive.content)
             }
             val referencedTx = journal?.get("txId")?.jsonPrimitive?.content
-            backupStore.listBackupIds().filter { !it.startsWith("speech_") }.filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
+            backupStore.listBackupIds().filter(::isOwnedAiBackupId).filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
 
             val raw = blobStore.read(snapshotKey)
             if (raw != null) {
@@ -413,6 +413,8 @@ class PersistentAiConfigRepository(
         config.readTimeoutMs <= 0 -> DomainError.IntegrityFailed("invalid_routing_config", "Persisted readTimeoutMs must be positive")
         else -> null
     }
+
+    private fun isOwnedAiBackupId(id: String): Boolean = id.startsWith("ai_") || !id.contains('_')
 
     private fun isSensitive(name: String, additional: Set<String>) = name.lowercase() in
         (setOf("authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "proxy-authenticate", "www-authenticate", "api_key", "apikey", "token", "secret") + additional.map { it.lowercase() })

@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test
 class JvmImageSanitizerTest {
     private class Transcoder : ImagePlatformTranscoder {
         var calls=0; var valid=true; var qualities:List<Int>?=null
-        override fun isValidFirstFrame(sourceBytes:ByteArray)=valid
+        override suspend fun isValidFirstFrame(sourceBytes:ByteArray)=valid
         override suspend fun decodeAndEncodeJpeg(sourceBytes:ByteArray,maxEdge:Int,maxOutputBytes:Int,qualities:List<Int>):SafeImageAttachment? { calls++;this.qualities=qualities;return SafeImageAttachment(byteArrayOf(1),"image/jpeg",1,1,true) }
     }
     private fun gif()=byteArrayOf(71,73,70,56,57,97,1,0,1,0)
@@ -31,7 +31,7 @@ class JvmImageSanitizerTest {
 
         val rejectingTranscoder=object:ImagePlatformTranscoder {
             var calls=0
-            override fun isValidFirstFrame(sourceBytes:ByteArray)=false
+            override suspend fun isValidFirstFrame(sourceBytes:ByteArray)=false
             override suspend fun decodeAndEncodeJpeg(sourceBytes:ByteArray,maxEdge:Int,maxOutputBytes:Int,qualities:List<Int>):SafeImageAttachment? { calls++;return null }
         }
         val rejectedResult=JvmImageSanitizer(rejectingTranscoder).sanitize(ByteArraySource.of(input),"animated.gif")

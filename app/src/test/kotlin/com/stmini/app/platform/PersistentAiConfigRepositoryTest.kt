@@ -216,6 +216,17 @@ class PersistentAiConfigRepositoryTest {
     } }
 
     @Test
+    fun `AI orphan cleanup preserves speech and third party backup namespaces`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            listOf("ai_orphan", "legacyorphan", "speech_tx1", "other_tx2").forEach { f.secret.writeEncryptedBackup(it, setOf("missing-$it")) }
+            assertTrue(PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex).recoverOnStartup() is DomainResult.Ok)
+            assertEquals(setOf("speech_tx1", "other_tx2"), f.secret.listBackupIds().toSet())
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
     fun `saveProvider moves blocking work away from restricted caller dispatcher`() = runBlocking { withTimeout(10_000) {
         val io = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "platform-io") }.asCoroutineDispatcher()
         val caller = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "restricted-caller") }.asCoroutineDispatcher()

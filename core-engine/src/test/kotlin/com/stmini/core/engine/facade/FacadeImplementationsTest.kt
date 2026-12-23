@@ -228,7 +228,7 @@ class FacadeImplementationsTest {
             val first = ChatMessage.of(MessageId("system-first-$squash"), "system", "", null, "First private instruction", listOf("First private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
             val second = ChatMessage.of(MessageId("system-second-$squash"), "system", "", null, "Second private instruction", listOf("Second private instruction"), 0, true, TestClock.nowEpochMs(), RawJsonDocument.empty())
             assertTrue(chats.save(ChatSessionSnapshot.of(session.summary, listOf(first, second), null, emptyList()), session.summary.revision) is DomainResult.Ok)
-            val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+            val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
             assertTrue(facade.sendUserMessage(session.summary.id, "Question", "squash-$squash") is DomainResult.Ok)
             withTimeout(5000) { completed.await() }
             val systemMessages = client.lastRequest!!.messages.filter { it.role == "system" }
@@ -254,7 +254,7 @@ class FacadeImplementationsTest {
         val cancelled = async { facade.sendUserMessage(session.summary.id, "cancelled", "cancelled-save") }
         withTimeout(5000) { entered.await() }
         cancelled.cancelAndJoin()
-        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         val recovered = facade.sendUserMessage(session.summary.id, "recovered", "recovered-save")
         assertTrue(recovered is DomainResult.Ok)
         withTimeout(5000) { completed.await() }
@@ -721,7 +721,7 @@ class ChatAttachmentE2ETest {
             PendingUserAttachment.of(AttachmentKind.IMAGE, "image/jpeg", "image.jpg", byteArrayOf(4, 5), width = 10, height = 20),
             PendingUserAttachment.of(AttachmentKind.PDF, "application/pdf", "doc.pdf", byteArrayOf(37, 80, 68, 70, 45, 1)),
         )
-        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         val sent = facade.sendUserMessage(session.summary.id, "Question", "attach-e2e", pending) as DomainResult.Ok
         withTimeout(5000) { completed.await() }
         val message = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.first { it.id == sent.value }
@@ -732,7 +732,7 @@ class ChatAttachmentE2ETest {
         assertTrue(facade.openSession(session.summary.id) is DomainResult.Ok)
         assertTrue(llm.lastRequest!!.messages.any { it.attachments.size == 2 && it.attachments.all { part -> part.attachmentId != null && part.base64Data == null } })
         val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last { it.role == "assistant" }
-        val regenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val regenerated = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
         withTimeout(5000) { regenerated.await() }
         assertTrue(llm.lastRequest!!.messages.any { it.attachments.size == 2 })
@@ -748,7 +748,7 @@ class ChatAttachmentE2ETest {
         val legacyId = ChatId("legacy-chat")
         val legacySession = ChatSessionSnapshot.of(session.summary.copy(id = legacyId, messageCount = 2, revision = 0), listOf(oldUser, oldAssistant), null, emptyList())
         assertTrue(chats.save(legacySession, null) is DomainResult.Ok)
-        val legacyRegenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val legacyRegenerated = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
         assertTrue(facade.regenerate(legacyId, null) is DomainResult.Ok)
         withTimeout(5000) { legacyRegenerated.await() }
         assertTrue(llm.lastRequest!!.messages.none { it.attachments.isNotEmpty() })

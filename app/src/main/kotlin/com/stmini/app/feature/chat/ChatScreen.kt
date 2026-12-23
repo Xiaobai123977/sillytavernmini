@@ -105,7 +105,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             TextButton(onClick = { pickAttachment.launch(arrayOf("image/*", "application/pdf", "application/vnd.openxmlformats-officedocument.*", "application/msword", "text/plain")) }) { Text("附带文件") }
             Button(onClick = { val content = input.trim(); val chatId = active?.summary?.id; scope.launch {
                 if (content.startsWith("/")) error = vm.executeScript(content.drop(1)).toString()
-                else if (chatId != null && content.isNotEmpty()) when (val result = vm.send(chatId, content, UUID.randomUUID().toString())) { is DomainResult.Ok -> input = ""; is DomainResult.Err -> error = result.error.message }
+                else if (chatId != null && (content.isNotEmpty() || vmState.pendingAttachments.isNotEmpty())) when (val result = vm.send(chatId, content, UUID.randomUUID().toString())) { is DomainResult.Ok -> input = ""; is DomainResult.Err -> error = result.error.message }
                 else error = "请先从角色页创建会话"
             } }) { Text("发送") }
         }
