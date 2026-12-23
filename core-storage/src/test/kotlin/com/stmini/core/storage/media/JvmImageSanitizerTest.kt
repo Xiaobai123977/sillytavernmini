@@ -19,6 +19,25 @@ class JvmImageSanitizerTest {
         sanitizer.sanitize(ByteArraySource.of(input),"wrong.png"); assertEquals(1,transcoder.calls)
         transcoder.valid=false; sanitizer.sanitize(ByteArraySource.of(input),"animated.gif"); assertEquals(2,transcoder.calls);assertEquals(listOf(90,75,55),transcoder.qualities)
     }
+    @Test fun missingOrInvalidFirstFrameValidationNeverPassesThroughOriginal()= runBlocking {
+        val input=gif()
+        val defaultingTranscoder=object:ImagePlatformTranscoder {
+            var calls=0
+            override suspend fun decodeAndEncodeJpeg(sourceBytes:ByteArray,maxEdge:Int,maxOutputBytes:Int,qualities:List<Int>):SafeImageAttachment? { calls++;return null }
+        }
+        val defaultResult=JvmImageSanitizer(defaultingTranscoder).sanitize(ByteArraySource.of(input),"animated.gif")
+        assertTrue(defaultResult is DomainResult.Err)
+        assertEquals(1,defaultingTranscoder.calls)
+
+        val rejectingTranscoder=object:ImagePlatformTranscoder {
+            var calls=0
+            override fun isValidFirstFrame(sourceBytes:ByteArray)=false
+            override suspend fun decodeAndEncodeJpeg(sourceBytes:ByteArray,maxEdge:Int,maxOutputBytes:Int,qualities:List<Int>):SafeImageAttachment? { calls++;return null }
+        }
+        val rejectedResult=JvmImageSanitizer(rejectingTranscoder).sanitize(ByteArraySource.of(input),"animated.gif")
+        assertTrue(rejectedResult is DomainResult.Err)
+        assertEquals(1,rejectingTranscoder.calls)
+    }
     @Test fun boundedOversizeReturnsValidationWithoutTranscoding()= runBlocking {
         val transcoder=Transcoder(); val result=JvmImageSanitizer(transcoder).sanitize(ByteArraySource.of(ByteArray(JvmImageSanitizer.MAX_SOURCE_BYTES+1)),"x.png")
         assertTrue(result is DomainResult.Err);assertEquals("image_source_too_large",(result as DomainResult.Err).error.code);assertEquals(0,transcoder.calls)

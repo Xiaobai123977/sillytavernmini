@@ -147,7 +147,8 @@ interface LlmClient {
 
 interface ImagePlatformTranscoder {
     suspend fun decodeAndEncodeJpeg(sourceBytes: ByteArray, maxEdge: Int, maxOutputBytes: Int, qualities: List<Int>): SafeImageAttachment?
-    fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = true
+    /** Returns true only after explicitly validating the first frame. Without this validation, the original image must not pass through unchanged. */
+    fun isValidFirstFrame(sourceBytes: ByteArray): Boolean = false
 }
 interface ImageSanitizerPort { suspend fun sanitize(source: BoundedByteSource, fileName: String): DomainResult<SafeImageAttachment> }
 interface DocumentExtractorPort { suspend fun extract(source: BoundedByteSource, fileName: String, maxChars: Int = 24_000): DomainResult<ExtractedDocumentSample> }

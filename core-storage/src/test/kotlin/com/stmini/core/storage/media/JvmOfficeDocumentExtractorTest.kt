@@ -39,8 +39,23 @@ class JvmOfficeDocumentExtractorTest {
     @Test fun epubTraversalAndTextSamplingAndBinaryProbe() {
         fun book(href:String)=zip("META-INF/container.xml" to "<container><rootfile full-path=\"OEBPS/book.opf\"/></container>","OEBPS/book.opf" to "<package><manifest><item id=\"c\" href=\"$href\"/></manifest><spine><itemref idref=\"c\"/></spine></package>","OEBPS/c.xhtml" to "<html><body>ok</body></html>")
         for(href in listOf("../secret.xhtml","/abs.xhtml","..%2Fsecret.xhtml","%5Cevil.xhtml")) assertTrue(extract("a.epub",book(href)) is DomainResult.Err,href)
-        val sample=(extract("a.txt",("a".repeat(100)+"b".repeat(100)).toByteArray(),100) as DomainResult.Ok).value
-        assertEquals(100,sample.omittedChars);assertTrue(sample.text.startsWith("a".repeat(70)));assertTrue(sample.text.endsWith("b".repeat(30)))
+        val source="a".repeat(100)+"b".repeat(100)
+        val sample=(extract("a.txt",source.toByteArray(),100) as DomainResult.Ok).value
+        val markerLength="\n[... ${sample.omittedChars} characters omitted ...]\n".length
+        val available=100-markerLength
+        val head=(available*.7).toInt();val tail=available-head
+        assertTrue(sample.text.length<=100)
+        assertEquals(sample.text.length,sample.usedChars)
+        assertEquals(source.length-head-tail,sample.omittedChars)
+        assertTrue(sample.text.startsWith("a".repeat(head)))
+        assertTrue(sample.text.endsWith("b".repeat(tail)))
+        assertTrue(sample.text.contains("[... ${sample.omittedChars} characters omitted ...]"))
+
+        val tiny=(extract("a.txt",source.toByteArray(),5) as DomainResult.Ok).value
+        assertTrue(tiny.text.length<=5)
+        assertEquals(tiny.text.length,tiny.usedChars)
+        assertEquals(source.length-tiny.text.length,tiny.omittedChars)
+        assertEquals(source.take(5),tiny.text)
         assertTrue(extract("x.exe",byteArrayOf(1,2,3)) is DomainResult.Err)
         assertTrue(extract("x.unknown",ByteArray(100) { 0 }) is DomainResult.Err)
     }

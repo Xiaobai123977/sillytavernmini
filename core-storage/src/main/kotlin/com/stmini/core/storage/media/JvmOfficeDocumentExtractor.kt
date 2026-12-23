@@ -152,9 +152,23 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
     private fun decode(bytes: ByteArray): String = try { StandardCharsets.UTF_8.newDecoder().decode(ByteBufferWrap.wrap(bytes)).toString() } catch (_: Exception) { String(bytes,StandardCharsets.ISO_8859_1) }
     private fun sample(text: String, maxChars: Int, format: String): ExtractedDocumentSample {
         if(text.length<=maxChars) return ExtractedDocumentSample(text,text.length,0,format)
-        val head=(maxChars*.7).toInt(); val tail=maxChars-head; val omitted=text.length-maxChars
-        val result=text.substring(0,head)+"\n[... $omitted characters omitted ...]\n"+text.substring(text.length-tail)
-        return ExtractedDocumentSample(result,result.length,omitted,format)
+        fun marker(omitted: Int) = "\n[... $omitted characters omitted ...]\n"
+        var marker = marker(text.length)
+        while (marker.length <= maxChars) {
+            val available = maxChars - marker.length
+            val head = (available * .7).toInt()
+            val tail = available - head
+            val nextOmitted = text.length - available
+            val nextMarker = marker(nextOmitted)
+            if (nextMarker.length == marker.length) {
+                val result = text.substring(0, head) + nextMarker + text.substring(text.length - tail)
+                return ExtractedDocumentSample(result, result.length, nextOmitted, format)
+            }
+            marker = nextMarker
+        }
+        val result = text.take(maxChars)
+        val omitted = text.length - result.length
+        return ExtractedDocumentSample(result, result.length, omitted, format)
     }
     private fun err(code:String,message:String):DomainResult.Err = DomainResult.Err(DomainError.Validation(code,message))
 }
