@@ -3,8 +3,11 @@ package com.stmini.app.di
 import android.content.Context
 import android.util.Log
 import android.webkit.WebView
-import com.stmini.app.platform.PersistentAiConfigRepository
 import com.stmini.app.platform.AndroidKeystoreSecretStore
+import com.stmini.app.platform.PersistentSpeechConfigRepository
+import com.stmini.app.platform.FileModelCatalogCacheStore
+import com.stmini.app.platform.AndroidImageTranscoder
+import com.stmini.app.platform.AndroidSpeechOutput
 import com.stmini.app.platform.SafAssetTransferCoordinator
 import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.app.webview.BlobUrlRegistry
@@ -23,12 +26,16 @@ import com.stmini.core.runtime.*
 import com.stmini.core.runtime.tavernhelper.*
 import com.stmini.core.runtime.xiaobaix.*
 import com.stmini.core.storage.memory.*
+import com.stmini.core.storage.media.JvmMediaAttachmentStore
+import com.stmini.core.storage.media.JvmImageSanitizer
+import com.stmini.core.storage.media.JvmOfficeDocumentExtractor
 import com.stmini.core.storage.repository.*
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /** Explicit application composition root. */
@@ -41,6 +48,7 @@ class StminiAppContainer(
     blobStoreOverride: RecoverableBlobStore? = null,
     aiConfigRepositoryOverride: AiConfigRepository? = null,
     platformContext: Context? = null,
+    speechConfigRepositoryOverride: SpeechConfigRepository? = null,
 ) {
     private val clock = SystemClock
     private val ids = UuidIdGenerator
@@ -58,9 +66,24 @@ class StminiAppContainer(
     val secretStore: SecretStore = secretStoreOverride ?: InMemorySecretStore()
     val aiConfigRepository: AiConfigRepository = aiConfigRepositoryOverride ?: JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
-    val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock)
     val privateRequestFilter = privateRequestFilterOverride ?: PrivateRequestFilter()
-    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter)
+    private val fallbackSecretMutex = kotlinx.coroutines.sync.Mutex()
+    val catalogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    val catalogCacheStore: ModelCatalogCacheStore = FileModelCatalogCacheStore(File(filesDirectory, "ai-catalog-v4.json"))
+    val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore, privateRequestFilter = privateRequestFilter)
+    val mediaAttachmentStore: MediaAttachmentStore = JvmMediaAttachmentStore(blobStore)
+    val imageSanitizer: ImageSanitizerPort = JvmImageSanitizer(AndroidImageTranscoder())
+    val documentExtractor: DocumentExtractorPort = JvmOfficeDocumentExtractor()
+    val attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)
+    val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock, modelCatalogRegistry)
+    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter, mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)
+    val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, secretStore as? com.stmini.app.platform.TransactionalSecretBackupStore ?: InMemoryTransactionalBackupStore(secretStore), blobStore, (secretStore as? AndroidKeystoreSecretStore)?.secretTransactionMutex ?: fallbackSecretMutex)
+    val speechClient: SpeechClient = OkHttpSpeechClient(secretStore, privateRequestFilter = privateRequestFilter)
+    val speechOutput: SpeechOutputAdapter = platformContext?.let(::AndroidSpeechOutput) ?: NoOpSpeechOutput
+    val speechFacade: SpeechFacade = SpeechFacadeImpl(speechConfigRepository, speechClient, speechOutput)
+    init {
+        catalogScope.launch { modelCatalogRegistry.restoreFromCache(); modelCatalogRegistry.refresh(force = false) }
+    }
 
     val characterFacade: CharacterFacade = CharacterFacadeImpl(characterRepository, settingsRepository, assetTransactionRunner)
     val resourceFacade: ResourceFacade = ResourceFacadeImpl(worldbookRepository, presetRepository, regexRepository, quickReplyRepository, personaRepository, settingsRepository, assetTransactionRunner)
@@ -81,7 +104,8 @@ class StminiAppContainer(
     val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
-        chatMemoryCoordinator = chatMemoryAtomicCoordinator)
+        chatMemoryCoordinator = chatMemoryAtomicCoordinator,
+        mediaAttachmentStore = mediaAttachmentStore)
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
     val scopedVariableRepository = ScopedVariableRepositoryImpl()
@@ -257,6 +281,8 @@ class StminiAppContainer(
 
     fun recoverOnStartup() = blobStore.recoverOnStartup()
 
+    fun close() { catalogScope.cancel(); speechOutput.release() }
+
     private fun embeddingIdentity(): EmbeddingModelIdentity? {
         val provider = aiConfigRepository.providers.value.firstOrNull { it.enabled && it.hasApiKey } ?: return null
         if (provider.kind == ProviderKind.ANTHROPIC) return null
@@ -269,6 +295,12 @@ class StminiAppContainer(
             else -> return null
         }
         return EmbeddingModelIdentity("${provider.id.value}:$model", provider.updatedAtEpochMs.coerceAtLeast(0), dimensions)
+    }
+
+    private object NoOpSpeechOutput : SpeechOutputAdapter {
+        override suspend fun stop() = Unit
+        override suspend fun speakSystem(text: String, voice: String, speed: Double) = Unit
+        override suspend fun playAudioBytes(audio: SpeechAudioPayload) = Unit
     }
 
     private object SystemClock : Clock { override fun nowEpochMs(): Long = System.currentTimeMillis() }

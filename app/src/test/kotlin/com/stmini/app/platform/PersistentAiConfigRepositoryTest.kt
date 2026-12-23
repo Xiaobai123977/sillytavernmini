@@ -348,4 +348,28 @@ class PersistentAiConfigRepositoryTest {
         put("addedRefs", JsonArray(added.map(::JsonPrimitive)))
         put("deleteRefs", JsonArray(deletes.map(::JsonPrimitive)))
     }
+
+    @Test
+    fun `pool capabilities round trip and legacy snapshots default to automatic`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("key"))) is DomainResult.Ok)
+            val entry = AiPoolEntry.of(PoolEntryId("cap-pool"), ProviderId("provider-1"), "gpt-4o", "GPT", 1, capabilities = com.stmini.core.model.ModelCapabilities(true, false))
+            assertTrue(f.repository.savePoolEntry(entry, SecretUpdate.Keep) is DomainResult.Ok)
+            val raw = Json.parseToJsonElement(f.blob.read("ai_config_snapshot")!!.decodeToString()).jsonObject
+            val pools = raw.getValue("poolEntries").jsonArray.map { element ->
+                val obj = element.jsonObject
+                if (obj["id"]?.jsonPrimitive?.content == "cap-pool") JsonObject(obj - "capabilities") else element
+            }
+            f.blob.put("ai_config_snapshot", JsonObject(raw + ("poolEntries" to JsonArray(pools))).toString().toByteArray())
+            val restored = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(restored.recoverOnStartup() is DomainResult.Ok)
+            assertEquals(com.stmini.core.model.ModelCapabilities(), restored.poolEntries.value.single().capabilities)
+            assertTrue(restored.savePoolEntry(entry, SecretUpdate.Keep) is DomainResult.Ok)
+            val again = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(again.recoverOnStartup() is DomainResult.Ok)
+            assertEquals(com.stmini.core.model.ModelCapabilities(true, false), again.poolEntries.value.single().capabilities)
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
 }

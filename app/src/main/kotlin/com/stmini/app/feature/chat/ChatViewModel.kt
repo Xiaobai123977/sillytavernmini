@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
     val activeChatId: ChatId? = null,
     val streamingDraftText: String = "",
     val streamingDraftThinking: String = "",
+    val pendingAttachments: List<PendingUserAttachment> = emptyList(),
     val error: String? = null,
     val promptPreview: PromptPreviewSnapshot? = null,
 )
@@ -23,7 +24,16 @@ class ChatViewModel(private val container: StminiAppContainer) {
     private val mutableEffects = MutableSharedFlow<ChatEffect>(extraBufferCapacity = 16)
     val effects = mutableEffects.asSharedFlow()
 
-    fun selectChat(chatId: ChatId?) { mutableState.value = mutableState.value.copy(activeChatId = chatId, streamingDraftText = "", streamingDraftThinking = "", error = null) }
+    fun selectChat(chatId: ChatId?) { val previous = mutableState.value.activeChatId; if (previous != null && previous != chatId) container.speechFacade.stopChat(previous); mutableState.value = mutableState.value.copy(activeChatId = chatId, streamingDraftText = "", streamingDraftThinking = "", error = null) }
+    suspend fun prepareAttachment(source: com.stmini.app.platform.SafByteSource, name: String, mime: String?) {
+        when (val result = container.attachmentIngestService.prepareAttachment(source, name, mime)) {
+            is DomainResult.Ok -> mutableState.value = mutableState.value.copy(pendingAttachments = mutableState.value.pendingAttachments + result.value)
+            is DomainResult.Err -> mutableState.value = mutableState.value.copy(error = result.error.message)
+        }
+    }
+    fun removeAttachment(index: Int) { mutableState.value = mutableState.value.copy(pendingAttachments = mutableState.value.pendingAttachments.filterIndexed { i, _ -> i != index }) }
+    suspend fun toggleSpeech(chatId: ChatId, message: ChatMessage) = container.speechFacade.toggleMessage(chatId, message.id, message.text)
+    fun stopSpeech(chatId: ChatId) = container.speechFacade.stopChat(chatId)
     suspend fun onStream(event: GenerationStreamState) {
         val current = mutableState.value
         when (event) {
@@ -45,7 +55,10 @@ class ChatViewModel(private val container: StminiAppContainer) {
         if (result is DomainResult.Err && result.error is DomainError.Conflict) container.chatFacade.openSession(chatId)
         return result
     }
-    suspend fun send(chatId: ChatId, text: String, requestId: String): DomainResult<MessageId> = container.chatFacade.sendUserMessage(chatId, text, requestId)
+    suspend fun send(chatId: ChatId, text: String, requestId: String): DomainResult<MessageId> {
+        val attachments = mutableState.value.pendingAttachments
+        return container.chatFacade.sendUserMessage(chatId, text, requestId, attachments).also { if (it is DomainResult.Ok) mutableState.value = mutableState.value.copy(pendingAttachments = emptyList()) }
+    }
     fun render(request: WebViewRenderRequest) = container.webViewHostCoordinator.submitRenderRequest(request)
     suspend fun preview(chatId: ChatId, input: String): DomainResult<PromptPreviewSnapshot> {
         val result = container.chatFacade.previewPrompt(chatId, input)

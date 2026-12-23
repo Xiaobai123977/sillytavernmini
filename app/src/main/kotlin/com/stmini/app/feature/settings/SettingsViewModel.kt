@@ -59,12 +59,12 @@ class SettingsViewModel(private val container: StminiAppContainer, private val a
         } catch (failure: IllegalArgumentException) { validation("connection", failure.message ?: "连接配置无效") }
     }
     suspend fun fetchModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>> = container.aiGatewayFacade.fetchModels(providerId).also { result -> if (result is DomainResult.Ok) mutableState.value = mutableState.value.copy(modelChoices = result.value) else if (result is DomainResult.Err) message(result.error.message) }
-    suspend fun savePoolEntry(providerId: ProviderId, modelId: String, displayName: String, priority: Int, weight: Int, enabled: Boolean, overrideApiKey: String?, existingId: PoolEntryId? = null, sampling: SamplingConfig = SamplingConfig.of(), clearOverride: Boolean = false): DomainResult<AiPoolEntry> {
+    suspend fun savePoolEntry(providerId: ProviderId, modelId: String, displayName: String, priority: Int, weight: Int, enabled: Boolean, overrideApiKey: String?, existingId: PoolEntryId? = null, sampling: SamplingConfig = SamplingConfig.of(), clearOverride: Boolean = false, capabilities: ModelCapabilities = existingId?.let { id -> container.aiGatewayFacade.poolEntries.value.firstOrNull { it.id == id }?.capabilities } ?: ModelCapabilities()): DomainResult<AiPoolEntry> {
         if (modelId.isBlank() || weight < 1 || priority < 0) return validation("pool", "模型名不能为空，优先级需非负且权重至少为 1")
         val poolId = existingId ?: PoolEntryId("pool-${UUID.randomUUID()}")
         val previousRef = existingId?.let { id -> container.aiGatewayFacade.poolEntries.value.firstOrNull { it.id == id }?.overrideSecretRef }
         val overrideRef = previousRef ?: overrideApiKey?.takeIf { it.isNotBlank() }?.let { "pool:${poolId.value}" }
-        val entry = AiPoolEntry.of(poolId, providerId, modelId.trim(), displayName, priority, weight, enabled, overrideRef, if (clearOverride) false else overrideApiKey?.isNotBlank() ?: (existingId?.let { id -> container.aiGatewayFacade.poolEntries.value.firstOrNull { it.id == id }?.hasOverrideApiKey } ?: false), sampling)
+        val entry = AiPoolEntry.of(poolId, providerId, modelId.trim(), displayName, priority, weight, enabled, overrideRef, if (clearOverride) false else overrideApiKey?.isNotBlank() ?: (existingId?.let { id -> container.aiGatewayFacade.poolEntries.value.firstOrNull { it.id == id }?.hasOverrideApiKey } ?: false), sampling, capabilities)
         val secretUpdate = when { clearOverride -> SecretUpdate.Clear; !overrideApiKey.isNullOrBlank() -> SecretUpdate.Set(SecretMaterial.of(overrideApiKey)); else -> SecretUpdate.Keep }
         return container.aiGatewayFacade.savePoolEntry(entry, secretUpdate).also { if (it is DomainResult.Err) message(it.error.message) }
     }
@@ -80,7 +80,12 @@ class SettingsViewModel(private val container: StminiAppContainer, private val a
         mutableState.value = mutableState.value.copy(validationErrors = (result as? DomainResult.Err)?.let { mapOf("routing" to it.error.message) }.orEmpty(), message = (result as? DomainResult.Ok)?.value?.toString())
         return result
     }
-    suspend fun updateSampling(entry: AiPoolEntry, sampling: SamplingConfig): DomainResult<AiPoolEntry> = container.aiGatewayFacade.savePoolEntry(AiPoolEntry.of(entry.id, entry.providerId, entry.modelId, entry.displayName, entry.priority, entry.weight, entry.enabled, entry.overrideSecretRef, entry.hasOverrideApiKey, sampling))
+    suspend fun updateCapabilities(entry: AiPoolEntry, vision: Boolean?, pdf: Boolean?): DomainResult<AiPoolEntry> = container.aiGatewayFacade.savePoolEntry(
+        AiPoolEntry.of(entry.id, entry.providerId, entry.modelId, entry.displayName, entry.priority, entry.weight, entry.enabled, entry.overrideSecretRef, entry.hasOverrideApiKey, entry.sampling, ModelCapabilities(vision, pdf)), SecretUpdate.Keep)
+    suspend fun saveSpeech(config: SpeechConfig, apiKey: String): DomainResult<SpeechConfig> = container.speechFacade.saveConfig(config, when { apiKey.isNotBlank() -> SecretUpdate.Set(SecretMaterial.of(apiKey)); config.engine == TtsEngineKind.SYSTEM -> SecretUpdate.Clear; else -> SecretUpdate.Keep })
+    suspend fun previewSpeech(text: String = "语音朗读测试") = container.speechFacade.preview(text)
+    suspend fun refreshCatalog() = container.modelCatalogRegistry.refresh(force = true)
+    suspend fun updateSampling(entry: AiPoolEntry, sampling: SamplingConfig): DomainResult<AiPoolEntry> = container.aiGatewayFacade.savePoolEntry(AiPoolEntry.of(entry.id, entry.providerId, entry.modelId, entry.displayName, entry.priority, entry.weight, entry.enabled, entry.overrideSecretRef, entry.hasOverrideApiKey, sampling, entry.capabilities))
     suspend fun saveHeaders(provider: AiProviderConfig, headers: Map<String,String>, sensitiveNames: Set<String>): DomainResult<AiProviderConfig> = container.aiGatewayFacade.saveProvider(AiProviderConfig.of(provider.id, provider.name, provider.kind, provider.baseUrl, provider.apiWireMode, headers, sensitiveNames, provider.secretRef, provider.hasApiKey, provider.enabled, System.currentTimeMillis()))
     suspend fun resolvePlan() = container.aiGatewayFacade.resolvePlanSummary(PlanResolveRequest())
     suspend fun diagnostics(providerId: ProviderId) = container.aiGatewayFacade.runDiagnostics(providerId)

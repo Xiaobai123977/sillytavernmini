@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.stmini.core.model.BoundedByteSource
 import com.stmini.core.model.ByteSink
 import com.stmini.core.model.ByteSource
 import com.stmini.core.model.CardContainerFormat
@@ -31,7 +32,7 @@ class SafByteSource(
     private val resolver: ContentResolver,
     private val uri: Uri,
     private val maxBytes: Long = DEFAULT_MAX_BYTES,
-) : ByteSource {
+ ) : BoundedByteSource {
     var displayName: String = "imported_asset.bin"
         private set
 
@@ -43,6 +44,33 @@ class SafByteSource(
     suspend fun readNamed(): Pair<ByteArray, String> {
         prepareDisplayName()
         return readAll() to displayName
+    }
+
+    override suspend fun readUpTo(maxBytes: Long): ByteArray? = withContext(Dispatchers.IO) {
+        require(maxBytes >= 0)
+        try {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                if (descriptor.length >= 0 && descriptor.length > maxBytes) return@withContext null
+            }
+            val input = resolver.openInputStream(uri) ?: throw SafIoException("saf_open_failed", "Selected file could not be opened")
+            input.use { stream ->
+                if (maxBytes == 0L) return@withContext if (stream.read() < 0) ByteArray(0) else null
+                val chunks = ArrayList<ByteArray>()
+                var total = 0L
+                while (true) {
+                    val buffer = ByteArray(minOf(64L * 1024L, maxBytes - total).toInt())
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    if (count.toLong() > maxBytes - total) return@withContext null
+                    chunks += buffer.copyOf(count)
+                    total += count
+                    if (total == maxBytes && stream.read() >= 0) return@withContext null
+                }
+                ByteArray(total.toInt()).also { result -> var offset = 0; chunks.forEach { chunk -> chunk.copyInto(result, offset); offset += chunk.size } }
+            }
+        } catch (e: CancellationException) { throw e
+        } catch (e: Error) { throw e }
     }
 
     override suspend fun readAll(): ByteArray = withContext(Dispatchers.IO) {

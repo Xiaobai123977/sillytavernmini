@@ -29,6 +29,8 @@ fun SettingsScreen(container: StminiAppContainer) {
     val entries by container.aiGatewayFacade.poolEntries.collectAsState()
     val route by container.aiGatewayFacade.routingConfig.collectAsState()
     val logs by container.aiGatewayFacade.requestLogs.collectAsState()
+    val speech by container.speechFacade.config.collectAsState()
+    val catalogStatus by container.modelCatalogRegistry.status.collectAsState()
     val scope = rememberCoroutineScope()
     var kind by remember { mutableStateOf(ProviderKind.OPENAI_COMPATIBLE) }
     var baseUrl by remember { mutableStateOf("https://api.openai.com/v1") }
@@ -47,6 +49,11 @@ fun SettingsScreen(container: StminiAppContainer) {
     var samplingEntryId by remember { mutableStateOf<PoolEntryId?>(null) }
     var addingEntry by remember { mutableStateOf(false) }
     var editProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
+    var speechBaseUrl by remember(speech.baseUrl) { mutableStateOf(speech.baseUrl) }
+    var speechKey by remember { mutableStateOf("") }
+    var speechModel by remember(speech.model) { mutableStateOf(speech.model.ifBlank { "tts-1" }) }
+    var speechVoice by remember(speech.voice) { mutableStateOf(speech.voice.ifBlank { "alloy" }) }
+    var speechSpeed by remember(speech.speed) { mutableStateOf(speech.speed.toString()) }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("AI 连接", style = MaterialTheme.typography.titleLarge)
@@ -72,12 +79,28 @@ fun SettingsScreen(container: StminiAppContainer) {
             Button(onClick = { scope.launch { when (val saved = vm.saveQuickConnection(kind, baseUrl, apiKey, model)) { is DomainResult.Ok -> { apiKey = ""; response = ui.message ?: "配置已保存 · 连接状态已更新" }; is DomainResult.Err -> response = saved.error.message } } }) { Text("保存并测试连接") }
             Text(response.ifBlank { ui.message.orEmpty() }, color = if (response.contains("失败") || ui.validationErrors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         } } }
-        item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("外观", style = MaterialTheme.typography.titleLarge); Row { listOf("跟随系统", "浅色", "深色").forEach { mode -> FilterChip(selected = ui.appearance == mode, onClick = { vm.setAppearance(mode) }, label = { Text(mode) }) } } } } }
+        item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("语音朗读（TTS）", style = MaterialTheme.typography.titleLarge)
+            Row { FilterChip(speech.engine == TtsEngineKind.SYSTEM, { scope.launch { vm.saveSpeech(SpeechConfig.of(engine = TtsEngineKind.SYSTEM, autoSpeak = speech.autoSpeak, voiceBubbles = speech.voiceBubbles), "") } }, label = { Text("系统语音") }); FilterChip(speech.engine == TtsEngineKind.OPENAI_COMPATIBLE, { scope.launch { vm.saveSpeech(SpeechConfig.of(engine = TtsEngineKind.OPENAI_COMPATIBLE, autoSpeak = speech.autoSpeak, voiceBubbles = speech.voiceBubbles, baseUrl = speechBaseUrl, model = speechModel, voice = speechVoice, speed = speechSpeed.toDoubleOrNull() ?: 1.0, secretRef = speech.secretRef, hasApiKey = speech.hasApiKey), "") } }, label = { Text("API 语音") }) }
+            if (speech.engine == TtsEngineKind.OPENAI_COMPATIBLE) {
+                OutlinedTextField(speechBaseUrl, { speechBaseUrl = it }, label = { Text("Base URL") })
+                OutlinedTextField(speechKey, { speechKey = it }, label = { Text("API Key") })
+                OutlinedTextField(speechModel, { speechModel = it }, label = { Text("Model") })
+                OutlinedTextField(speechVoice, { speechVoice = it }, label = { Text("Voice") })
+                OutlinedTextField(speechSpeed, { speechSpeed = it }, label = { Text("语速 0.25–4.0") })
+                Row { FilterChip(speech.authMode == SpeechAuthMode.BEARER, { scope.launch { vm.saveSpeech(SpeechConfig.of(engine = speech.engine, baseUrl = speechBaseUrl, model = speechModel, voice = speechVoice, speed = speechSpeed.toDoubleOrNull() ?: 1.0, authMode = SpeechAuthMode.BEARER, secretRef = speech.secretRef, hasApiKey = speech.hasApiKey), "") } }, label = { Text("Bearer") }); FilterChip(speech.authMode == SpeechAuthMode.X_API_KEY, { scope.launch { vm.saveSpeech(SpeechConfig.of(engine = speech.engine, baseUrl = speechBaseUrl, model = speechModel, voice = speechVoice, speed = speechSpeed.toDoubleOrNull() ?: 1.0, authMode = SpeechAuthMode.X_API_KEY, secretRef = speech.secretRef, hasApiKey = speech.hasApiKey), "") } }, label = { Text("x-api-key") }) }
+            }
+            Row { Button(onClick = { scope.launch { response = vm.saveSpeech(SpeechConfig.of(engine = speech.engine, baseUrl = speechBaseUrl, model = speechModel, voice = speechVoice, speed = speechSpeed.toDoubleOrNull() ?: 1.0, authMode = speech.authMode, secretRef = speech.secretRef, hasApiKey = speech.hasApiKey), speechKey).let { if (it is DomainResult.Ok) { speechKey = ""; "语音配置已保存" } else (it as DomainResult.Err).error.message } } }) { Text("保存语音配置") }; TextButton(onClick = { scope.launch { response = (vm.previewSpeech() as? DomainResult.Err)?.error?.message ?: "试听已完成" } }) { Text("试听") } }
+        } } }
+        item { ElevatedCard(Modifier.fillMaxWidth()) { Text("外观", style = MaterialTheme.typography.titleLarge); Row { listOf("跟随系统", "浅色", "深色").forEach { mode -> FilterChip(selected = ui.appearance == mode, onClick = { vm.setAppearance(mode) }, label = { Text(mode) }) } } } }
         item { ElevatedCard(Modifier.fillMaxWidth()) { TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) { Text(if (advanced) "收起高玩高级设置" else "展开高玩高级设置") } } }
         if (advanced) {
+            item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text("models.dev 模型目录 · ${catalogStatus.source} · ${catalogStatus.modelCount} models · ${catalogStatus.updatedAtEpochMs ?: "—"}"); catalogStatus.lastError?.let { Text("错误：$it", color = MaterialTheme.colorScheme.error) }; Button(onClick = { scope.launch { response = vm.refreshCatalog().let { "目录刷新完成：${it.modelCount} models" } } }) { Text("刷新目录") } } } }
             item { Text("多 Key 模型池", style = MaterialTheme.typography.titleLarge) }
             items(entries, key = { it.id.value }) { entry -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Text("${entry.displayName} · ${entry.providerId.value}")
+                val catalogModel = container.modelCatalogRegistry.lookup(entry.providerId.value, entry.modelId)
+                Text("${entry.displayName} · ${entry.providerId.value} · context ${catalogModel?.contextWindow ?: "未知"} · vision ${catalogModel?.vision == true} · PDF ${catalogModel?.pdf == true}")
+                Row { listOf("自动" to null, "强制开" to true, "强制关" to false).forEach { (label, capability) -> FilterChip(selected = entry.capabilities.visionOverride == capability, onClick = { scope.launch { vm.updateCapabilities(entry, capability, entry.capabilities.pdfOverride) } }, label = { Text("Vision $label") }) }; listOf("自动" to null, "强制开" to true, "强制关" to false).forEach { (label, capability) -> FilterChip(selected = entry.capabilities.pdfOverride == capability, onClick = { scope.launch { vm.updateCapabilities(entry, entry.capabilities.visionOverride, capability) } }, label = { Text("PDF $label") }) } }
                 Row { Text("${entry.modelId} · priority ${entry.priority} · weight ${entry.weight} · enabled ${entry.enabled}", Modifier.weight(1f)); TextButton(onClick = { editEntry = entry }) { Text("编辑") }; TextButton(onClick = { samplingEntryId = entry.id; temp = entry.sampling.temperature?.toString().orEmpty(); topP = entry.sampling.topP?.toString().orEmpty(); topK = entry.sampling.topK?.toString().orEmpty(); maxTokens = entry.sampling.maxOutputTokens?.toString().orEmpty(); presence = entry.sampling.presencePenalty?.toString().orEmpty(); frequency = entry.sampling.frequencyPenalty?.toString().orEmpty(); when (val stops = entry.sampling.stopSequences) { OptionalField.Unset -> stopMode = "Unset"; is OptionalField.Explicit -> { stopMode = if (stops.value.isEmpty()) "Explicit empty" else "List"; stopText = stops.value.joinToString("\n") } } }) { Text("采样") }; TextButton(onClick = { scope.launch { vm.deletePoolEntry(entry.id) } }) { Text("删除") } }
             } }
             item { Button(enabled = providers.isNotEmpty(), onClick = { addingEntry = true }) { Text("新增模型池项") } }

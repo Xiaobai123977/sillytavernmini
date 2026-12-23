@@ -2,6 +2,7 @@ package com.stmini.app.di
 
 import android.content.Context
 import com.stmini.app.platform.AndroidKeystoreSecretStore
+import com.stmini.app.platform.PersistentSpeechConfigRepository
 import com.stmini.app.platform.PersistentAiConfigRepository
 import com.stmini.core.model.Clock
 import com.stmini.core.model.DomainError
@@ -64,16 +65,20 @@ class AppBootstrapHolder private constructor(
                     val clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() }
                     val blob = RecoverableBlobStore(File(context.filesDir,"storage"),clock)
                     blob.recoverOnStartup()
-                    val hasPersistedAiData = blob.listKeys().any { it == "ai_config_snapshot" || it == "ai_config_initialized" }
+                    val hasPersistedData = blob.listKeys().any { it in setOf("ai_config_snapshot", "ai_config_initialized", "speech_config_snapshot", "speech_config_initialized") }
                     val coordination = Mutex()
                     val secret = AndroidKeystoreSecretStore(File(context.filesDir,"secrets"), secretTransactionMutex=coordination)
-                    secret.initialize(hasPersistedData = hasPersistedAiData)
-                    val repository = PersistentAiConfigRepository(secret,secret,blob,coordination)
-                    when(val recovered=repository.recoverOnStartup()) {
-                        is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(recovered.error))
-                        is DomainResult.Ok -> {
-                            secret.cleanupOldAliases()
-                            stateMutable.value = AppBootstrapState.Ready(StminiAppContainer(context.filesDir, platformContext=context, secretStoreOverride=secret,blobStoreOverride=blob,aiConfigRepositoryOverride=repository))
+                    secret.initialize(hasPersistedData = hasPersistedData)
+                    val aiRepo = PersistentAiConfigRepository(secret,secret,blob,coordination)
+                    val speechRepo = PersistentSpeechConfigRepository(secret, secret, blob, coordination)
+                    when (val aiRecovered = aiRepo.recoverOnStartup()) {
+                        is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(aiRecovered.error))
+                        is DomainResult.Ok -> when (val speechRecovered = speechRepo.recoverOnStartup()) {
+                            is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(speechRecovered.error))
+                            is DomainResult.Ok -> {
+                                secret.cleanupOldAliases()
+                                stateMutable.value = AppBootstrapState.Ready(StminiAppContainer(context.filesDir, platformContext=context, secretStoreOverride=secret, blobStoreOverride=blob, aiConfigRepositoryOverride=aiRepo, speechConfigRepositoryOverride=speechRepo))
+                            }
                         }
                     }
                 }

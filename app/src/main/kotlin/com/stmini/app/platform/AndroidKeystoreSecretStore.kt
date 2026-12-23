@@ -79,7 +79,7 @@ interface TransactionalSecretBackupStore {
     suspend fun writeEncryptedBackup(txId: String, refsToBackup: Set<String>)
     suspend fun restoreEncryptedBackup(txId: String): Map<String, SecretMaterial?>
     suspend fun deleteEncryptedBackup(txId: String)
-    suspend fun listBackupIds(): Set<String>
+    suspend fun listBackupIds(prefix: String? = null): Set<String>
 }
 
 class SecretStoreIntegrityException(val domainError: DomainError.IntegrityFailed) : Exception(domainError.code)
@@ -234,7 +234,7 @@ class AndroidKeystoreSecretStore(
         Unit
     }
 
-    override suspend fun listBackupIds(): Set<String> = ioLocked { listBackupIdsUnlocked() }
+    override suspend fun listBackupIds(prefix: String?): Set<String> = ioLocked { listBackupIdsUnlocked().filter { prefix == null || it.startsWith(prefix) }.toSet() }
 
     suspend fun cleanupOldAliases() = ioLocked {
         val referenced = listBackupIdsUnlocked().map { id ->

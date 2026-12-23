@@ -59,7 +59,7 @@ class PersistentAiConfigRepository(
                 backupStore.deleteEncryptedBackup(journal.getValue("txId").jsonPrimitive.content)
             }
             val referencedTx = journal?.get("txId")?.jsonPrimitive?.content
-            backupStore.listBackupIds().filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
+            backupStore.listBackupIds().filter { !it.startsWith("speech_") }.filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
 
             val raw = blobStore.read(snapshotKey)
             if (raw != null) {
@@ -235,7 +235,7 @@ class PersistentAiConfigRepository(
         val effectiveDeletes = deletes + (oldHeaderRefs - newHeaderRefs) +
             effectiveUpdates.filterValues { it == SecretUpdate.Clear }.keys
         val affectedRefs = effectiveUpdates.keys + effectiveDeletes
-        val tx = UUID.randomUUID().toString()
+        val tx = "ai_${UUID.randomUUID()}"
         backupStore.writeEncryptedBackup(tx, affectedRefs)
         val payload = snapshot(cleanProviders, pools, routing, sensitive)
         val added = effectiveUpdates.filterValues { it is SecretUpdate.Set }
@@ -314,6 +314,10 @@ class PersistentAiConfigRepository(
         put("overrideSecretRef", p.overrideSecretRef?.let(::JsonPrimitive) ?: JsonNull)
         put("hasOverrideApiKey", p.hasOverrideApiKey)
         put("sampling", encodeSampling(p.sampling))
+        put("capabilities", buildJsonObject {
+            put("visionOverride", p.capabilities.visionOverride?.let(::JsonPrimitive) ?: JsonNull)
+            put("pdfOverride", p.capabilities.pdfOverride?.let(::JsonPrimitive) ?: JsonNull)
+        })
     }
 
     private fun encodeSampling(s: SamplingConfig) = buildJsonObject {
@@ -386,6 +390,7 @@ class PersistentAiConfigRepository(
             x["overrideSecretRef"]?.jsonPrimitive?.contentOrNull,
             x.getValue("hasOverrideApiKey").jsonPrimitive.boolean,
             sampling,
+            x["capabilities"]?.jsonObject?.let { capabilities -> ModelCapabilities(capabilities["visionOverride"]?.jsonPrimitive?.booleanOrNull, capabilities["pdfOverride"]?.jsonPrimitive?.booleanOrNull) } ?: ModelCapabilities(),
         )
     }
 
@@ -422,6 +427,6 @@ class PersistentAiConfigRepository(
     )
 
     private fun AiPoolEntry.copyFlags(flag: Boolean) = AiPoolEntry.of(
-        id, providerId, modelId, displayName, priority, weight, enabled, overrideSecretRef, flag, sampling,
+        id, providerId, modelId, displayName, priority, weight, enabled, overrideSecretRef, flag, sampling, capabilities,
     )
 }

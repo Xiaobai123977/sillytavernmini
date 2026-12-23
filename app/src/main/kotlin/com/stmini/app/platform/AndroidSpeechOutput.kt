@@ -1,0 +1,113 @@
+package com.stmini.app.platform
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import com.stmini.core.model.SpeechAudioPayload
+import com.stmini.core.model.SpeechOutputAdapter
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class AndroidSpeechOutput(context: Context) : SpeechOutputAdapter {
+    private val appContext = context.applicationContext
+    private val gate = Any()
+    private var tts: TextToSpeech? = null
+    private var initResult: Boolean? = null
+    private var initWaiters = mutableListOf<kotlinx.coroutines.CancellableContinuation<TextToSpeech>>()
+    private var player: MediaPlayer? = null
+    private var activePlayback: kotlinx.coroutines.CancellableContinuation<Unit>? = null
+    private val tempFiles = mutableSetOf<File>()
+
+    private suspend fun engine(): TextToSpeech = suspendCancellableCoroutine { continuation ->
+        synchronized(gate) {
+            initResult?.let { ok -> if (ok) continuation.resume(requireNotNull(tts)) else continuation.resumeWithException(IllegalStateException("System speech engine unavailable")); return@synchronized }
+            initWaiters += continuation
+            if (tts == null) {
+                tts = TextToSpeech(appContext) { status ->
+                    val ok = status == TextToSpeech.SUCCESS
+                    val waiters = synchronized(gate) { initResult = ok; initWaiters.toList().also { initWaiters.clear() } }
+                    waiters.forEach { waiter -> if (waiter.isActive) if (ok) waiter.resume(requireNotNull(tts)) else waiter.resumeWithException(IllegalStateException("System speech engine unavailable")) }
+                }
+            }
+            continuation.invokeOnCancellation { synchronized(gate) { initWaiters.remove(continuation) } }
+        }
+    }
+
+    override suspend fun stop() {
+        synchronized(gate) { try { tts?.stop() } catch (_: Exception) { }; try { player?.stop() } catch (_: Exception) { } }
+    }
+
+    override suspend fun speakSystem(text: String, voice: String, speed: Double) {
+        val engine = engine()
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val utteranceId = UUID.randomUUID().toString()
+            engine.setSpeechRate((speed.coerceIn(0.25, 4.0) / 2.0).toFloat().coerceIn(0.5f, 2.0f))
+            if (voice.isNotBlank()) engine.voices?.firstOrNull { it.name == voice }?.let { engine.voice = it }
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) = Unit
+                override fun onDone(id: String?) { if (id == utteranceId && continuation.isActive) continuation.resume(Unit) }
+                @Deprecated("Deprecated in Java") override fun onError(id: String?) { fail(id) }
+                override fun onError(id: String?, errorCode: Int) { fail(id) }
+                override fun onStop(id: String?, interrupted: Boolean) { fail(id, CancellationException("Speech stopped")) }
+                private fun fail(id: String?, cause: Throwable = IllegalStateException("System speech failed")) { if (id == utteranceId && continuation.isActive) continuation.resumeWithException(cause) }
+            })
+            continuation.invokeOnCancellation { synchronized(gate) { try { engine.stop() } catch (_: Exception) { } } }
+            val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+            if (result == TextToSpeech.ERROR && continuation.isActive) continuation.resumeWithException(IllegalStateException("System speech failed"))
+        }
+    }
+
+    override suspend fun playAudioBytes(audio: SpeechAudioPayload) = withContext(Dispatchers.IO) {
+        val ext = audio.format.lowercase().filter { it.isLetterOrDigit() }.take(8).ifBlank { "mp3" }
+        val directory = File(appContext.cacheDir, "speech_tmp")
+        if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("Speech cache unavailable")
+        val file = File(directory, "${UUID.randomUUID()}.$ext")
+        var local: MediaPlayer? = null
+        try {
+            file.writeBytes(audio.copyBytes())
+            synchronized(gate) { tempFiles += file }
+            local = MediaPlayer()
+            val activePlayer = requireNotNull(local)
+            suspendCancellableCoroutine<Unit> { continuation ->
+                synchronized(gate) { player = activePlayer; activePlayback = continuation }
+                activePlayer.setOnCompletionListener { if (continuation.isActive) continuation.resume(Unit) }
+                activePlayer.setOnErrorListener { _, what, extra -> if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Audio playback failed ($what/$extra)")); true }
+                activePlayer.setDataSource(file.absolutePath)
+                activePlayer.prepare()
+                activePlayer.start()
+                continuation.invokeOnCancellation { try { activePlayer.stop() } catch (_: Exception) { } }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Error) { throw e }
+        finally {
+            try { local?.stop() } catch (_: Exception) { }
+            try { local?.release() } catch (_: Exception) { }
+            synchronized(gate) { if (player === local) player = null; activePlayback = null; tempFiles.remove(file) }
+            file.delete()
+        }
+    }
+
+    override fun release() {
+        synchronized(gate) {
+            try { player?.stop() } catch (_: Exception) { }
+            try { player?.release() } catch (_: Exception) { }
+            activePlayback?.let { if (it.isActive) it.cancel(CancellationException("Speech output released")) }
+            activePlayback = null
+            player = null
+            tts?.shutdown()
+            tts = null
+            initResult = null
+            tempFiles.toList().forEach { it.delete() }
+            tempFiles.clear()
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package com.stmini.app.feature.chat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +27,13 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     val active by container.chatFacade.activeSession.collectAsState()
     val stream by container.chatFacade.streamState.collectAsState()
     val approvals by container.extensionFacade.pendingApprovals.collectAsState()
+    val speechState by container.speechFacade.playbackState.collectAsState()
+    val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val source = com.stmini.app.platform.SafByteSource(context.contentResolver, uri, 64L * 1024L * 1024L)
+            vm.prepareAttachment(source, source.prepareDisplayName(), context.contentResolver.getType(uri))
+        }
+    }
     val generation by container.webViewHostCoordinator.hostGeneration.collectAsState()
     val hostStatus by container.webViewHostCoordinator.status.collectAsState()
     val host = remember(context, container, generation) { container.createWebViewHost(context, generation) }
@@ -36,6 +45,10 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     DisposableEffect(host, generation) {
         container.webViewHostCoordinator.attach(generation, host)
         onDispose { container.webViewHostCoordinator.detach(generation, host) }
+    }
+    DisposableEffect(container, active?.summary?.id) {
+        val chatId = active?.summary?.id
+        onDispose { if (chatId != null) container.speechFacade.stopChat(chatId) }
     }
     LaunchedEffect(active?.summary?.id) { vm.selectChat(active?.summary?.id) }
     LaunchedEffect(stream, active?.summary?.id) { vm.onStream(stream) }
@@ -66,6 +79,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(message.speakerName.ifBlank { message.role }); TextButton(onClick = { open = !open }) { Text(if (open) "收起" else "操作") } }
                     Text(message.text)
                     if (open) Row {
+                        if (message.role == "assistant" || message.role == "character") TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.toggleSpeech(it, message) } } }) { Text(if (speechState.messageId == message.id && (speechState.playing || speechState.loading)) "停止朗读" else "朗读") }
                         TextButton(onClick = { editedText = message.text; editing = true }) { Text("编辑") }
                         TextButton(onClick = { vm.render(WebViewRenderRequest("message_${message.id.value.take(48).replace(Regex("[^A-Za-z0-9_-]"), "_")}", message.text, message.speakerName, chatId = active?.summary?.id, messageId = message.id, swipeIndex = message.activeSwipeIndex)) }) { Text("沙箱渲染") }
                         TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.regenerate(it, message.id) } } }) { Text("重生成") }
@@ -83,8 +97,12 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             if (vmState.streamingDraftText.isNotBlank()) item { Text(vmState.streamingDraftText) }
         }
         (vmState.error ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (vmState.pendingAttachments.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            vmState.pendingAttachments.forEachIndexed { index, attachment -> AssistChip(onClick = { vm.removeAttachment(index) }, label = { Text("${attachment.fileName} · ${attachment.sizeBytes}B ×") }) }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(input, { input = it }, Modifier.weight(1f), placeholder = { Text("消息或 /STscript") })
+            TextButton(onClick = { pickAttachment.launch(arrayOf("image/*", "application/pdf", "application/vnd.openxmlformats-officedocument.*", "application/msword", "text/plain")) }) { Text("附带文件") }
             Button(onClick = { val content = input.trim(); val chatId = active?.summary?.id; scope.launch {
                 if (content.startsWith("/")) error = vm.executeScript(content.drop(1)).toString()
                 else if (chatId != null && content.isNotEmpty()) when (val result = vm.send(chatId, content, UUID.randomUUID().toString())) { is DomainResult.Ok -> input = ""; is DomainResult.Err -> error = result.error.message }
