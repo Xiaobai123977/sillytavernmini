@@ -187,7 +187,11 @@ class PersistentAiConfigRepository(
 
     override suspend fun updateRoutingConfig(config: AiRoutingConfig): DomainResult<AiRoutingConfig> =
         withContext(ioDispatcher) { lock.withLock {
-            validateRouting(config)?.let { return@withLock DomainResult.Err(it) }
+            validateRouting(config)?.let { error ->
+                return@withLock DomainResult.Err(
+                    DomainError.Validation(error.code, "Routing values must be within their supported ranges"),
+                )
+            }
             commit(providersState.value, poolsState.value, config, emptyMap(), emptySet())
             DomainResult.Ok(config)
         } }
@@ -236,17 +240,21 @@ class PersistentAiConfigRepository(
         val payload = snapshot(cleanProviders, pools, routing, sensitive)
         val added = effectiveUpdates.filterValues { it is SecretUpdate.Set }
             .keys.filter { !secretStore.has(it) }
-        blobStore.put(
-            journalKey,
-            buildJsonObject {
+        val journal = buildJsonObject {
                 put("txId", tx)
                 put("state", "PENDING")
                 put("old", oldBytes?.decodeToString().orEmpty())
                 put("new", payload)
                 put("addedRefs", JsonArray(added.map(::JsonPrimitive)))
                 put("deleteRefs", JsonArray(effectiveDeletes.map(::JsonPrimitive)))
-            }.toString().toByteArray(),
-        )
+                put("oldConfigSnapshot", oldBytes?.decodeToString().orEmpty())
+                put("newConfigSnapshot", payload)
+                put("affectedSecretRefs", JsonArray(affectedRefs.map(::JsonPrimitive)))
+                put("newlyAddedSecretRefs", JsonArray(added.map(::JsonPrimitive)))
+                put("deleteSecretRefs", JsonArray(effectiveDeletes.map(::JsonPrimitive)))
+                put("createdAtEpochMs", System.currentTimeMillis())
+            }
+        blobStore.put(journalKey, journal.toString().toByteArray())
         effectiveUpdates.forEach { (ref, update) ->
             when (update) {
                 SecretUpdate.Keep -> Unit
@@ -257,17 +265,7 @@ class PersistentAiConfigRepository(
         blobStore.put(snapshotKey, payload.toByteArray())
         blobStore.put(initializedKey, byteArrayOf(1))
         effectiveDeletes.forEach { secretStore.delete(it) }
-        writeJournalState(
-            buildJsonObject {
-                put("txId", tx)
-                put("state", "COMMITTED")
-                put("old", oldBytes?.decodeToString().orEmpty())
-                put("new", payload)
-                put("addedRefs", JsonArray(added.map(::JsonPrimitive)))
-                put("deleteRefs", JsonArray(effectiveDeletes.map(::JsonPrimitive)))
-            },
-            "COMMITTED",
-        )
+        writeJournalState(journal, "COMMITTED")
         backupStore.deleteEncryptedBackup(tx)
         providersState.value = providers.map { it.copyFlags(secretStore.has(it.secretRef)) }
         poolsState.value = pools.map { it.copyFlags(it.overrideSecretRef?.let { ref -> secretStore.has(ref) } ?: false) }

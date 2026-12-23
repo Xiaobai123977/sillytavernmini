@@ -86,19 +86,25 @@ class SafByteSource(
         }
     }
 
-    private fun queryName(): String? = try {
+    private fun queryName(): String? = querySafDisplayName {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor: Cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
-    } catch (e: SecurityException) {
-        throw e
-    } catch (_: Exception) {
-        null
     }
 
     companion object {
         const val DEFAULT_MAX_BYTES = 32L * 1024 * 1024
     }
+}
+
+internal fun querySafDisplayName(query: () -> String?): String? = try {
+    query()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: SecurityException) {
+    throw e
+} catch (_: Exception) {
+    null
 }
 
 fun sanitizeSafDisplayName(value: String?): String {

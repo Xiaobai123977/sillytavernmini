@@ -91,6 +91,26 @@ class AndroidPlatformPersistenceTest {
         }
     } }
 
+    @Test fun real_content_uri_worldbook_transfer_uses_container_business_coordinator() = runBlocking { withTimeout(20_000) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val directory = File(context.filesDir, "coordinator-saf-test-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val container = com.stmini.app.di.StminiAppContainer(directory, platformContext = context)
+            val created = container.resourceFacade.createWorldbook("Coordinator SAF round trip")
+            assertTrue(created is DomainResult.Ok)
+            val sourceUri = Uri.parse("content://${TestSafContentProvider.AUTHORITY}/output/worldbook-source.json")
+            val destinationUri = Uri.parse("content://${TestSafContentProvider.AUTHORITY}/output/worldbook-copy.json")
+            assertTrue(container.safAssetTransferCoordinator.exportWorldbook((created as DomainResult.Ok).value.summary.id, sourceUri) is DomainResult.Ok)
+            val imported = container.safAssetTransferCoordinator.importWorldbook(sourceUri, "Coordinator SAF imported")
+            assertTrue(imported is DomainResult.Ok)
+            assertTrue(container.safAssetTransferCoordinator.exportWorldbook((imported as DomainResult.Ok).value.summary.id, destinationUri) is DomainResult.Ok)
+            val source = SafByteSource(context.contentResolver, sourceUri).readAll().toString(Charsets.UTF_8)
+            val destination = SafByteSource(context.contentResolver, destinationUri).readAll().toString(Charsets.UTF_8)
+            assertEquals(source, destination)
+        } finally { directory.deleteRecursively() }
+    } }
+
     @Test fun real_content_uri_permission_loss_maps_to_auth_error() = runBlocking { withTimeout(10_000) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val denied = Uri.parse("content://${TestSafContentProvider.AUTHORITY}/denied/file.bin")

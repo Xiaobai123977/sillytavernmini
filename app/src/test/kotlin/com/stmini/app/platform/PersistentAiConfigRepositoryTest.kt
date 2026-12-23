@@ -43,8 +43,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 class PersistentAiConfigRepositoryTest {
     private class TestCipher(val threads: MutableList<String> = mutableListOf()) : SecretCipher {
@@ -101,6 +103,14 @@ class PersistentAiConfigRepositoryTest {
             assertTrue(f.repository.savePoolEntry(explicitPool, SecretUpdate.Set(SecretMaterial.of("override-two"))) is DomainResult.Ok)
             val routing = AiRoutingConfig(false, 0, 0, 1, 2)
             assertTrue(f.repository.updateRoutingConfig(routing) is DomainResult.Ok)
+            val journal = Json.parseToJsonElement(f.blob.read("ai_config_tx_journal")!!.decodeToString()).jsonObject
+            assertTrue(journal.getValue("oldConfigSnapshot").jsonPrimitive.isString)
+            assertTrue(journal.getValue("newConfigSnapshot").jsonPrimitive.content.contains("routing"))
+            assertTrue(journal.getValue("affectedSecretRefs").jsonArray.isNotEmpty())
+            assertTrue(journal.getValue("affectedSecretRefs").jsonArray.all { it.jsonPrimitive.content.isNotBlank() })
+            assertTrue(journal.getValue("newlyAddedSecretRefs").jsonArray.all { it.jsonPrimitive.content.isNotBlank() })
+            assertTrue(journal.getValue("deleteSecretRefs").jsonArray.all { it.jsonPrimitive.content.isNotBlank() })
+            assertTrue(journal.getValue("createdAtEpochMs").jsonPrimitive.long > 0)
             val raw = f.blob.read("ai_config_snapshot")!!.decodeToString()
             assertFalse(raw.contains("Bearer header"))
             assertFalse(raw.contains("custom-header"))
@@ -133,7 +143,9 @@ class PersistentAiConfigRepositoryTest {
     fun `invalid routing values are rejected and sensitive header loss fails closed`() = runBlocking { withTimeout(10_000) {
         val f = fixture()
         try {
-            assertTrue(f.repository.updateRoutingConfig(AiRoutingConfig(connectTimeoutMs = 0)) is DomainResult.Err)
+            val invalidRouting = f.repository.updateRoutingConfig(AiRoutingConfig(connectTimeoutMs = 0))
+            assertEquals("invalid_routing_config", (invalidRouting as DomainResult.Err).error.code)
+            assertTrue(invalidRouting.error is DomainError.Validation)
             assertTrue(f.repository.saveProvider(provider(mapOf("Authorization" to "Bearer x")), SecretUpdate.Set(SecretMaterial.of("key"))) is DomainResult.Ok)
             f.secret.delete("header:provider-1:authorization")
             val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
@@ -306,6 +318,7 @@ class PersistentAiConfigRepositoryTest {
                 val result = reloaded.recoverOnStartup()
                 assertTrue(result is DomainResult.Err)
                 assertEquals("invalid_routing_config", (result as DomainResult.Err).error.code)
+                assertTrue(result.error is DomainError.IntegrityFailed)
                 assertTrue(reloaded.providers.value.isEmpty())
                 assertTrue(reloaded.poolEntries.value.isEmpty())
             }

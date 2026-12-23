@@ -89,9 +89,13 @@ class AndroidKeystoreSecretStore(
     private val cipher: SecretCipher = AndroidKeystoreCipher(),
     val secretTransactionMutex: Mutex = Mutex(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val moveRotationFile: (java.nio.file.Path, java.nio.file.Path) -> Unit = { source, target ->
+        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    },
 ) : SecretStore, TransactionalSecretBackupStore {
     private val file = File(directory, "keystore_secrets.enc")
     private val initializedMarker = File(directory, "keystore_secrets.initialized")
+    private val pendingAliasMarker = File(directory, "keystore_pending_alias.txt")
     private val random = SecureRandom()
     private var values: Map<String, String> = linkedMapOf()
     private var currentVersion = 1
@@ -115,10 +119,11 @@ class AndroidKeystoreSecretStore(
      * A missing file is a valid first-install state only when there is no
      * persisted AI state and no previous initialization marker.
      */
-    suspend fun initialize(hasPersistedData: Boolean = initializedMarker.exists()) = ioLocked {
+    suspend fun initialize(hasPersistedData: Boolean? = null) = ioLocked {
+        val persisted = hasPersistedData ?: initializedMarker.exists()
         directory.mkdirs()
         if (!file.exists()) {
-            if (hasPersistedData || initializedMarker.exists()) fail("secret_store_missing")
+            if (persisted || initializedMarker.exists()) fail("secret_store_missing")
             cipher.createKey(currentVersion)
             values = linkedMapOf()
             persist(values, currentVersion)
@@ -164,21 +169,43 @@ class AndroidKeystoreSecretStore(
         if (listBackupIdsUnlocked().isNotEmpty()) check(false) { "Pending secret transaction backups" }
         val old = currentVersion
         val next = old + 1
-        cipher.createKey(next)
+        atomic(pendingAliasMarker, next.toString().toByteArray())
         val temp = File(directory, ".tmp.${UUID.randomUUID()}")
+        var createdNextAlias = false
+        var renamed = false
         try {
+            cipher.createKey(next)
+            createdNextAlias = true
             writeSynced(temp, envelope(next, encodePayload(values)))
             val parsed = decodeBytes(temp.readBytes())
             check(parsed.second == values) { "Secret rotation verification failed" }
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            moveRotationFile(temp.toPath(), file.toPath())
+            renamed = true
             currentVersion = next
+            Files.deleteIfExists(pendingAliasMarker.toPath())
             if (listBackupIdsUnlocked().none { backupUsesVersion(it, old) }) {
                 try {
                     cipher.deleteKey(old)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     // Alias cleanup is retried by cleanupOldAliases on a later startup.
                 }
             }
+        } catch (failure: Throwable) {
+            if (!renamed && createdNextAlias) {
+                try {
+                    cipher.deleteKey(next)
+                    Files.deleteIfExists(pendingAliasMarker.toPath())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Error) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep the marker so startup cleanup can retry this alias.
+                }
+            }
+            throw failure
         } finally {
             Files.deleteIfExists(temp.toPath())
         }
@@ -213,12 +240,28 @@ class AndroidKeystoreSecretStore(
         val referenced = listBackupIdsUnlocked().map { id ->
             decode(File(directory, "tx_backup_$id.enc").readBytes()).first
         }.toSet() + currentVersion
-        (1..currentVersion).filterNot { it in referenced }.forEach { version ->
+        (1 until currentVersion).filterNot { it in referenced }.forEach { version ->
             try {
                 cipher.deleteKey(version)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Cleanup is idempotent and retried on the next startup.
             }
+        }
+        val pending = pendingAliasMarker.takeIf { it.exists() }?.readText()?.toIntOrNull()
+            ?: return@ioLocked
+        if (pending > currentVersion && pending !in referenced) {
+            try {
+                cipher.deleteKey(pending)
+                Files.deleteIfExists(pendingAliasMarker.toPath())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the marker so cleanup can retry on the next startup.
+            }
+        } else if (pending <= currentVersion) {
+            Files.deleteIfExists(pendingAliasMarker.toPath())
         }
     }
 
