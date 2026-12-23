@@ -139,6 +139,7 @@ class WebViewChromiumTest {
     @Suppress("DEPRECATION")
     fun activityAndOpaqueCardUseRealChromiumPorts() {
         val app = instrumentation.targetContext.applicationContext as StminiApplication
+        await("application bootstrap") { app.bootstrapHolder.bootstrapState.value is com.stmini.app.di.AppBootstrapState.Ready }
         val container = app.container
         val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         var extra: StminiWebViewHost? = null
