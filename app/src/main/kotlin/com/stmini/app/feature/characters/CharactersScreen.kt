@@ -3,6 +3,8 @@ package com.stmini.app.feature.characters
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -22,6 +24,7 @@ fun CharactersScreen(container: StminiAppContainer, onOpenChat: (ChatId) -> Unit
     var groupDialog by remember { mutableStateOf(false) }
     var formatMenu by remember { mutableStateOf<CharacterId?>(null) }
     var exportTarget by remember { mutableStateOf<Pair<CharacterId, CardContainerFormat>?>(null) }
+    var showImportReport by remember { mutableStateOf(false) }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { scope.launch { vm.importCard(it) } } }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val target = exportTarget
@@ -47,7 +50,15 @@ fun CharactersScreen(container: StminiAppContainer, onOpenChat: (ChatId) -> Unit
                 }
             }
         } }
-        state.importReport?.let { Text(it) }
+        state.importReport?.let { report ->
+            TextButton(onClick = { showImportReport = true }) { Text("查看导入能力与提示") }
+            if (showImportReport) AlertDialog(
+                onDismissRequest = { showImportReport = false },
+                title = { Text("角色卡导入说明") },
+                text = { Text(report, Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
+                confirmButton = { TextButton(onClick = { showImportReport = false }) { Text("知道了") } },
+            )
+        }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     if (groupDialog) {

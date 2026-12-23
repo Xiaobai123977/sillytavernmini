@@ -25,12 +25,37 @@ class SettingsViewModel(private val container: StminiAppContainer, private val a
             when (val saved = container.aiGatewayFacade.saveProvider(config, if (apiKey.isBlank()) SecretUpdate.Keep else SecretUpdate.Set(SecretMaterial.of(apiKey)))) {
                 is DomainResult.Err -> saved.also { message(it.error.message) }
                 is DomainResult.Ok -> {
-                    if (model.isNotBlank()) savePoolEntry(saved.value.id, model, model, 0, 1, true, null)
-                    val diagnostic = container.aiGatewayFacade.runDiagnostics(saved.value.id, model.ifBlank { null })
-                    mutableState.value = mutableState.value.copy(message = diagnostic.toString())
+                    when (val pool = savePoolEntry(saved.value.id, model, model, 0, 1, true, null)) {
+                        is DomainResult.Err -> return pool.also { message("服务商已保存，但默认模型保存失败：${it.error.message}") }
+                        is DomainResult.Ok -> Unit
+                    }
+                    val diagnostic = container.aiGatewayFacade.runDiagnostics(saved.value.id, model.takeIf { it.isNotBlank() })
+                    val summary = when (diagnostic) {
+                        is DomainResult.Ok -> if (diagnostic.value.allPassed) "配置已保存 · 模型已就绪 · 连通性通过" else {
+                            val failed = diagnostic.value.steps.filterNot { it.passed }.joinToString("；") { "${it.step}：${it.detail}" }
+                            "配置已保存 · 模型已就绪 · 连通性未通过：$failed"
+                        }
+                        is DomainResult.Err -> "配置已保存${if (model.isBlank()) "" else " · 模型已就绪"} · 连通性检查失败：${diagnostic.error.message}"
+                    }
+                    mutableState.value = mutableState.value.copy(message = summary, validationErrors = emptyMap())
                     saved
                 }
             }
+        } catch (failure: IllegalArgumentException) { validation("connection", failure.message ?: "连接配置无效") }
+    }
+    suspend fun saveAndFetchModels(kind: ProviderKind, baseUrl: String, apiKey: String): DomainResult<List<RemoteModelInfo>> {
+        val saved = when (val provider = saveProviderOnly(kind, baseUrl, apiKey)) {
+            is DomainResult.Err -> return provider
+            is DomainResult.Ok -> provider.value
+        }
+        return fetchModels(saved.id)
+    }
+    private suspend fun saveProviderOnly(kind: ProviderKind, baseUrl: String, apiKey: String): DomainResult<AiProviderConfig> {
+        val existing = container.aiGatewayFacade.providers.value.firstOrNull()
+        return try {
+            val id = existing?.id ?: ProviderId("provider-${UUID.randomUUID()}")
+            val config = AiProviderConfig.of(id, existing?.name ?: "我的 AI", kind, baseUrl, secretRef = existing?.secretRef ?: "provider:${id.value}", hasApiKey = apiKey.isNotBlank() || existing?.hasApiKey == true, enabled = true, updatedAtEpochMs = System.currentTimeMillis())
+            container.aiGatewayFacade.saveProvider(config, if (apiKey.isBlank()) SecretUpdate.Keep else SecretUpdate.Set(SecretMaterial.of(apiKey)))
         } catch (failure: IllegalArgumentException) { validation("connection", failure.message ?: "连接配置无效") }
     }
     suspend fun fetchModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>> = container.aiGatewayFacade.fetchModels(providerId).also { result -> if (result is DomainResult.Ok) mutableState.value = mutableState.value.copy(modelChoices = result.value) else if (result is DomainResult.Err) message(result.error.message) }

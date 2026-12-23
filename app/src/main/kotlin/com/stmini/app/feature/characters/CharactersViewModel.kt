@@ -27,7 +27,21 @@ class CharactersViewModel(private val container: StminiAppContainer) {
     fun showImportedCard(result: CardImportResult) {
         val character = result.character
         val manifest = CapabilityManifestDetector().detect(character.rawDocument)
-        mutableState.value = mutableState.value.copy(importReport = "${character.summary.specVersion} · ${character.summary.containerFormat} · ${manifest.level} · ${manifest.capabilities} · unsupported=${manifest.unsupportedCapabilities} · warnings=${result.warnings}", error = null)
+        val formats = manifest.detectedFormats.entries.joinToString { "${it.key}（${it.value}）" }.ifBlank { "未发现额外格式" }
+        val capabilities = manifest.capabilities.map(::capabilityLabel).joinToString("、").ifBlank { "暂无可识别能力" }
+        val unsupported = manifest.unsupportedCapabilities.map(::capabilityLabel).joinToString("、").ifBlank { "暂无" }
+        val warnings = result.warnings.joinToString("\n") { warning -> "${warning.path?.let { "$it：" }.orEmpty()}${warning.message}" }.ifBlank { "暂无提示" }
+        val report = "卡片规格\n${character.summary.specVersion}\n\n容器格式\n${character.summary.containerFormat}\n${if (formats == "未发现额外格式") "" else formats + "\n"}\n兼容等级\n${manifest.level}\n\n检测到的能力\n$capabilities\n\n暂不支持项\n$unsupported\n\n提示 / 警告\n$warnings"
+        mutableState.value = mutableState.value.copy(importReport = report, error = null)
+    }
+    private fun capabilityLabel(value: String): String = when (value) {
+        "html_script" -> "卡片内 HTML 脚本"
+        "external_urls" -> "外部网络资源"
+        "tavern_helper" -> "酒馆助手扩展数据"
+        "LittleWhiteBox" -> "小白 X 扩展数据"
+        "mvu" -> "变量与状态扩展"
+        "world" -> "世界书扩展"
+        else -> value
     }
     suspend fun exportCard(id: CharacterId, format: CardContainerFormat, uri: Uri) = container.safAssetTransferCoordinator.exportCard(id, format, uri)
     suspend fun openCharacter(id: CharacterId): DomainResult<ChatSessionSnapshot> = container.chatFacade.createSession(id).also { result -> if (result is DomainResult.Ok) mutableEffects.emit(CharactersEffect.OpenChat(result.value.summary.id)) else if (result is DomainResult.Err) mutableState.value = mutableState.value.copy(error = result.error.message) }

@@ -50,14 +50,27 @@ fun SettingsScreen(container: StminiAppContainer) {
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("AI 连接", style = MaterialTheme.typography.titleLarge)
+            Text("选择服务商，填写 Key 后即可拉取模型并测试连接。")
             var menu by remember { mutableStateOf(false) }
-            Box { TextButton(onClick = { menu = true }) { Text(kind.name) }; DropdownMenu(menu, { menu = false }) { ProviderKind.entries.forEach { choice -> DropdownMenuItem(text = { Text(choice.name) }, onClick = { kind = choice; menu = false }) } } }
-            OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") })
+            val presetName = when (kind) { ProviderKind.OPENAI_COMPATIBLE -> "OpenAI / 兼容服务"; ProviderKind.ANTHROPIC -> "Anthropic"; ProviderKind.GEMINI -> "Gemini" }
+            Box { TextButton(onClick = { menu = true }) { Text(presetName) }; DropdownMenu(menu, { menu = false }) {
+                listOf(ProviderKind.OPENAI_COMPATIBLE, ProviderKind.ANTHROPIC, ProviderKind.GEMINI).forEach { choice -> DropdownMenuItem(text = { Text(when (choice) { ProviderKind.OPENAI_COMPATIBLE -> "OpenAI / OpenAI 兼容"; ProviderKind.ANTHROPIC -> "Anthropic"; ProviderKind.GEMINI -> "Gemini" }) }, onClick = {
+                    kind = choice
+                    baseUrl = when (choice) { ProviderKind.OPENAI_COMPATIBLE -> "https://api.openai.com/v1"; ProviderKind.ANTHROPIC -> "https://api.anthropic.com/v1"; ProviderKind.GEMINI -> "https://generativelanguage.googleapis.com/v1beta" }
+                    model = when (choice) { ProviderKind.OPENAI_COMPATIBLE -> "gpt-4o-mini"; ProviderKind.ANTHROPIC -> "claude-3-5-haiku-latest"; ProviderKind.GEMINI -> "gemini-2.0-flash" }
+                    menu = false
+                }) }
+            } }
+            OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), label = { Text("服务地址（已提供常用默认值）") })
             OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("API Key") })
-            OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("模型名") })
-            Row { Button(onClick = { scope.launch { providers.firstOrNull()?.let { result -> when (val fetched = vm.fetchModels(result.id)) { is DomainResult.Ok -> response = "已找到 ${fetched.value.size} 个模型"; is DomainResult.Err -> response = fetched.error.message } } ?: run { response = "请先保存服务商" } } }) { Text("拉取模型") } ; Text(ui.modelChoices.joinToString { it.id }) }
-            Button(onClick = { scope.launch { when (val saved = vm.saveQuickConnection(kind, baseUrl, apiKey, model)) { is DomainResult.Ok -> { apiKey = ""; response = ui.message ?: "已保存并完成连接测试" }; is DomainResult.Err -> response = saved.error.message } } }) { Text("保存并测试连接") }
-            Text(response)
+            OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("模型名，也可从下方选择") })
+            Button(onClick = { scope.launch { when (val fetched = vm.saveAndFetchModels(kind, baseUrl, apiKey)) { is DomainResult.Ok -> { apiKey = ""; response = "服务商已保存 · 找到 ${fetched.value.size} 个模型" }; is DomainResult.Err -> response = "未能拉取模型：${fetched.error.message}" } } }) { Text("保存并拉取模型") }
+            if (ui.modelChoices.isNotEmpty()) {
+                Text("点选模型")
+                ui.modelChoices.forEach { choice -> FilterChip(selected = model == choice.id, onClick = { model = choice.id }, label = { Text(choice.displayName.ifBlank { choice.id }) }) }
+            }
+            Button(onClick = { scope.launch { when (val saved = vm.saveQuickConnection(kind, baseUrl, apiKey, model)) { is DomainResult.Ok -> { apiKey = ""; response = ui.message ?: "配置已保存 · 连接状态已更新" }; is DomainResult.Err -> response = saved.error.message } } }) { Text("保存并测试连接") }
+            Text(response.ifBlank { ui.message.orEmpty() }, color = if (response.contains("失败") || ui.validationErrors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         } } }
         item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("外观", style = MaterialTheme.typography.titleLarge); Row { listOf("跟随系统", "浅色", "深色").forEach { mode -> FilterChip(selected = ui.appearance == mode, onClick = { vm.setAppearance(mode) }, label = { Text(mode) }) } } } } }
         item { ElevatedCard(Modifier.fillMaxWidth()) { TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) { Text(if (advanced) "收起高玩高级设置" else "展开高玩高级设置") } } }

@@ -65,7 +65,8 @@ class StminiWebViewHost internal constructor(
     private var pageStarted = false
     private var closing = false
     private var rendererGone = false
-    private var destroyed = false
+    @Volatile private var destroyed = false
+    val isDestroyed: Boolean get() = destroyed
     private val closed = CompletableDeferred<Unit>()
     private val epochHook = epochs.registerCleanupHook { epoch ->
         if (epoch == session.epoch) withContext(dispatcher) {
@@ -287,13 +288,22 @@ class StminiWebViewHost internal constructor(
             catch (failure: Exception) { if (failure is CancellationException) throw failure; Log.e(TAG, "WebView epoch cleanup failed", failure) }
             finally {
                 epochHook.close(); runtime.blobs.clearAll(); runtime.heights.revokeEpoch(session.epoch); floors.clear(); cards.clear()
-                if (!rendererGone && !destroyed && loaded) { main.postDelayed(::destroyOnce, 1_000); view.evaluateJavascript("true") { destroyOnce() } } else destroyOnce()
-                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSED)
-                closed.complete(Unit)
+                destroyOnce()
             }
         }
     }
-    private fun destroyOnce() { if (destroyed) return; destroyed = true; (view.parent as? ViewGroup)?.removeView(view); if (!rendererGone) view.stopLoading(); view.destroy() }
+    private fun destroyOnce() {
+        checkMain()
+        if (destroyed) return
+        (view.parent as? ViewGroup)?.removeView(view)
+        if (!rendererGone) view.stopLoading()
+        view.webViewClient = WebViewClient()
+        view.webChromeClient = WebChromeClient()
+        view.destroy()
+        destroyed = true
+        onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSED)
+        closed.complete(Unit)
+    }
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper()) { "WebView host requires the main thread" }
     private companion object {
         const val TAG = "StminiWebViewHost"

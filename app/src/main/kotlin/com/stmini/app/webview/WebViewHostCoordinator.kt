@@ -3,16 +3,13 @@ package com.stmini.app.webview
 import com.stmini.app.di.RuntimeEpochCoordinator
 import com.stmini.core.model.ChatId
 import com.stmini.core.model.MessageId
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Lifecycle state of one generation of the sandbox host. */
 enum class HostLifecycleState { UNINITIALIZED, CREATING, READY, CLOSING, CLOSED, RENDERER_GONE }
@@ -31,10 +28,12 @@ data class WebViewRenderRequest(
 /** Tracks the currently composed host without retaining a host after its screen detaches. */
 class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     constructor(epochs: RuntimeEpochCoordinator) : this(epochs::revokeEpoch)
-    private val lock = Mutex()
-    private val requests = AtomicLong()
-    private var completedRequest = 0L
+    private val stateMutex = Mutex()
+    private var inFlightRebuild: CompletableDeferred<Unit>? = null
+    /** Test seam for controlling the old-host close boundary without constructing Android WebView. */
+    internal var rebuildCloseOverride: (suspend () -> Unit)? = null
     private var attachedHost: StminiWebViewHost? = null
+    internal val currentHostForTests: StminiWebViewHost? get() = attachedHost
     internal var pendingRenderRequest: WebViewRenderRequest? = null
     private val generationMutable = MutableStateFlow(0L)
     val hostGeneration: StateFlow<Long> = generationMutable.asStateFlow()
@@ -72,27 +71,41 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
 
     suspend fun requestRebuild(reason: String, callbackGeneration: Long? = null) {
         require(reason.isNotBlank())
-        if (callbackGeneration != null && callbackGeneration != generationMutable.value) return
-        val sequence = requests.incrementAndGet()
-        // Let callers in the same event burst publish their sequence before acquiring the rebuild lock.
-        yield()
-        lock.withLock {
-            if (sequence <= completedRequest) return
-            // Capture the newest request so a burst waiting for this lock produces one generation change.
-            val target = requests.get()
-            val old = attachedHost
+        val (flight, owner) = stateMutex.withLock {
+            if (callbackGeneration != null && callbackGeneration != generationMutable.value) return
+            val current = inFlightRebuild
+            if (current != null) current to false
+            else CompletableDeferred<Unit>().also { inFlightRebuild = it } to true
+        }
+        if (!owner) {
+            flight.await()
+            return
+        }
+        try {
+            val old = stateMutex.withLock { attachedHost }
             if (old != null) {
-                val oldGeneration = generationMutable.value
-                statusMutable.value = statusMutable.value.copy(generation = oldGeneration, state = HostLifecycleState.CLOSING)
-                old.clearCardsAndCloseAndRevoke()
-                if (attachedHost === old) attachedHost = null
+                statusMutable.value = statusMutable.value.copy(generation = generationMutable.value, state = HostLifecycleState.CLOSING)
+                (rebuildCloseOverride ?: { old.clearCardsAndCloseAndRevoke() })()
+                stateMutex.withLock { if (attachedHost === old) attachedHost = null }
+            } else if (rebuildCloseOverride != null) {
+                rebuildCloseOverride?.invoke()
             } else {
-                statusMutable.value.scopeEpoch?.let { revokeEpoch(it) }
+                val epoch = stateMutex.withLock { statusMutable.value.scopeEpoch }
+                epoch?.let { revokeEpoch(it) }
             }
-            val next = generationMutable.value + 1
-            generationMutable.value = next
-            statusMutable.value = WebViewHostStatus(next, null, null, HostLifecycleState.UNINITIALIZED)
-            completedRequest = target
+            stateMutex.withLock {
+                val next = generationMutable.value + 1
+                generationMutable.value = next
+                statusMutable.value = WebViewHostStatus(next, null, null, HostLifecycleState.UNINITIALIZED)
+                if (inFlightRebuild === flight) inFlightRebuild = null
+                flight.complete(Unit)
+            }
+        } catch (failure: Throwable) {
+            stateMutex.withLock {
+                if (inFlightRebuild === flight) inFlightRebuild = null
+                flight.completeExceptionally(failure)
+            }
+            throw failure
         }
     }
 

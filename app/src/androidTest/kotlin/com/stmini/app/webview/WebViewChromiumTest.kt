@@ -235,6 +235,7 @@ class WebViewChromiumTest {
         try {
             await("initial Chat host ready") { container.webViewHostCoordinator.status.value.state == HostLifecycleState.READY }
             val oldStatus = container.webViewHostCoordinator.status.value
+            val oldHost = checkNotNull(container.webViewHostCoordinator.currentHostForTests)
             val oldChat = com.stmini.core.model.ChatId("old-chat")
             val oldFrameId = "old-chat-frame-${SystemClock.elapsedRealtime()}"
             val oldRegistration = com.stmini.core.model.FrameRegistration.of(oldFrameId, com.stmini.core.model.FrameKind.MESSAGE_FRAME, "null", oldStatus.scopeEpoch!!, chatId = oldChat, requestedCapabilities = setOf("xiaobai.context.get"), runtimeId = oldStatus.runtimeId!!, authMode = com.stmini.core.model.OriginAuthMode.OPAQUE_WINDOW_PROXY)
@@ -242,6 +243,7 @@ class WebViewChromiumTest {
             assertTrue(container.webViewBridge.bindWindowProxy(oldFrameId, "old-proxy"))
             val oldAuth = com.stmini.core.model.BridgeAuthContext.of("old-proxy", oldHandle.runtimeId, oldHandle.frameId, oldHandle.frameToken, "null", oldHandle.tokenGeneration, oldHandle.authMode)
             kotlinx.coroutines.runBlocking { container.webViewHostCoordinator.requestRebuild("instrumentation_regression") }
+            assertTrue("old WebView must be physically destroyed before its generation rebuild completes", oldHost.isDestroyed)
             await("new generation ready") {
                 container.webViewHostCoordinator.status.value.generation == oldStatus.generation + 1 &&
                     container.webViewHostCoordinator.status.value.state == HostLifecycleState.READY
