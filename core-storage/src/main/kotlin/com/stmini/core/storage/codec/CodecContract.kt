@@ -8,9 +8,7 @@ import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.ImportWarning
 import com.stmini.core.model.RawJsonDocument
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -42,8 +40,6 @@ data class DecodedCard(
     val charxAssets: List<DecodedAsset> get() = resolvedAssets
     fun withDocument(document: RawJsonDocument): DecodedCard = copy(rawJson = document, rawJsonBytes = byteArrayOf())
 }
-
-data class CardValidationResult(val valid: Boolean, val version: CardSpecVersion? = null, val error: String? = null)
 
 data class CardEncodeOptions(val fileName: String? = null)
 
@@ -86,19 +82,16 @@ class CardCodecFacade(
 }
 
 internal fun validationError(code: String, message: String = code): DomainResult.Err = DomainResult.Err(DomainError.Validation(code, message))
-internal fun jsonObjectOf(card: DecodedCard): JsonObject? = card.rawJson.root as? JsonObject
-internal fun specVersion(root: JsonElement): CardSpecVersion? {
-    val obj = root as? JsonObject ?: return null
-    val spec = (obj["spec"] as? JsonPrimitive)?.content
-    val version = (obj["spec_version"] as? JsonPrimitive)?.content
+internal fun specVersion(root: JsonElement): CardSpecVersion {
+    val obj = root as? JsonObject ?: return CardSpecVersion.V1
+    val spec = (obj["spec"] as? JsonPrimitive)?.content.orEmpty()
     return when {
-        spec == "chara_card_v3" && version?.toDoubleOrNull()?.let { it >= 3.0 && it < 4.0 } == true -> CardSpecVersion.V3
-        spec == "chara_card_v2" && version == "2.0" -> CardSpecVersion.V2
-        listOf("name", "description", "personality", "scenario", "first_mes", "mes_example").all { obj.containsKey(it) } -> CardSpecVersion.V1
-        else -> null
+        spec.contains("v3", ignoreCase = true) -> CardSpecVersion.V3
+        spec.contains("v2", ignoreCase = true) || obj["data"] is JsonObject -> CardSpecVersion.V2
+        else -> CardSpecVersion.V1
     }
 }
-internal fun jsonBytes(card: DecodedCard): ByteArray = if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes.copyOf() else card.rawJson.root.toString().toByteArray(Charsets.UTF_8)
+internal fun jsonBytes(card: DecodedCard): ByteArray = if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes else card.rawJson.root.toString().toByteArray(Charsets.UTF_8)
 
 /** Parsing tolerance belongs at codec boundaries. The original bytes remain available for lossless export. */
 internal fun normalizedJsonBytes(bytes: ByteArray): ByteArray {
@@ -113,26 +106,4 @@ internal fun normalizedJsonBytes(bytes: ByteArray): ByteArray {
 internal fun parseJsonDocument(bytes: ByteArray): RawJsonDocument =
     RawJsonDocument.fromJsonString(normalizedJsonBytes(bytes).toString(Charsets.UTF_8))
 
-internal fun tolerantSpecVersion(document: RawJsonDocument): CardSpecVersion? {
-    CardValidator.validate(document).version?.let { return it }
-    val root = document.root as? JsonObject ?: return null
-    val spec = (root["spec"] as? JsonPrimitive)?.content
-    val version = (root["spec_version"] as? JsonPrimitive)?.content
-    if (spec == "chara_card_v2" && version == "2.0") {
-        val data = root["data"] as? JsonObject ?: return null
-        val required = listOf("name", "description", "personality", "scenario", "first_mes", "mes_example",
-            "creator_notes", "system_prompt", "post_history_instructions", "alternate_greetings", "tags",
-            "creator", "character_version", "extensions")
-        if (required.any { !data.containsKey(it) } || data["extensions"] !is JsonObject) return null
-    val greetings = data["alternate_greetings"]
-    val tags = data["tags"]
-    val book = data["character_book"]
-    val hasSupportedQuirk = greetings == JsonNull || tags == JsonNull || book == JsonNull || book == JsonObject(emptyMap())
-    if (!hasSupportedQuirk) return null
-    if (greetings != null && greetings !is JsonArray && greetings !is JsonNull) return null
-    if (tags != null && tags !is JsonArray && tags !is JsonNull) return null
-    if (book != null && book != JsonNull && book != JsonObject(emptyMap())) return null
-    return CardSpecVersion.V2
-    }
-    return specVersion(document.root)
-}
+internal fun tolerantSpecVersion(document: RawJsonDocument): CardSpecVersion = specVersion(document.root)

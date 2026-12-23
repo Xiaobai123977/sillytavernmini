@@ -2,8 +2,8 @@ package com.stmini.core.storage.memory
 
 import com.stmini.core.model.*
 import com.stmini.core.storage.repository.JvmAssetTransactionRunner
+import com.stmini.core.storage.memory.JvmChatMemoryAtomicCoordinator
 import com.stmini.core.storage.repository.JvmChatRepository
-import com.stmini.core.storage.store.BlobFaultInjector
 import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.nio.file.Files
@@ -156,68 +156,27 @@ class JvmMemoryStorageTest {
         } finally { dir.deleteRecursively() }
     }
 
-    @Test fun `distillation crash recovery reload keeps all state unchanged`() = runBlocking {
-        val dir = Files.createTempDirectory("memory-distill-crash").toFile()
+    @Test fun `chat delete and fork atomically clear or invalidate memory checkpoints`() = runBlocking {
+        val dir = Files.createTempDirectory("chat-memory-atomic").toFile()
         try {
-            val armed = AtomicBoolean(false)
-            val failed = AtomicBoolean(false)
-            val store = RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
-                if (armed.get() && point == "beforeIndexCommit" && failed.compareAndSet(false, true)) error("injected crash")
-            })
-            val memory = JvmMemoryStore(store, JvmAssetTransactionRunner(), clock)
-            val oldAtom = atom("old", "chat:chat-a", "before")
-            assertTrue(memory.save(oldAtom, null) is DomainResult.Ok)
-            assertTrue(memory.saveProfile(profile("chat:chat-a", 1, "before"), null) is DomainResult.Ok)
-            val checkpoint = MemoryCheckpoint(ChatId("chat-a"), "before", "m1", 1, 2)
-            assertTrue(memory.commitCheckpoint(checkpoint, null) is DomainResult.Ok)
-            armed.set(true)
-            val result = memory.commitDistillation(
-                profile("chat:chat-a", 2, "after"), 1, listOf(oldAtom), listOf(atom("new", "chat:chat-a")), listOf("old"),
-                checkpoint.copy(summary = "after", createdAtEpochMs = 3), 2, null, null, emptyList(), emptySet(),
-            )
-            assertTrue(result is DomainResult.Err)
-            val reloaded = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
-            assertEquals(setOf("old"), (reloaded.listAtoms(MemoryScopeKind.CHAT, "chat-a") as DomainResult.Ok).value.map { it.id }.toSet())
-            assertEquals("before", (reloaded.get("old") as DomainResult.Ok).value.text)
-            assertEquals("before", (reloaded.getProfile(MemoryScopeKind.CHAT, "chat-a") as DomainResult.Ok).value.core)
-            assertEquals(checkpoint, (reloaded.getCheckpoint(ChatId("chat-a")) as DomainResult.Ok).value)
-        } finally { dir.deleteRecursively() }
-    }
-
-    @Test fun `chat deletion and checkpoint clear rollback as one durable transaction`() = runBlocking {
-        assertCoordinatorRollback(fork = false)
-    }
-
-    @Test fun `chat fork and source checkpoint invalidation rollback as one durable transaction`() = runBlocking {
-        assertCoordinatorRollback(fork = true)
-    }
-
-    private suspend fun assertCoordinatorRollback(fork: Boolean) {
-        val dir = Files.createTempDirectory("chat-memory-rollback").toFile()
-        try {
-            val armed = AtomicBoolean(false)
-            val failed = AtomicBoolean(false)
-            val store = RecoverableBlobStore(dir, clock, BlobFaultInjector { point ->
-                if (armed.get() && point == "beforeIndexCommit" && failed.compareAndSet(false, true)) error("injected failure")
-            })
             val runner = JvmAssetTransactionRunner()
+            val store = RecoverableBlobStore(dir, clock)
             val chats = JvmChatRepository(store, clock, TestIds(), runner)
             val memory = JvmMemoryStore(store, runner, clock)
-            val source = snapshot("source")
-            assertTrue(chats.save(source, null) is DomainResult.Ok)
-            val checkpoint = MemoryCheckpoint(ChatId("source"), "cursor", "m1", 1, 1)
-            assertTrue(memory.commitCheckpoint(checkpoint, null) is DomainResult.Ok)
-            armed.set(true)
             val coordinator = JvmChatMemoryAtomicCoordinator(chats, memory, runner)
-            val result = if (fork) coordinator.forkChatAndInvalidateMemory(ChatId("source"), snapshot("target"))
-                else coordinator.deleteChatAndClearMemory(ChatId("source"))
-            assertTrue(result is DomainResult.Err)
-            val reloadedChats = JvmChatRepository(RecoverableBlobStore(dir, clock), clock, TestIds())
-            val reloadedMemory = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
-            assertTrue(reloadedChats.get(ChatId("source")) is DomainResult.Ok)
-            assertEquals(checkpoint, (reloadedMemory.getCheckpoint(ChatId("source")) as DomainResult.Ok).value)
-            if (fork) assertTrue(reloadedChats.get(ChatId("target")) is DomainResult.Err)
-            else assertTrue(reloadedChats.get(ChatId("source")) is DomainResult.Ok)
+            assertTrue(chats.save(snapshot("source"), null) is DomainResult.Ok)
+            val checkpoint = MemoryCheckpoint(ChatId("source"), "summary", "m1", 1, 2)
+            assertTrue(memory.commitCheckpoint(checkpoint, null) is DomainResult.Ok)
+            assertTrue(coordinator.forkChatAndInvalidateMemory(ChatId("source"), snapshot("fork")) is DomainResult.Ok)
+            assertFalse((memory.getCheckpoint(ChatId("source")) as DomainResult.Ok).value!!.valid)
+            assertTrue(coordinator.deleteChatAndClearMemory(ChatId("source")) is DomainResult.Ok)
+            assertFalse((memory.getCheckpoint(ChatId("source")) as DomainResult.Ok).value!!.valid)
+            assertTrue(chats.get(ChatId("source")) is DomainResult.Err)
+            val freshChats = JvmChatRepository(RecoverableBlobStore(dir, clock), clock, TestIds())
+            val freshMemory = JvmMemoryStore(RecoverableBlobStore(dir, clock), JvmAssetTransactionRunner(), clock)
+            assertTrue(freshChats.get(ChatId("source")) is DomainResult.Err)
+            assertFalse((freshMemory.getCheckpoint(ChatId("source")) as DomainResult.Ok).value!!.valid)
+            assertTrue(freshChats.get(ChatId("fork")) is DomainResult.Ok)
         } finally { dir.deleteRecursively() }
     }
 

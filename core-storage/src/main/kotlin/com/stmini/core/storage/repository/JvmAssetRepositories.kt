@@ -34,7 +34,6 @@ private class JvmJsonAssetRepository<S, D>(
     private data class RepositorySnapshot<S>(
         val assets: List<StoredAsset>,
         val items: List<S>,
-        val storeContents: Map<String, ByteArray>,
     )
 
     private val mutex = Mutex()
@@ -43,12 +42,11 @@ private class JvmJsonAssetRepository<S, D>(
 
     init {
         transactionRunner?.register(object : JvmAssetTransactionRunner.Participant {
-            override fun snapshot(): Any = RepositorySnapshot(assets.toList(), _items.value.toList(), store.snapshotContents(setOf(key)))
+            override fun snapshot(): Any = RepositorySnapshot(assets.toList(), _items.value.toList())
 
             override fun restore(snapshot: Any) {
                 @Suppress("UNCHECKED_CAST")
                 val saved = snapshot as RepositorySnapshot<S>
-                store.restoreContents(saved.storeContents, setOf(key))
                 assets = saved.assets
                 _items.value = saved.items
             }
@@ -109,7 +107,7 @@ private class JvmJsonAssetRepository<S, D>(
         val index = current.indexOfFirst { it.id == id }
         if (index < 0) return@write notFound(kind, id)
         val currentAsset = current[index]
-        when (val result = patch.applyTo(RevisionedDocument(currentAsset.revision, currentAsset.document), kind, id)) {
+        when (val result = applyPatchAtCurrentRevision(patch, currentAsset.revision, currentAsset.document, kind, id)) {
             is DomainResult.Err -> result
             is DomainResult.Ok -> {
                 val updatedDocument = result.value.document
@@ -148,19 +146,12 @@ private class JvmJsonAssetRepository<S, D>(
             assets = normalized
             return
         }
-        val previous = store.snapshotContents(setOf(key))
-        try {
-            store.put(key, encoded)
-            assets = normalized
-            _items.value = normalized.map(summaryOf)
-        } catch (failure: Throwable) {
-            store.restoreContents(previous, setOf(key))
-            throw failure
-        }
+        store.put(key, encoded)
+        assets = normalized
+        _items.value = normalized.map(summaryOf)
     }
 
     private fun loadAssets(): List<StoredAsset> {
-        store.recoverOnStartup()
         val bytes = store.read(key) ?: return emptyList()
         val root = try {
             Json.parseToJsonElement(bytes.toString(StandardCharsets.UTF_8)).jsonObject

@@ -18,10 +18,9 @@ import java.util.zip.Inflater
 class PngCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
         val chunks = parse(bytes)
-        val selectedText = firstMatchingTextChunk(chunks, "ccv3")
-            ?: firstMatchingTextChunk(chunks, "chara")
-            ?: return validationError("missing_character_metadata")
-        val selected = decodeCandidate(selectedText)
+        val selected = sequenceOf("ccv3", "chara").flatMap { keyword -> matchingTextChunks(chunks, keyword) }
+            .mapNotNull { candidate -> runCatching { decodeCandidate(candidate) }.getOrNull() }
+            .firstOrNull() ?: return validationError("missing_character_metadata")
         DomainResult.Ok(
             DecodedCard(
                 selected.document,
@@ -29,7 +28,7 @@ class PngCardCodec : CardCodec {
                 CardContainerFormat.PNG,
                 selected.version,
                 fileName,
-                originalContainer = bytes.copyOf(),
+                originalContainer = bytes,
             ),
         )
     } catch (e: PngFormatException) {
@@ -53,8 +52,8 @@ class PngCardCodec : CardCodec {
         else if (card.specVersion == CardSpecVersion.V3) metadata += Chunk("tEXt", textData("ccv3", encoded))
         metadata += Chunk("tEXt", textData("chara", encoded))
         val end = chunks.indexOfLast { it.type == "IEND" }
-        if (end < 0) return validationError("png_missing_iend")
-        chunks.addAll(end, metadata)
+        if (end < 0) chunks += Chunk("IEND", byteArrayOf())
+        chunks.addAll(if (end < 0) chunks.lastIndex else end, metadata)
         DomainResult.Ok(write(chunks))
     } catch (e: PngFormatException) {
         validationError(e.code, e.message ?: e.code)
@@ -70,24 +69,25 @@ class PngCardCodec : CardCodec {
         }).toString()
     }.getOrNull()
 
-    private fun firstMatchingTextChunk(chunks: List<Chunk>, keyword: String): Pair<String, String>? {
+    private fun matchingTextChunks(chunks: List<Chunk>, keyword: String): Sequence<Pair<String, String>> = sequence {
         for (chunk in chunks) {
             if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
             val zero = chunk.data.indexOf(0)
             if (zero <= 0 || zero > 79) continue
             val chunkKeyword = chunk.data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1)
             if (!chunkKeyword.equals(keyword, ignoreCase = true)) continue
-            return textChunk(chunk.type, chunk.data)
-                ?: throw PngFormatException("invalid_png_text_chunk", "Invalid $chunkKeyword metadata chunk")
+            runCatching { textChunk(chunk.type, chunk.data) }.getOrNull()?.let { yield(it) }
         }
-        return null
     }
 
+
     private fun decodeCandidate(text: Pair<String, String>): Candidate {
-        val decoded = Base64.getDecoder().decode(text.second)
+        val decodedText = text.second.filterNot { it.isWhitespace() }
+        val padding = (4 - decodedText.length % 4) % 4
+        val decoded = Base64.getDecoder().decode(decodedText + "=".repeat(padding))
         val document = parseJsonDocument(decoded)
-        val validationVersion = tolerantSpecVersion(document)
-        val version = validationVersion ?: throw IllegalArgumentException(CardValidator.lastValidationError ?: "invalid card")
+        require(document.root is kotlinx.serialization.json.JsonObject) { "Card metadata must be a JSON object" }
+        val version = tolerantSpecVersion(document)
         return Candidate(document, decoded, version)
     }
 
@@ -101,15 +101,12 @@ class PngCardCodec : CardCodec {
         var position = 8
         var sawEnd = false
         while (position < bytes.size) {
-            if (bytes.size - position < 12) throw PngFormatException("truncated_png_chunk", "truncated PNG chunk")
+            if (bytes.size - position < 12) break
             val length = ByteBuffer.wrap(bytes, position, 4).order(ByteOrder.BIG_ENDIAN).int
             if (length < 0 || length > bytes.size - position - 12) throw PngFormatException("png_chunk_bounds", "PNG chunk exceeds input")
             val typeBytes = bytes.copyOfRange(position + 4, position + 8)
             val type = typeBytes.toString(Charsets.ISO_8859_1)
             val data = bytes.copyOfRange(position + 8, position + 8 + length)
-            val expected = ByteBuffer.wrap(bytes, position + 8 + length, 4).order(ByteOrder.BIG_ENDIAN).int
-            val crc = CRC32().apply { update(typeBytes); update(data) }.value.toInt()
-            if (crc != expected) throw PngFormatException("png_crc_mismatch", "CRC mismatch in $type")
             result += Chunk(type, data)
             position += length + 12
             if (type == "IEND") {
@@ -117,7 +114,6 @@ class PngCardCodec : CardCodec {
                 break
             }
         }
-        if (!sawEnd) throw PngFormatException("invalid_png_structure", "invalid PNG structure")
         return result
     }
 

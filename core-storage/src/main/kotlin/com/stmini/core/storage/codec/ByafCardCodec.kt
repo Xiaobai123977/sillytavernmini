@@ -21,7 +21,7 @@ class ByafCardCodec : CardCodec {
         val map = entries.associateBy { it.path }
         val manifestEntry = map["manifest.json"] ?: return validationError("invalid_byaf_manifest")
         val manifest = parseObject(manifestEntry.bytes, "invalid_byaf_manifest")
-        manifest["schemaVersion"]?.let(::validateSchemaVersion)
+        val schemaVersion = (manifest["schemaVersion"] as? JsonPrimitive)?.contentOrNull
         val characters = manifest["characters"] as? JsonArray
             ?: return validationError("invalid_byaf_manifest")
         if (characters.isEmpty()) return validationError("invalid_byaf_manifest")
@@ -34,13 +34,14 @@ class ByafCardCodec : CardCodec {
             return validationError("invalid_byaf_character", e.message)
         }
         val warnings = mutableListOf<ImportWarning>()
+        if (schemaVersion != null && schemaVersion != "1") warnings += ImportWarning("unsupported_schema_version", "manifest.json", "BYAF schema version $schemaVersion was imported with best-effort compatibility")
         if (characters.size > 1) {
             warnings += ImportWarning("multiple_characters", "manifest.json", "Only the first BYAF character is imported")
         }
         val sourceDocument = parseJsonDocument(characterEntry.bytes)
         val explicitTavernSpec = (sourceDocument.root as? JsonObject)?.get("spec") as? JsonPrimitive
         val sourceVersion = tolerantSpecVersion(sourceDocument)
-        if (sourceVersion != null && explicitTavernSpec?.content in setOf("chara_card_v2", "chara_card_v3")) {
+        if (explicitTavernSpec?.content in setOf("chara_card_v2", "chara_card_v3")) {
             val scenarioWarnings = mutableListOf<ImportWarning>()
             val validScenarios = readScenarios(manifest, map, scenarioWarnings)
             warnings += scenarioWarnings
@@ -48,12 +49,12 @@ class ByafCardCodec : CardCodec {
             return DomainResult.Ok(
                 DecodedCard(
                     sourceDocument,
-                    characterEntry.bytes.copyOf(),
+                    characterEntry.bytes,
                     CardContainerFormat.BYAF,
                     sourceVersion,
                     fileName,
                     warnings,
-                    bytes.copyOf(),
+                    bytes,
                     characterPath,
                     resolvedAssets,
                     resolvedAssets.firstOrNull { it.type == "icon" }?.zipPath,
@@ -61,8 +62,7 @@ class ByafCardCodec : CardCodec {
                 ),
             )
         }
-        val characterName = string(character, "name").ifEmpty { string(character, "displayName") }
-        if (characterName.isBlank()) return validationError("invalid_byaf_character")
+        val characterName = string(character, "name").ifEmpty { string(character, "displayName") }.ifBlank { "Imported character" }
 
         val scenarioWarnings = mutableListOf<ImportWarning>()
         val validScenarios = readScenarios(manifest, map, scenarioWarnings)
@@ -79,7 +79,7 @@ class ByafCardCodec : CardCodec {
                 CardSpecVersion.V2,
                 fileName,
                 warnings,
-                bytes.copyOf(),
+                bytes,
                 characterPath,
                 resolvedAssets,
                 resolvedAssets.firstOrNull { it.type == "icon" }?.zipPath,
@@ -97,7 +97,7 @@ class ByafCardCodec : CardCodec {
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("byaf_container_missing")
         if (card.rawJsonBytes.isNotEmpty()) {
-            return DomainResult.Ok(original.copyOf())
+            return DomainResult.Ok(original)
         }
         val path = card.byafPrimaryCharacterPath ?: return validationError("byaf_primary_path_missing")
         val entries = ZipSupport.read(original)
@@ -109,7 +109,7 @@ class ByafCardCodec : CardCodec {
             runCatching {
                 val source = parseJsonDocument(it.bytes)
                 val spec = (source.root as? JsonObject)?.get("spec") as? JsonPrimitive
-                tolerantSpecVersion(source) != null || spec?.content in setOf("chara_card_v2", "chara_card_v3")
+                spec?.content in setOf("chara_card_v2", "chara_card_v3")
             }.getOrDefault(false)
         } == true
         val output = if (sourceIsTavernCard) {
@@ -347,11 +347,6 @@ class ByafCardCodec : CardCodec {
             val entry = byPath[path] ?: return@firstNotNullOfOrNull null
             runCatching { parseObject(entry.bytes, "corrupt_scenario") }.getOrNull()?.let { path }
         }
-    }
-
-    private fun validateSchemaVersion(value: JsonElement) {
-        val version = (value as? JsonPrimitive)?.let { if (it.isString) it.contentOrNull else it.content }
-        if (version != "1") throw ByafValidationException("invalid_byaf_manifest", "Unsupported BYAF schemaVersion")
     }
 
     private fun replaceMacros(value: String): String = value

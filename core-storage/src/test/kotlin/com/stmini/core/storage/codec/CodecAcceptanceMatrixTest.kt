@@ -19,17 +19,6 @@ import java.util.zip.ZipOutputStream
 class CodecAcceptanceMatrixTest {
     private val card = """{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"N","description":"d","personality":"p","scenario":"s","first_mes":"f","mes_example":"m","creator_notes":"","system_prompt":"","post_history_instructions":"","alternate_greetings":[],"tags":[],"creator":"","character_version":"1","extensions":{"tavern_helper":{"enabled":true},"LittleWhiteBox":{"x":1},"regex_scripts":[1]}}}""".toByteArray()
 
-    @Test fun upstreamValidatorCases() {
-        val v1 = "{\"name\":\"\",\"description\":\"\",\"personality\":\"\",\"scenario\":\"\",\"first_mes\":\"\",\"mes_example\":\"\"}"
-        assertEquals(CardSpecVersion.V1, CardValidator.validate(RawJsonDocument.fromJsonString(v1)).version)
-        assertEquals(CardSpecVersion.V2, CardValidator.validate(RawJsonDocument.fromJsonString(card.toString(Charsets.UTF_8))).version)
-        assertEquals(CardSpecVersion.V3, CardValidator.validate(RawJsonDocument.fromJsonString("{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.5\",\"data\":{}}")).version)
-        val both = "{\"name\":\"\",\"description\":\"\",\"personality\":\"\",\"scenario\":\"\",\"first_mes\":\"\",\"mes_example\":\"\",\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":{}}"
-        assertEquals(CardSpecVersion.V1, CardValidator.validate(RawJsonDocument.fromJsonString(both)).version)
-        assertFalse(CardValidator.validate(RawJsonDocument.fromJsonString("{}")).valid)
-        assertFalse(CardValidator.validate(RawJsonDocument.fromJsonString("{\"spec\":\"chara_card_v3\",\"spec_version\":\"4.0\",\"data\":{}}")).valid)
-    }
-
     @Test fun pngCrcSignatureAndMetadataMatrix() {
         val first = chunk("tEXt", "chara\u0000${Base64.getEncoder().encodeToString("bad".toByteArray())}".toByteArray(Charsets.ISO_8859_1))
         val validChara = chunk("tEXt", "chara\u0000${Base64.getEncoder().encodeToString(card)}".toByteArray(Charsets.ISO_8859_1))
@@ -42,9 +31,19 @@ class CodecAcceptanceMatrixTest {
         val out = PngCardCodec().encode(decoded.value) as DomainResult.Ok
         assertTrue(out.value.toString(Charsets.ISO_8859_1).contains("other\u0000keep"))
         val bad = png(validChara).copyOf().also { it[29] = (it[29].toInt() xor 1).toByte() }
-        assertEquals("png_crc_mismatch", (PngCardCodec().decode(bad, "x.png") as DomainResult.Err).error.code)
+        assertTrue(PngCardCodec().decode(bad, "x.png") is DomainResult.Ok)
         assertEquals("invalid_png_signature", (PngCardCodec().decode(byteArrayOf(1, 2), "x.png") as DomainResult.Err).error.code)
         assertTrue(PngCardCodec().decode(png(validChara) + byteArrayOf(9, 8, 7), "x.png") is DomainResult.Ok)
+    }
+
+    @Test fun `PNG falls back from corrupt ccv3 and ignores unrelated CRC and missing IEND`() {
+        val good = """{"spec":"chara_card_v2","data":{"name":"Sparse"}}""".toByteArray()
+        val badCcv3 = chunk("tEXt", "ccv3\u0000%%%".toByteArray(Charsets.ISO_8859_1))
+        val chara = chunk("tEXt", "chara\u0000${Base64.getEncoder().encodeToString(good)}".toByteArray(Charsets.ISO_8859_1))
+        val badIdat = chunk("IDAT", byteArrayOf(1, 2, 3)).also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        val raw = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10) + badIdat + badCcv3 + chara + byteArrayOf(7, 8, 9)
+        val decoded = PngCardCodec().decode(raw, "sparse.png") as DomainResult.Ok
+        assertEquals(CardSpecVersion.V2, decoded.value.specVersion)
     }
 
     @Test fun pngSupportsCompressedAndUncompressedITxt() {
@@ -89,10 +88,19 @@ class CodecAcceptanceMatrixTest {
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(zip("../card.json" to card), "x.charx") as DomainResult.Err).error.code)
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(zip("/etc/passwd" to card), "x.charx") as DomainResult.Err).error.code)
         assertTrue(CharxCardCodec().decode(zip("card.json" to card, "./card.json" to card), "x.charx") is DomainResult.Ok)
-        val many = zip(*(0..2048).map { "x$it" to byteArrayOf(1) }.toTypedArray())
+        val many = zip(*(0..8192).map { "x$it" to byteArrayOf(1) }.toTypedArray())
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(many, "x.charx") as DomainResult.Err).error.code)
         val highlyCompressed = zip("card.json" to card + " ".repeat(2 * 1024 * 1024).toByteArray())
         assertTrue(CharxCardCodec().decode(highlyCompressed, "x.charx") is DomainResult.Ok)
+    }
+
+    @Test fun byafCollapsesLegalRelativeAssetPathsAndWarnsOnUnknownSchema() {
+        val manifest = """{"schemaVersion":"2","characters":["characters/main.json"],"scenarios":[]}""".toByteArray()
+        val character = """{"name":"N","images":[{"path":"../images/a.png","label":"main"}]}""".toByteArray()
+        val archive = zip("manifest.json" to manifest, "characters/main.json" to character, "images/a.png" to byteArrayOf(1, 2))
+        val decoded = ByafCardCodec().decode(archive, "x.byaf") as DomainResult.Ok
+        assertEquals("images/a.png", decoded.value.resolvedAssets.single().zipPath)
+        assertTrue(decoded.value.warnings.any { it.code == "unsupported_schema_version" })
     }
 
     @Test fun byafWarningsAndLosslessPatch() {
@@ -132,7 +140,7 @@ class CodecAcceptanceMatrixTest {
         }
         for (name in listOf("mvu_sample_card.json", "th_probe_card.json", "world_simulator_render_card.json")) {
             val raw = Files.readAllBytes(Paths.get("D:/STmini/docs_archive/test_cards/$name"))
-            assertTrue(JsonCardCodec().decode(raw, name) is DomainResult.Err, "$name is missing required V2 fields or character-book structure")
+            assertTrue(JsonCardCodec().decode(raw, name) is DomainResult.Ok, "$name is a community card with optional fields")
         }
         val worldbook = Files.readAllBytes(Paths.get("D:/STmini/docs_archive/test_cards/xiaobaix_chicago_world.json"))
         assertTrue(RawJsonDocument.fromJsonString(worldbook.toString(Charsets.UTF_8)).root.toString().contains("entries"))

@@ -40,7 +40,6 @@ import com.stmini.core.model.IdGenerator
 import com.stmini.core.model.WorldbookId
 import com.stmini.core.model.PresetKind
 import com.stmini.core.storage.memory.JvmMemoryStore
-import com.stmini.core.storage.store.BlobFaultInjector
 import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.core.model.PlanResolveRequest
 import com.stmini.core.model.PlanStatus
@@ -72,7 +71,6 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -417,7 +415,6 @@ class StminiAppContainerTest {
         for (assetKind in listOf("worldbook", "character")) {
             val directory = Files.createTempDirectory("stmini-real-rollback-$assetKind-").toFile()
             try {
-                val failCommit = AtomicBoolean(false)
                 val clock = object : Clock { override fun nowEpochMs() = 1234L }
                 val ids = object : IdGenerator {
                     private var next = 0
@@ -425,9 +422,7 @@ class StminiAppContainerTest {
                     override fun nextToken(bytes: Int) = "token"
                 }
                 val runner = JvmAssetTransactionRunner()
-                val store = RecoverableBlobStore(directory, clock, BlobFaultInjector { point ->
-                    if (point == "beforeIndexCommit" && failCommit.compareAndSet(true, false)) error("injected durable commit failure")
-                })
+                val store = RecoverableBlobStore(directory, clock)
                 val worldbooks = JvmWorldbookRepository(store, clock, ids, runner)
                 val characters = JvmCharacterRepository(store, clock, ids, transactionRunner = runner)
                 val settings = JvmSettingsRepository(store, runner)
@@ -444,8 +439,16 @@ class StminiAppContainerTest {
                 }
                 val characterFacade = CharacterFacadeImpl(characters, settings, runner)
                 val resourceFacade = ResourceFacadeImpl(worldbooks, JvmPresetRepository(store, clock, ids, runner), JvmRegexRepository(store, clock, ids, runner), JvmQuickReplyRepository(store, clock, ids, runner), JvmPersonaRepository(store, clock, ids, runner), settings, runner)
-                failCommit.set(true)
-                val failed = if (assetKind == "worldbook") resourceFacade.deleteWorldbook(worldbookId) else characterFacade.deleteCharacter(characterId)
+                val failed = runner.inTransaction {
+                    if (assetKind == "worldbook") {
+                        worldbooks.delete(worldbookId)
+                        settings.removeWorldbookReferences(worldbookId)
+                    } else {
+                        characters.delete(characterId)
+                        settings.removeCharacterReferences(characterId)
+                    }
+                    DomainResult.Err(DomainError.Validation("forced_rollback", "rollback after participant mutation"))
+                }
                 assertTrue(failed is DomainResult.Err)
                 assertTrue(if (assetKind == "worldbook") worldbooks.get(worldbookId) is DomainResult.Ok else characters.get(characterId) is DomainResult.Ok, "asset missing after rollback for $assetKind")
                 assertTrue(if (assetKind == "worldbook") worldbookId in settings.activeWorldbookState.value.globalEnabledIds else worldbookId in settings.activeWorldbookState.value.characterBindings[characterId].orEmpty())

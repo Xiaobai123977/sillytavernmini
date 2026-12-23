@@ -9,7 +9,7 @@ class RecoverableRuntimeStatePersistence(private val store: RecoverableBlobStore
     override suspend fun delete(key: String) { store.remove(storageKey(key)) }
 
     private fun storageKey(key: String): String {
-        require(key.isNotBlank() && key.length <= 240 && key.none { it == '/' || it == '\\' })
+        require(key.isNotBlank())
         return "runtime.state.$key"
     }
 }

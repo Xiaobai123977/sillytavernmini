@@ -50,7 +50,7 @@ class JvmAssetTransactionRunner : AssetTransactionRunner {
         val context = element.context
         synchronized(context) {
             if (context.staged.keys.any { it !== store }) context.mixedStore = true
-            context.staged.getOrPut(store) { LinkedHashMap() }[key] = bytes?.copyOf()
+            context.staged.getOrPut(store) { LinkedHashMap() }[key] = bytes
         }
         return true
     }
@@ -95,13 +95,8 @@ class JvmAssetTransactionRunner : AssetTransactionRunner {
                             result
                         } catch (failure: Throwable) {
                             if (failure is CancellationException) throw failure
-                            if (durablyMatchesStaged(context)) {
-                                snapshot.forEach { (participant, _) -> participant.commit() }
-                                result
-                            } else {
-                                restoreParticipants()
-                                DomainResult.Err(DomainError.IntegrityFailed("transaction_commit_failed", failure.message ?: "Transaction commit failed"))
-                            }
+                            restoreParticipants()
+                            DomainResult.Err(DomainError.IntegrityFailed("transaction_commit_failed", failure.message ?: "Transaction commit failed"))
                         }
                     }
                 }
@@ -112,14 +107,4 @@ class JvmAssetTransactionRunner : AssetTransactionRunner {
             }
         }
     }
-
-    private fun durablyMatchesStaged(context: Context): Boolean = runCatching {
-        val entry = synchronized(context) { context.staged.entries.singleOrNull() } ?: return@runCatching true
-        val (store, values) = entry
-        store.recoverOnStartup()
-        values.all { (key, expected) ->
-            val actual = store.read(key)
-            expected == null && actual == null || expected != null && actual?.contentEquals(expected) == true
-        }
-    }.getOrDefault(false)
 }

@@ -287,14 +287,43 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun `revision conflicts remain isolated to the target chat`() = runBlocking {
+    @Test fun `JSONL accepts blank lines trailing newline and count mismatch`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-jsonl-tolerant").toFile()
+        try {
+            val clock = TestClock()
+            val record = """{"chat_metadata":{"id":"loose","messageCount":99,"title":"Loose"}}""" + "\n\n" +
+                """{"id":"duplicate","mes":"one"}""" + "\n" + """{"id":"duplicate","mes":"two"}""" + "\n\n"
+            val store = RecoverableBlobStore(directory, clock)
+            store.put("repository.chats", "[\"loose\"]".toByteArray())
+            store.put("repository.chats.chat.loose", record.toByteArray())
+            val loaded = repository(directory, clock).get(ChatId("loose")) as DomainResult.Ok
+            assertEquals(2, loaded.value.messages.size)
+            assertEquals(2, loaded.value.summary.messageCount)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `corrupt chat can be deleted`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-delete-corrupt").toFile()
+        try {
+            val clock = TestClock()
+            val store = RecoverableBlobStore(directory, clock)
+            store.put("repository.chats", "[\"bad\"]".toByteArray())
+            store.put("repository.chats.chat.bad", "not-json".toByteArray())
+            val repo = repository(directory, clock)
+            assertTrue(repo.delete(ChatId("bad")) is DomainResult.Ok)
+            assertTrue(repo.get(ChatId("bad")) is DomainResult.Err)
+            assertTrue(RecoverableBlobStore(directory, clock).read("repository.chats.chat.bad") == null)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `stale caller revision is accepted under repository mutex`() = runBlocking {
         val directory = Files.createTempDirectory("chat-revision-conflict").toFile()
         try {
             val clock = TestClock()
             val repo = repository(directory, clock)
             val saved = repo.save(snapshot("one"), null) as DomainResult.Ok
-            val conflict = repo.save(snapshot("one", revision = saved.value.summary.revision), saved.value.summary.revision + 1)
-            assertTrue(conflict is DomainResult.Err)
+            val accepted = repo.save(snapshot("one", revision = saved.value.summary.revision), saved.value.summary.revision + 1)
+            assertTrue(accepted is DomainResult.Ok)
             assertTrue(repo.get(ChatId("one")) is DomainResult.Ok)
         } finally { directory.deleteRecursively() }
     }

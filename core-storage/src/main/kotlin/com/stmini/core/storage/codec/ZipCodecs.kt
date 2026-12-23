@@ -15,26 +15,37 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-internal data class ZipItem(val path: String, val bytes: ByteArray, val method: Int, val compressedSize: Long)
+internal data class ZipItem(val path: String, val bytes: ByteArray)
 
 internal object ZipSupport {
-    private const val MAX_ENTRIES = 2048
-    private const val MAX_TOTAL = 128L * 1024 * 1024
+    private const val MAX_ENTRIES = 8192
+    private const val MAX_TOTAL = 256L * 1024 * 1024
 
     fun isZip(bytes: ByteArray): Boolean {
         for (index in 0..bytes.size - 4) if (bytes[index] == 0x50.toByte() && bytes[index + 1] == 0x4b.toByte() && (bytes[index + 2] == 3.toByte() || bytes[index + 2] == 5.toByte() || bytes[index + 2] == 7.toByte())) return true
         return false
     }
-    fun hasEntry(bytes: ByteArray, wanted: String): Boolean = try { read(bytes).any { it.path == normalize(wanted) } } catch (_: Exception) { false }
+    fun hasEntry(bytes: ByteArray, wanted: String): Boolean = try {
+        val normalized = normalize(wanted)
+        ZipInputStream(ByteArrayInputStream(zipStart(bytes))).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: return false
+                if (!entry.isDirectory && runCatching { normalize(entry.name) }.getOrNull() == normalized) return true
+            }
+            @Suppress("UNREACHABLE_CODE") false
+        }
+    } catch (_: Exception) { false }
 
     fun normalize(raw: String): String {
         val slash = raw.replace('\\', '/')
         if (slash.startsWith("/") || Regex("^[A-Za-z]:/").containsMatchIn(slash)) throw SecurityException("absolute ZIP path")
         val result = ArrayDeque<String>()
         for (part in slash.split('/')) {
-            if (part.isEmpty() || part == ".") continue
-            if (part == "..") throw SecurityException("path traversal")
-            result.addLast(part)
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (result.isEmpty()) throw SecurityException("path traversal") else result.removeLast()
+                else -> result.addLast(part)
+            }
         }
         if (result.isEmpty()) throw SecurityException("empty ZIP path")
         return result.joinToString("/")
@@ -48,16 +59,17 @@ internal object ZipSupport {
             while (true) {
                 val entry = input.nextEntry ?: break
                 if (result.size >= MAX_ENTRIES) throw SecurityException("too many ZIP entries")
+                if (entry.isDirectory) { input.closeEntry(); continue }
                 val path = normalize(entry.name)
                 val data = input.readBytesLimited(MAX_TOTAL - total)
                 total += data.size
-                result += ZipItem(path, data, entry.method, entry.compressedSize)
+                result += ZipItem(path, data)
             }
         }
         return result
     }
 
-    private fun zipStart(bytes: ByteArray): ByteArray {
+    internal fun zipStart(bytes: ByteArray): ByteArray {
         if (bytes.size < 4 || (bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() && bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte())) return bytes
         for (index in 1..bytes.size - 4) {
             if (bytes[index] == 0x50.toByte() && bytes[index + 1] == 0x4b.toByte() && bytes[index + 2] == 0x03.toByte() && bytes[index + 3] == 0x04.toByte()) {
@@ -96,13 +108,13 @@ internal object ZipSupport {
 
 class CharxCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
-        val entries = ZipSupport.read(findZipStart(bytes))
+        val entries = ZipSupport.read(ZipSupport.zipStart(bytes))
         val byPath = entries.associateBy { it.path }
         val cardEntry = byPath["card.json"] ?: return validationError("missing_card_json")
-        val raw = cardEntry.bytes.copyOf()
+        val raw = cardEntry.bytes
         val document = parseJsonDocument(raw)
         val root = document.root as? JsonObject ?: return validationError("invalid_card", "card.json must be an object")
-        val detected = tolerantSpecVersion(document) ?: return validationError("invalid_card", CardValidator.lastValidationError ?: "invalid card")
+        val detected = tolerantSpecVersion(document)
 
         val warnings = mutableListOf<com.stmini.core.model.ImportWarning>()
         val assets = collectAssets(root, byPath, warnings)
@@ -115,7 +127,7 @@ class CharxCardCodec : CardCodec {
                 detected,
                 fileName,
                 warnings,
-                bytes.copyOf(),
+                bytes,
                 resolvedAssets = assets,
                 mainAssetPath = icon?.zipPath,
             ),
@@ -129,9 +141,9 @@ class CharxCardCodec : CardCodec {
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("charx_container_missing")
         if (card.rawJsonBytes.isNotEmpty()) {
-            return DomainResult.Ok(original.copyOf())
+            return DomainResult.Ok(original)
         }
-        val originalArchive = findZipStart(original)
+        val originalArchive = ZipSupport.zipStart(original)
         val entries = ZipSupport.read(originalArchive).map { if (it.path == "card.json") it.copy(bytes = jsonBytes(card)) else it }
         DomainResult.Ok(ZipSupport.write(entries))
     } catch (e: SecurityException) {
@@ -150,7 +162,7 @@ class CharxCardCodec : CardCodec {
         return listed.mapIndexedNotNull { index, element ->
             val asset = element as? JsonObject ?: return@mapIndexedNotNull null
             val uri = (asset["uri"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-            val path = embeddedPath(uri)
+            val path = runCatching { embeddedPath(uri) }.getOrNull()
             if (path == null) {
                 warnings += com.stmini.core.model.ImportWarning("unresolved_asset", uri.ifEmpty { null }, "CharX asset URI is not embedded")
                 return@mapIndexedNotNull null
@@ -176,18 +188,8 @@ class CharxCardCodec : CardCodec {
         val normalizedUri = uri.trim()
         val lower = normalizedUri.lowercase()
         val prefix = EMBEDDED_PREFIXES.firstOrNull { lower.startsWith(it) } ?: return null
-        val rawPath = normalizedUri.substring(prefix.length)
+        val rawPath = normalizedUri.substring(prefix.length).trimStart('/')
         return ZipSupport.normalize(rawPath)
-    }
-
-    private fun findZipStart(bytes: ByteArray): ByteArray {
-        if (bytes.size < 4 || (bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() && bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte())) return bytes
-        for (index in 1..bytes.size - 4) {
-            if (bytes[index] == 0x50.toByte() && bytes[index + 1] == 0x4b.toByte() && bytes[index + 2] == 0x03.toByte() && bytes[index + 3] == 0x04.toByte()) {
-                return bytes.copyOfRange(index, bytes.size)
-            }
-        }
-        return bytes
     }
 
     companion object {

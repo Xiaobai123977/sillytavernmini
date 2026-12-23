@@ -25,7 +25,7 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
             if (bytes.isEmpty()) return err("document_unsupported", "Document is empty")
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val extracted = when (ext) {
-                "docx", "xlsx", "pptx", "epub" -> extractPackage(bytes, ext)
+                "docx", "xlsx", "pptx", "epub" -> extractPackage(bytes, ext, maxChars)
                 else -> {
                     if (ext in binaryFileExts || looksBinary(bytes)) return err("document_unsupported", "File is binary or unsupported")
                     decode(bytes).takeIf { it.isNotBlank() } ?: return err("document_unsupported", "No readable text found")
@@ -35,14 +35,15 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
             return DomainResult.Ok(sample(extracted, maxChars, ext))
         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { return err("document_unsafe_or_invalid", failure.message ?: "Document is invalid") }
     }
-    private fun extractPackage(bytes: ByteArray, ext: String): String {
-        rejectEncryptedFlags(bytes)
+    private fun extractPackage(bytes: ByteArray, ext: String, maxChars: Int): String {
         val entries = LinkedHashMap<String, ByteArray>()
         var total = 0L
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (entries.size >= 2000 || entries.containsKey(entry.name)) throw IllegalArgumentException("Invalid ZIP entry set")
+                if (entries.size >= 8192) throw IllegalArgumentException("Too many ZIP entries")
+                if (entry.isDirectory) { zip.closeEntry(); continue }
+                val path = normalizeEntryPath(entry.name)
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 var count = 0L
@@ -53,37 +54,20 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
                     if (count > MAX_ENTRY_BYTES || total > MAX_TOTAL_BYTES) throw IllegalArgumentException("Expanded document exceeds safe limits")
                     out.write(buffer, 0, n)
                 }
-                entries[entry.name] = out.toByteArray()
+                entries[path] = out.toByteArray()
                 zip.closeEntry()
             }
         }
-        if ("META-INF/encryption.xml" in entries) throw IllegalArgumentException("Encrypted document is not supported")
         return when (ext) {
             "docx" -> paragraphs(xml(required(entries,"word/document.xml")))
             "pptx" -> numbered(entries.keys,"ppt/slides/slide").joinToString("\n\n") { paragraphs(xml(required(entries,it))) }
-            "xlsx" -> workbook(entries)
+            "xlsx" -> workbook(entries, maxChars)
             else -> book(entries)
         }.trim()
     }
-    private fun rejectEncryptedFlags(bytes: ByteArray) {
-        var i = 0
-        while (i + 46 <= bytes.size) {
-            if (bytes[i] == 0x50.toByte() && bytes[i+1] == 0x4b.toByte() && bytes[i+2] == 0x01.toByte() && bytes[i+3] == 0x02.toByte()) {
-                val flags = (bytes[i+8].toInt() and 255) or ((bytes[i+9].toInt() and 255) shl 8)
-                if (flags and 1 != 0) throw IllegalArgumentException("Encrypted ZIP entry")
-                val name = (bytes[i+28].toInt() and 255) or ((bytes[i+29].toInt() and 255) shl 8)
-                val extra = (bytes[i+30].toInt() and 255) or ((bytes[i+31].toInt() and 255) shl 8)
-                val comment = (bytes[i+32].toInt() and 255) or ((bytes[i+33].toInt() and 255) shl 8)
-                i += 46 + name + extra + comment
-            } else i++
-        }
-    }
     private fun required(entries: Map<String,ByteArray>, name: String) = entries[name] ?: throw IllegalArgumentException("Missing $name")
     private fun xml(bytes: ByteArray): org.w3c.dom.Document {
-        val text = String(bytes, StandardCharsets.UTF_8)
-        require(!text.contains("<!ENTITY", true)) { "XML entities are forbidden" }
         val f = DocumentBuilderFactory.newInstance()
-        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
         f.setFeature("http://xml.org/sax/features/external-general-entities", false)
         f.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
         f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
@@ -103,7 +87,7 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
         return if (ps.isEmpty()) runs(doc) else ps.joinToString("\n") { runs(it) }
     }
     private fun numbered(keys: Set<String>, prefix: String): List<String> = keys.mapNotNull { key -> if (!key.startsWith(prefix) || !key.endsWith(".xml")) null else key.removePrefix(prefix).removeSuffix(".xml").toIntOrNull()?.let { it to key } }.sortedBy { it.first }.map { it.second }
-    private fun workbook(entries: Map<String,ByteArray>): String {
+    private fun workbook(entries: Map<String,ByteArray>, maxChars: Int): String {
         val strings = entries["xl/sharedStrings.xml"]?.let { descendants(xml(it),"si").map(::inner) }.orEmpty()
         val out = StringBuilder()
         for (sheet in numbered(entries.keys,"xl/worksheets/sheet")) {
@@ -115,7 +99,7 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
                     val text = when (cell.attributes?.getNamedItem("t")?.nodeValue) { "s" -> strings.getOrNull(value.toIntOrNull() ?: -1) ?: ""; "inlineStr" -> descendants(cell,"is").firstOrNull()?.let(::inner).orEmpty(); else -> value }
                     if (text.isNotEmpty()) values += text
                 }
-                if (values.isNotEmpty()) { if (!sheetStarted) { out.append("[").append(sheet.substringAfterLast('/').removeSuffix(".xml")).append("]\n"); sheetStarted=true }; out.append(values.joinToString(" | ")).append('\n'); if (out.length > MAX_ENTRY_BYTES) throw IllegalArgumentException("Workbook output too large") }
+                if (values.isNotEmpty()) { if (!sheetStarted) { out.append("[").append(sheet.substringAfterLast('/').removeSuffix(".xml")).append("]\n"); sheetStarted=true }; out.append(values.joinToString(" | ")).append('\n'); if (out.length >= maxChars) return out.toString() }
             }
         }
         return out.toString()
@@ -148,8 +132,25 @@ class JvmOfficeDocumentExtractor : DocumentExtractorPort {
     }
     private fun normalizeRelative(base: String, path: String): String { val stack=ArrayList<String>(); (if(base.isEmpty()) emptyList() else base.split('/')).forEach { stack += it }; path.split('/').forEach { when(it) { "." -> Unit; ".." -> { require(stack.isNotEmpty()); stack.removeAt(stack.lastIndex) }; else -> stack += it } }; require(stack.isNotEmpty()); return stack.joinToString("/") }
     private fun textWithoutScriptStyle(root: Node): String { val out=ArrayList<String>(); fun visit(n:Node,blocked:Boolean=false) { val name=n.localName ?: n.nodeName.substringAfter(':'); val skip=blocked || name.equals("script",true) || name.equals("style",true); if (!skip && (n.nodeType==Node.TEXT_NODE || n.nodeType==Node.CDATA_SECTION_NODE)) n.nodeValue.trim().takeIf { it.isNotEmpty() }?.let(out::add); val c=n.childNodes; for(i in 0 until c.length) visit(c.item(i),skip) }; visit(root); return out.joinToString(" ") }
-    private fun looksBinary(bytes: ByteArray): Boolean { val probe=bytes.take(8192); if(probe.isEmpty()) return false; val controls=probe.count { val x=it.toInt() and 255; x<9 || x in 14..31 }; return controls.toDouble()/probe.size > .02 }
-    private fun decode(bytes: ByteArray): String = try { StandardCharsets.UTF_8.newDecoder().decode(ByteBufferWrap.wrap(bytes)).toString() } catch (_: Exception) { String(bytes,StandardCharsets.ISO_8859_1) }
+    private fun normalizeEntryPath(raw: String): String {
+        val parts = ArrayList<String>()
+        raw.replace('\\', '/').split('/').forEach { part -> when (part) {
+            "", "." -> Unit
+            ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+            else -> parts += part
+        } }
+        require(parts.isNotEmpty()) { "Invalid ZIP entry path" }
+        return parts.joinToString("/")
+    }
+    private fun looksBinary(bytes: ByteArray): Boolean {
+        if (bytes.size >= 2 && ((bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) || (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))) return false
+        val probe=bytes.take(8192); if(probe.isEmpty()) return false; val controls=probe.count { val x=it.toInt() and 255; x<9 || x in 14..31 }; return controls.toDouble()/probe.size > .02
+    }
+    private fun decode(bytes: ByteArray): String = when {
+        bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE)
+        bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+        else -> try { StandardCharsets.UTF_8.newDecoder().decode(ByteBufferWrap.wrap(bytes)).toString() } catch (_: Exception) { String(bytes,StandardCharsets.ISO_8859_1) }
+    }
     private fun sample(text: String, maxChars: Int, format: String): ExtractedDocumentSample {
         if(text.length<=maxChars) return ExtractedDocumentSample(text,text.length,0,format)
         fun marker(omitted: Int) = "\n[... $omitted characters omitted ...]\n"

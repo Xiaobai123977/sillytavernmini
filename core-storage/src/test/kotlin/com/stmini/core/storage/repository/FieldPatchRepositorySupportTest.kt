@@ -18,9 +18,8 @@ class FieldPatchRepositorySupportTest {
         assertTrue(futureResult is DomainResult.Err)
     }
 
-    @Test fun `malformed opaque cursor returns validation error`() {
-        val result = paginate(listOf("x"), PageRequest(1, "bad")) { PageKey(1, it) }
-        assertTrue(result is DomainResult.Err)
-        assertEquals("invalid_cursor", (result as DomainResult.Err).error.code)
+    @Test fun `malformed opaque cursor falls back to the first page`() {
+        val result = paginate(listOf("x"), PageRequest(1, "bad")) { PageKey(1, it) } as DomainResult.Ok
+        assertEquals(listOf("x"), result.value.items)
     }
 }

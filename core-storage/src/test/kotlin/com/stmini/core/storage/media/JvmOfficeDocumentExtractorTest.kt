@@ -59,11 +59,32 @@ class JvmOfficeDocumentExtractorTest {
         assertTrue(extract("x.exe",byteArrayOf(1,2,3)) is DomainResult.Err)
         assertTrue(extract("x.unknown",ByteArray(100) { 0 }) is DomainResult.Err)
     }
-    @Test fun xlsxSharedStringExpansionHasAnOutputFuse() {
+    @Test fun `epub accepts html doctype and ignores encryption metadata when readable text exists`() {
+        val archive = zip(
+            "META-INF/container.xml" to "<container><rootfile full-path=\"OEBPS/book.opf\"/></container>",
+            "META-INF/encryption.xml" to "<encryption/>",
+            "OEBPS/book.opf" to "<!DOCTYPE package><package><manifest><item id=\"c\" href=\"c.xhtml\"/></manifest><spine><itemref idref=\"c\"/></spine></package>",
+            "OEBPS/c.xhtml" to "<!DOCTYPE html><html><body>Readable EPUB</body></html>",
+        )
+        val result = extract("book.epub", archive)
+        assertTrue(result is DomainResult.Ok, result.toString())
+        assertTrue((result as DomainResult.Ok).value.text.contains("Readable EPUB"))
+    }
+
+    @Test fun `UTF16 BOM text remains readable`() {
+        val bytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "Hello UTF-16".toByteArray(Charsets.UTF_16LE)
+        val result = extract("notes.txt", bytes)
+        assertTrue(result is DomainResult.Ok, result.toString())
+        assertEquals("Hello UTF-16", (result as DomainResult.Ok).value.text)
+    }
+
+    @Test fun `xlsx sampling stops once enough output is collected`() {
         val shared="z".repeat(5000)
         val cells=(0 until 9000).joinToString("") { "<c t=\"s\"><v>0</v></c>" }
         val archive=zip("xl/sharedStrings.xml" to "<sst><si><t>$shared</t></si></sst>","xl/worksheets/sheet1.xml" to "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>")
         assertTrue(archive.size < 2*1024*1024)
-        assertTrue(extract("huge.xlsx",archive) is DomainResult.Err)
+        val result = extract("huge.xlsx",archive)
+        assertTrue(result is DomainResult.Ok)
+        assertTrue((result as DomainResult.Ok).value.text.length <= 24000)
     }
 }

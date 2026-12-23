@@ -10,7 +10,7 @@ import kotlinx.serialization.json.*
 
 /** Rebuildable cosine index kept in an independent derived-data file. */
 class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
-    private data class Item(val scope: String, val atomId: String, val snippet: String, val vector: FloatArray)
+    private data class Item(val scope: String, val atomId: String, val snippet: String, val vector: EmbeddingVector)
     private val mutex = Mutex()
     private var identity: EmbeddingModelIdentity? = null
     private val items = LinkedHashMap<String, Item>()
@@ -24,12 +24,12 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
         identityMismatch(identity)?.let { return@withLock it }
         val previous = items[atom.id]
         try {
-            items[atom.id] = Item(atom.scope, atom.id, atom.text, vector.copyValues())
+            items[atom.id] = Item(atom.scope, atom.id, atom.text, vector)
             persist(identity)
             DomainResult.Ok(VectorIndexBatchResult.of(listOf(atom.id), emptyMap(), false))
         } catch (failure: Throwable) {
             if (previous == null) items.remove(atom.id) else items[atom.id] = previous
-            DomainResult.Ok(VectorIndexBatchResult.of(emptyList(), mapOf(atom.id to (failure.message ?: "Vector index write failed")), true))
+            DomainResult.Err(DomainError.IntegrityFailed("vector_index_write_failed", failure.message ?: "Vector index write failed"))
         }
     }
 
@@ -42,7 +42,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
             DomainResult.Ok(VectorIndexBatchResult.of(listOf(atomId), emptyMap(), false))
         } catch (failure: Throwable) {
             if (previous != null) items[atomId] = previous
-            DomainResult.Ok(VectorIndexBatchResult.of(emptyList(), mapOf(atomId to (failure.message ?: "Vector index write failed")), true))
+            DomainResult.Err(DomainError.IntegrityFailed("vector_index_write_failed", failure.message ?: "Vector index write failed"))
         }
     }
 
@@ -58,9 +58,8 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
             MemoryScopeKind.CHARACTER -> "character:$scopeId"
             MemoryScopeKind.CHAT -> "chat:$scopeId"
         }
-        val queryValues = query.copyValues()
         val ranked = items.values.asSequence().filter { it.scope == scope }.map { item ->
-            MemoryRecallHit(item.atomId, cosine(queryValues, item.vector), item.snippet)
+            MemoryRecallHit(item.atomId, cosine(query, item.vector), item.snippet)
         }.filter { it.score.isFinite() }.sortedWith(compareByDescending<MemoryRecallHit> { it.score }.thenBy { it.entryId }).take(limit).toList()
         DomainResult.Ok(ranked)
     }
@@ -68,6 +67,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
     override suspend fun rebuild(
         atoms: List<RecallAtom>, identity: EmbeddingModelIdentity, embed: suspend (RecallAtom) -> EmbeddingVector,
     ): DomainResult<VectorIndexBatchResult> = mutex.withLock {
+        load()
         val rebuilt = LinkedHashMap<String, Item>()
         val succeeded = mutableListOf<String>()
         val failed = linkedMapOf<String, String>()
@@ -78,7 +78,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
                 if (atom.alwaysOn) {
                     failed[atom.id] = "Always-on atoms are not indexed"
                 } else {
-                    rebuilt[atom.id] = Item(atom.scope, atom.id, atom.text, vector.copyValues())
+                    rebuilt[atom.id] = Item(atom.scope, atom.id, atom.text, vector)
                     succeeded += atom.id
                 }
             } catch (failure: Throwable) {
@@ -97,7 +97,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
             items.clear()
             items.putAll(previous)
             this.identity = previousIdentity
-            DomainResult.Ok(VectorIndexBatchResult.of(emptyList(), failed + ("_index" to (failure.message ?: "Vector index write failed")), true))
+            DomainResult.Err(DomainError.IntegrityFailed("vector_index_write_failed", failure.message ?: "Vector index write failed"))
         }
     }
 
@@ -112,12 +112,12 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
         if (identity == null || identity == expected) null
         else DomainResult.Err(DomainError.Validation("embedding_identity_mismatch", "Derived vector index belongs to a different embedding model identity"))
 
-    private fun cosine(left: FloatArray, right: FloatArray): Double {
+    private fun cosine(left: EmbeddingVector, right: EmbeddingVector): Double {
         if (left.size != right.size) return Double.NaN
         var dot = 0.0
         var leftNorm = 0.0
         var rightNorm = 0.0
-        for (index in left.indices) {
+        for (index in 0 until left.size) {
             dot += left[index].toDouble() * right[index].toDouble()
             leftNorm += left[index].toDouble() * left[index].toDouble()
             rightNorm += right[index].toDouble() * right[index].toDouble()
@@ -144,7 +144,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
                 val snippet = item["snippet"]?.jsonPrimitive?.content ?: id
                 val values = item.getValue("vector").jsonArray.map { it.jsonPrimitive.float }.toFloatArray()
                 require(values.size == dimensions && values.all(Float::isFinite))
-                parsed[id] = Item(scope, id, snippet, values)
+                parsed[id] = Item(scope, id, snippet, EmbeddingVector.of(values))
             }
             identity = readIdentity
             items.putAll(parsed)
@@ -161,7 +161,7 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
             put("generation", identity.generation)
             put("dimensions", identity.dimensions)
             put("items", JsonArray(items.values.map { item -> buildJsonObject {
-                put("id", item.atomId); put("scope", item.scope); put("snippet", item.snippet); put("vector", JsonArray(item.vector.map(::JsonPrimitive)))
+                put("vector", JsonArray((0 until item.vector.size).map { JsonPrimitive(item.vector[it]) }))
             } }))
         }.toString().toByteArray()
         val temp = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")

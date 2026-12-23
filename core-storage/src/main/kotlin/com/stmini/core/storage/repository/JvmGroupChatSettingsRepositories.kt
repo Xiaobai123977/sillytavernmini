@@ -25,8 +25,6 @@ private fun JsonElement?.isJsTruthy(): Boolean = when (this) {
     else -> true
 }
 
-private fun immutableList(items: List<String>): List<String> = Collections.unmodifiableList(items.toList())
-
 private fun JsonObject.string(key: String): String =
     (this[key] as? JsonPrimitive)?.content ?: throw IllegalArgumentException("Missing string field $key")
 
@@ -61,9 +59,6 @@ private fun validation(message: String): DomainResult.Err =
 private fun integrity(operation: String, failure: Throwable): DomainResult.Err =
     DomainResult.Err(DomainError.IntegrityFailed("${operation}_failed", failure.message ?: operation))
 
-private fun strictRevision(kind: String, id: String, expected: Long, current: Long): DomainResult.Err? =
-    if (expected == current) null else conflict(kind, id)
-
 private data class GroupRecord(
     val id: String,
     val revision: Long,
@@ -81,7 +76,7 @@ private data class GroupFields(
 
 private fun groupFields(document: RawJsonDocument): GroupFields {
     val root = document.root as? JsonObject ?: throw IllegalArgumentException("Group document must be an object")
-    val members = root.stringList("memberIds").map(::CharacterId)
+    val members = root.stringList("memberIds").map(::CharacterId).distinct()
     val disabled = root.optionalStringList("disabledMemberIds").map(::CharacterId).toLinkedHashSet()
     require(disabled.all(members::contains)) { "Disabled group member is not in the member list" }
     return GroupFields(
@@ -158,7 +153,6 @@ class JvmGroupRepository(
     private data class TransactionSnapshot(
         val records: LinkedHashMap<String, GroupRecord>,
         val groups: List<GroupSummary>,
-        val storeContents: Map<String, ByteArray>,
     )
 
     private val mutex = Mutex()
@@ -177,12 +171,10 @@ class JvmGroupRepository(
             override fun snapshot(): Any = TransactionSnapshot(
                 records = LinkedHashMap(records),
                 groups = _groups.value.toList(),
-                storeContents = store.snapshotContents(setOf(KEY)),
             )
 
             override fun restore(snapshot: Any) {
                 val saved = snapshot as TransactionSnapshot
-                store.restoreContents(saved.storeContents, setOf(KEY))
                 records = LinkedHashMap(saved.records)
                 _groups.value = saved.groups.toList()
             }
@@ -210,12 +202,12 @@ class JvmGroupRepository(
     ): DomainResult<GroupDetail> = mutex.withLock {
         loadError?.let { return@withLock integrity("group_load", it) }
         if (name.isBlank()) return@withLock validation("Group name cannot be blank")
-        if (memberIds.size != memberIds.distinct().size) return@withLock validation("Group members must be unique")
+        val normalizedMembers = memberIds.distinct()
         val id = idGenerator.nextId("group")
         if (records.containsKey(id)) return@withLock validation("Generated duplicate group id")
         val document = RawJsonDocument.fromJsonObject(buildJsonObject {
             put("name", name)
-            put("memberIds", stringArray(memberIds.map { it.value }))
+            put("memberIds", stringArray(normalizedMembers.map { it.value }))
             put("activationStrategy", strategy.name)
             put("disabledMemberIds", JsonArray(emptyList()))
             put("allowSelfResponses", false)
@@ -232,12 +224,10 @@ class JvmGroupRepository(
     override suspend fun patch(id: GroupId, patch: FieldPatch): DomainResult<GroupDetail> = mutex.withLock {
         loadError?.let { return@withLock integrity("group_load", it) }
         val current = records[id.value] ?: return@withLock notFound("group", id.value)
-        strictRevision("group", id.value, patch.baseRevision, current.revision)?.let { return@withLock it }
-        val applied = patch.applyTo(RevisionedDocument(current.revision, current.document), "group", id.value)
+        val applied = applyPatchAtCurrentRevision(patch, current.revision, current.document, "group", id.value)
         if (applied is DomainResult.Err) return@withLock applied
         val document = (applied as DomainResult.Ok).value.document
         val fields = runCatching { groupFields(document) }.getOrElse { return@withLock validation(it.message ?: "Invalid group document") }
-        if (fields.memberIds.size != fields.memberIds.distinct().size) return@withLock validation("Group members must be unique")
         val updated = GroupRecord(id.value, current.revision + 1L, clock.nowEpochMs(), document)
         val next = LinkedHashMap(records).apply { put(id.value, updated) }
         when (val persisted = persist(next)) {
@@ -254,12 +244,11 @@ class JvmGroupRepository(
     ): DomainResult<GroupDetail> = mutex.withLock {
         loadError?.let { return@withLock integrity("group_load", it) }
         val current = records[id.value] ?: return@withLock notFound("group", id.value)
-        strictRevision("group", id.value, baseRevision, current.revision)?.let { return@withLock it }
-        if (memberIds.size != memberIds.distinct().size) return@withLock validation("Group members must be unique")
-        if (!memberIds.containsAll(disabledMemberIds)) return@withLock validation("Disabled members must belong to the group")
+        val normalizedMembers = memberIds.distinct()
+        if (!normalizedMembers.containsAll(disabledMemberIds)) return@withLock validation("Disabled members must belong to the group")
         val root = current.document.root as? JsonObject ?: return@withLock validation("Group document must be an object")
         val document = RawJsonDocument.fromJsonObject(JsonObject(LinkedHashMap(root).apply {
-            put("memberIds", stringArray(memberIds.map { it.value }))
+            put("memberIds", stringArray(normalizedMembers.map { it.value }))
             put("disabledMemberIds", stringArray(disabledMemberIds.map { it.value }))
         }))
         val updated = GroupRecord(id.value, current.revision + 1L, clock.nowEpochMs(), document)
@@ -279,15 +268,7 @@ class JvmGroupRepository(
 
     private suspend fun persist(next: LinkedHashMap<String, GroupRecord>): DomainResult<Unit> = try {
         val encoded = encodeGroups(next)
-        if (transactionRunner?.stage(store, KEY, encoded) != true) {
-            val previous = store.snapshotContents(setOf(KEY))
-            try {
-                store.put(KEY, encoded)
-            } catch (failure: Throwable) {
-                store.restoreContents(previous, setOf(KEY))
-                throw failure
-            }
-        }
+        if (transactionRunner?.stage(store, KEY, encoded) != true) store.put(KEY, encoded)
         records = next
         if (transactionRunner?.hasActiveTransaction() != true) publish()
         DomainResult.Ok(Unit)
@@ -376,15 +357,6 @@ private fun encodeChat(record: ChatRecord): ByteArray {
     return lines.joinToString("\n").toByteArray()
 }
 
-private fun encodeChats(records: Map<String, ChatRecord>): ByteArray {
-    val lines = ArrayList<String>()
-    records.values.forEach { record ->
-        lines += chatHeader(record.snapshot).toString()
-        record.snapshot.messages.forEach { lines += chatMessageJson(it).toString() }
-    }
-    return lines.joinToString("\n").toByteArray()
-}
-
 private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
     val root = element as? JsonObject ?: throw IllegalArgumentException("Chat message must be an object")
     val known = setOf("id", "role", "speakerName", "speakerCharacterId", "text", "swipes", "activeSwipeIndex", "isSystem", "createdAtEpochMs", "name", "is_user", "mes", "send_date", "swipe_id", "is_system")
@@ -416,8 +388,7 @@ private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
 private fun decodeChats(bytes: ByteArray, fallbackId: String? = null): LinkedHashMap<String, ChatRecord> {
     val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
     if (text.isEmpty()) return LinkedHashMap()
-    val lines = text.split('\n')
-    require(lines.none { it.isBlank() }) { "Blank chat record line" }
+    val lines = text.lines().filter { it.isNotBlank() }
     val records = LinkedHashMap<String, ChatRecord>()
     var index = 0
     while (index < lines.size) {
@@ -426,27 +397,25 @@ private fun decodeChats(bytes: ByteArray, fallbackId: String? = null): LinkedHas
         val metadata = header["chat_metadata"] as? JsonObject ?: header
         val id = metadata.optionalString("id")?.takeIf(String::isNotEmpty) ?: fallbackId ?: "chat-$index"
         val declaredCount = metadata["messageCount"]?.jsonPrimitive?.intOrNull
-        val count = declaredCount ?: (lines.size - index - 1)
-        require(count >= 0 && index + count < lines.size) { "Chat message count is invalid" }
+        val count = (declaredCount ?: (lines.size - index - 1)).coerceIn(0, lines.size - index - 1)
         val messages = (1..count).map { offset -> chatMessage(Json.parseToJsonElement(lines[index + offset]), offset) }
-        require(messages.map { it.id.value }.toSet().size == messages.size) { "Duplicate chat message id" }
         val summary = ChatSessionSummary(
             id = ChatId(id),
             characterId = metadata.optionalString("characterId")?.let(::CharacterId),
             groupId = metadata.optionalString("groupId")?.let(::GroupId),
             title = metadata.optionalString("title") ?: header.optionalString("character_name") ?: id,
-            messageCount = count,
+            messageCount = messages.size,
             revision = metadata["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
             updatedAtEpochMs = metadata["updatedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
         )
-        require(records.put(id, ChatRecord(id, ChatSessionSnapshot.of(
+        records[id] = ChatRecord(id, ChatSessionSnapshot.of(
             summary = summary,
             messages = messages,
             activePersonaId = metadata.optionalString("activePersonaId")?.let(::PersonaId),
             boundWorldbookIds = (metadata["boundWorldbookIds"] as? JsonArray)?.map { WorldbookId(it.jsonPrimitive.content) }.orEmpty(),
             integritySlug = metadata.optionalString("integrity")?.takeIf(String::isNotEmpty),
             chatMetadata = RawJsonDocument.of(header),
-        ))) == null) { "Duplicate chat id" }
+        ))
         index += count + 1
     }
     return records
@@ -481,7 +450,6 @@ class JvmChatRepository(
     private data class TransactionSnapshot(
         val records: LinkedHashMap<String, ChatRecord>,
         val sessions: List<ChatSessionSummary>,
-        val storeContents: Map<String, ByteArray>,
     )
 
     private val mutex = Mutex()
@@ -497,12 +465,10 @@ class JvmChatRepository(
             override fun snapshot(): Any = TransactionSnapshot(
                 records = LinkedHashMap(records),
                 sessions = _sessions.value.toList(),
-                storeContents = store.snapshotContents(records.keys.map(::chatKey).toSet() + KEY),
             )
 
             override fun restore(snapshot: Any) {
                 val saved = snapshot as TransactionSnapshot
-                store.restoreContents(saved.storeContents, saved.storeContents.keys)
                 records = LinkedHashMap(saved.records)
                 _sessions.value = saved.sessions.toList()
             }
@@ -565,22 +531,32 @@ class JvmChatRepository(
         val loadFailure = chatLoadErrors[id]
         if (loadFailure != null && !forceOverwrite) return@withLock integrity("chat_load", loadFailure)
         if (chatLoadErrors["*"] != null && !forceOverwrite) return@withLock integrity("chat_load", chatLoadErrors.getValue("*"))
-        validateChatSnapshot(snapshot)?.let { return@withLock validation(it) }
-        val current = records[id]
-        if (current == null && expectedRevision != null) return@withLock notFound("chat", id)
-        if (current != null && expectedRevision == null) return@withLock conflict("chat", id)
-        if (current != null) {
-            strictRevision("chat", id, expectedRevision!!, current.snapshot.summary.revision)?.let { return@withLock it }
+        val normalizedMessages = snapshot.messages.map { message ->
+            ChatMessage.of(
+                message.id, message.role, message.speakerName, message.speakerCharacterId, message.text,
+                message.swipes, if (message.swipes.isEmpty()) 0 else message.activeSwipeIndex.coerceIn(0, message.swipes.lastIndex),
+                message.isSystem, message.createdAtEpochMs, message.extra, message.swipesData, message.swipesInfo, message.isHidden,
+            )
         }
+        val normalizedSnapshot = ChatSessionSnapshot.of(
+            summary = snapshot.summary.copy(messageCount = normalizedMessages.size),
+            messages = normalizedMessages,
+            activePersonaId = snapshot.activePersonaId,
+            boundWorldbookIds = snapshot.boundWorldbookIds,
+            integritySlug = snapshot.integritySlug,
+            chatMetadata = snapshot.chatMetadata,
+        )
+        validateChatSnapshot(normalizedSnapshot)?.let { return@withLock validation(it) }
+        val current = records[id]
         val nextRevision = current?.snapshot?.summary?.revision?.plus(1L) ?: 0L
         val summary = snapshot.summary.copy(
-            messageCount = snapshot.messages.size,
+            messageCount = normalizedSnapshot.messages.size,
             revision = nextRevision,
             updatedAtEpochMs = clock.nowEpochMs(),
         )
         val normalized = ChatSessionSnapshot.of(
             summary,
-            snapshot.messages,
+            normalizedSnapshot.messages,
             snapshot.activePersonaId,
             snapshot.boundWorldbookIds,
             snapshot.integritySlug,
@@ -595,15 +571,11 @@ class JvmChatRepository(
     }
 
     override suspend fun delete(id: ChatId): DomainResult<Unit> = mutex.withLock {
-        chatLoadErrors[id.value]?.let { return@withLock integrity("chat_load", it) }
+        val loadFailure = chatLoadErrors.remove(id.value)
         val next = LinkedHashMap(records).apply { remove(id.value) }
-        persist(next, deletedChatId = id.value)
-    }
-
-    private fun existingChatBytes(id: String): ByteArray? {
-        store.read(chatKey(id))?.let { return it }
-        val legacy = store.read(KEY) ?: return null
-        return if (legacy.toString(Charsets.UTF_8).startsWith("[")) null else legacy
+        val result = persist(next, deletedChatId = id.value)
+        if (result is DomainResult.Err && loadFailure != null) chatLoadErrors[id.value] = loadFailure
+        result
     }
 
     private fun chatKey(id: String): String = "$KEY.chat.$id"
@@ -706,7 +678,6 @@ class JvmSettingsRepository(
         val settings: SettingsSnapshot,
         val activeWorldbookState: ActiveWorldbookState,
         val activePresetId: PresetId?,
-        val storeContents: Map<String, ByteArray>,
     )
 
     private val mutex = Mutex()
@@ -731,12 +702,10 @@ class JvmSettingsRepository(
                 settings = _settings.value,
                 activeWorldbookState = _activeWorldbookState.value,
                 activePresetId = _activePresetId.value,
-                storeContents = store.snapshotContents(setOf(KEY)),
             )
 
             override fun restore(snapshot: Any) {
                 val saved = snapshot as TransactionSnapshot
-                store.restoreContents(saved.storeContents, setOf(KEY))
                 state = saved.state
                 _settings.value = saved.settings
                 _activeWorldbookState.value = saved.activeWorldbookState
@@ -751,8 +720,7 @@ class JvmSettingsRepository(
 
     override suspend fun patchSettings(patch: FieldPatch): DomainResult<SettingsSnapshot> = mutex.withLock {
         loadError?.let { return@withLock integrity("settings_load", it) }
-        strictRevision("settings", "settings", patch.baseRevision, state.settings.revision)?.let { return@withLock it }
-        val applied = patch.applyTo(RevisionedDocument(state.settings.revision, state.settings.rawDocument), "settings", "settings")
+        val applied = applyPatchAtCurrentRevision(patch, state.settings.revision, state.settings.rawDocument, "settings", "settings")
         if (applied is DomainResult.Err) return@withLock applied
         val nextSettings = SettingsSnapshot((applied as DomainResult.Ok).value.revision, applied.value.document)
         val next = state.copy(settings = nextSettings)
@@ -841,7 +809,6 @@ class JvmSettingsRepository(
     ): DomainResult<ActiveWorldbookState> {
         loadError?.let { return integrity("settings_load", it) }
         val current = state.activeWorldbookState
-        strictRevision("settings", kind, baseRevision, current.revision)?.let { return it }
         val nextActive = transform(current)
         val next = state.copy(activeWorldbookState = nextActive)
         return when (val persisted = persist(next)) {
@@ -852,15 +819,7 @@ class JvmSettingsRepository(
 
     private suspend fun persist(next: SettingsState): DomainResult<Unit> = try {
         val encoded = encodeSettings(next)
-        if (transactionRunner?.stage(store, KEY, encoded) != true) {
-            val previous = store.snapshotContents(setOf(KEY))
-            try {
-                store.put(KEY, encoded)
-            } catch (failure: Throwable) {
-                store.restoreContents(previous, setOf(KEY))
-                throw failure
-            }
-        }
+        if (transactionRunner?.stage(store, KEY, encoded) != true) store.put(KEY, encoded)
         state = next
         if (transactionRunner?.hasActiveTransaction() != true) publish()
         DomainResult.Ok(Unit)

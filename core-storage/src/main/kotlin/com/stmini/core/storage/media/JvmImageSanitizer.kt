@@ -4,7 +4,7 @@ import com.stmini.core.model.*
 import kotlinx.coroutines.CancellationException
 
 class JvmImageSanitizer(private val transcoder: ImagePlatformTranscoder) : ImageSanitizerPort {
-    companion object { const val MAX_OUTPUT_BYTES = 16 * 1024 * 1024; const val MAX_SOURCE_BYTES = 64 * 1024 * 1024; const val MAX_EDGE = 2048; const val MAX_PIXELS = 100_000_000L }
+    companion object { const val MAX_OUTPUT_BYTES = 16 * 1024 * 1024; const val MAX_SOURCE_BYTES = 64 * 1024 * 1024; const val MAX_EDGE = 2048 }
     override suspend fun sanitize(source: BoundedByteSource, fileName: String): DomainResult<SafeImageAttachment> {
         try {
             val bytes = source.readUpTo(MAX_SOURCE_BYTES.toLong()) ?: return invalid("image_source_too_large", "Image exceeds the source size limit")
@@ -17,7 +17,7 @@ class JvmImageSanitizer(private val transcoder: ImagePlatformTranscoder) : Image
             val converted = transcoder.decodeAndEncodeJpeg(bytes, MAX_EDGE, MAX_OUTPUT_BYTES, listOf(90, 75, 55))
             if (converted == null || converted.sizeBytes > MAX_OUTPUT_BYTES || converted.width !in 1..MAX_EDGE || converted.height !in 1..MAX_EDGE) return invalid("image_unsupported_or_too_large", "Image could not be safely converted")
             return DomainResult.Ok(converted)
-        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return invalid("image_unsupported_or_too_large", "Image could not be safely converted") }
+        } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { return invalid("image_unsupported_or_too_large", failure.message ?: "Image could not be safely converted") }
     }
     private fun invalid(code: String, message: String): DomainResult.Err = DomainResult.Err(DomainError.Validation(code, message))
 }

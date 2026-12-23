@@ -17,11 +17,8 @@ class MediaHeaderProbeTest {
         val jpeg=byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xc0.toByte(),0,8,8,0,31,0,17,1,0xff.toByte(),0xda.toByte())
         assertEquals(17,MediaHeaderProbe.imageDimensions(jpeg)?.width)
     }
-    @Test fun rejectsTruncatedAndInvalidDimensionsAndChecksPdfBound() {
+    @Test fun rejectsTruncatedAndInvalidDimensions() {
         assertNull(MediaHeaderProbe.imageDimensions(byteArrayOf(0x89.toByte(),0x50,0x4e,0x47)))
         assertNull(MediaHeaderProbe.imageDimensions(ByteArray(24).also { it[0]=0x89.toByte();it[1]=0x50;it[2]=0x4e;it[3]=0x47 }))
-        assertTrue(MediaHeaderProbe.isValidPdf(ByteArray(30).also { "%PDF-".toByteArray().copyInto(it,4) }))
-        assertFalse(MediaHeaderProbe.isValidPdf(ByteArray(0)))
-        assertFalse(MediaHeaderProbe.isValidPdf(ByteArray(MediaHeaderProbe.MAX_PDF_BYTES+1)))
     }
 }

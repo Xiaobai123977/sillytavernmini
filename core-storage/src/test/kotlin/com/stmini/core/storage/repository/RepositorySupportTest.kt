@@ -26,19 +26,14 @@ class RepositorySupportTest {
         store.put("first", "old".toByteArray())
         val flow = MutableStateFlow("old")
         val participant = object : JvmAssetTransactionRunner.Participant {
-            override fun snapshot(): Any = Pair(flow.value, store.snapshotContents())
-            @Suppress("UNCHECKED_CAST")
-            override fun restore(snapshot: Any) {
-                val saved = snapshot as Pair<String, Map<String, ByteArray>>
-                flow.value = saved.first
-                store.restoreContents(saved.second)
-            }
+            override fun snapshot(): Any = flow.value
+            override fun restore(snapshot: Any) { flow.value = snapshot as String }
         }
         val runner = JvmAssetTransactionRunner().also { it.register(participant) }
         val result = runner.inTransaction {
             flow.value = "changed"
-            store.put("first", "new".toByteArray())
-            store.put("second", "created".toByteArray())
+            runner.stage(store, "first", "new".toByteArray())
+            runner.stage(store, "second", "created".toByteArray())
             DomainResult.Err(DomainError.Validation("test", "rollback"))
         }
         assertTrue(result is DomainResult.Err)

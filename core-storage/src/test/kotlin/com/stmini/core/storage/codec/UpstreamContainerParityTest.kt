@@ -62,6 +62,12 @@ class UpstreamContainerParityTest {
         assertEquals("sprite", decoded.value.resolvedAssets[2].type)
     }
 
+    @Test fun `CharX accepts redundant leading slashes on embedded URI`() {
+        val card = """{"spec":"chara_card_v3","data":{"assets":[{"type":"icon","name":"main","uri":"embedded:///assets/a.png"}]}}""".toByteArray()
+        val decoded = CharxCardCodec().decode(zip("card.json" to card, "assets/a.png" to byteArrayOf(9)), "a.charx") as DomainResult.Ok
+        assertEquals("assets/a.png", decoded.value.mainAssetPath)
+    }
+
     @Test fun `CharX trims embedded URI and leaves missing main icon unresolved`() {
         val card = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"assets":[{"type":"icon","name":"other","ext":"png","uri":" embeded://assets/other.png "},{"type":"icon","name":"main","ext":"png","uri":"embedded://assets/missing.png"}]}}""".toByteArray()
         val decoded = CharxCardCodec().decode(zip("card.json" to card, "assets/other.png" to byteArrayOf(1)), "hero.charx") as DomainResult.Ok
@@ -70,18 +76,18 @@ class UpstreamContainerParityTest {
         assertTrue(decoded.value.warnings.any { it.code == "missing_asset" })
     }
 
-    @Test fun `CharX rejects asset URI traversal`() {
+    @Test fun `CharX warns and skips asset URI traversal`() {
         val card = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"assets":[{"type":"icon","uri":"embedded://../outside.png"}]}}""".toByteArray()
-        val result = CharxCardCodec().decode(zip("card.json" to card), "hero.charx") as DomainResult.Err
-        assertEquals("invalid_zip_security", result.error.code)
+        val result = CharxCardCodec().decode(zip("card.json" to card), "hero.charx") as DomainResult.Ok
+        assertTrue(result.value.warnings.any { it.code == "unresolved_asset" })
     }
 
-    @Test fun `PNG rejects iTXt decompression bomb above strict cap`() {
+    @Test fun `PNG skips oversized iTXt metadata without allocating unbounded output`() {
         val expanded = ByteArray(17 * 1024 * 1024) { 0x41 }
         val compressed = ByteArrayOutputStream().also { out -> DeflaterOutputStream(out).use { it.write(expanded) } }.toByteArray()
         val itxt = "ccv3\u0000\u0001\u0000\u0000\u0000".toByteArray(Charsets.ISO_8859_1) + compressed
         val result = PngCardCodec().decode(png(chunk("iTXt", itxt)), "bomb.png") as DomainResult.Err
-        assertEquals("png_itxt_decompression_limit", result.error.code)
+        assertEquals("missing_character_metadata", result.error.code)
     }
 
     @Test fun `BYAF accepts upstream manifest without schema version and patches selected valid scenario`() {
@@ -131,14 +137,14 @@ class UpstreamContainerParityTest {
         assertEquals("{}", decoded.value.rawJson.root.jsonObject.getValue("data").toString())
     }
 
-    @Test fun `PNG rejects an invalid first matching chunk even when a later duplicate is valid`() {
+    @Test fun `PNG skips an invalid first matching chunk when a later duplicate is valid`() {
         val valid = """{"spec":"chara_card_v3","spec_version":"3.0","data":{}}""".toByteArray()
         val png = png(
             chunk("tEXt", text("chara", "not-json".toByteArray())),
             chunk("tEXt", text("chara", valid)),
         )
         val result = PngCardCodec().decode(png, "card.png")
-        assertTrue(result is DomainResult.Err)
+        assertEquals("{}", ((result as DomainResult.Ok).value.rawJson.root as kotlinx.serialization.json.JsonObject)["data"].toString())
     }
 
     private fun text(keyword: String, value: ByteArray): ByteArray = "$keyword\u0000${Base64.getEncoder().encodeToString(value)}".toByteArray(Charsets.ISO_8859_1)

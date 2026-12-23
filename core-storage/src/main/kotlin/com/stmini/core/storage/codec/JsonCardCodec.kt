@@ -7,13 +7,14 @@ import kotlinx.serialization.json.Json
 
 class JsonCardCodec : CardCodec {
     override fun decode(bytes: ByteArray, fileName: String?): DomainResult<DecodedCard> = try {
-        val raw = bytes.copyOf()
+        val raw = bytes
         val doc = parseJsonDocument(raw)
-        val detected = tolerantSpecVersion(doc) ?: return validationError("invalid_card", CardValidator.lastValidationError ?: "invalid card")
+        if (doc.root !is kotlinx.serialization.json.JsonObject) return validationError("invalid_card", "card JSON must be an object")
+        val detected = tolerantSpecVersion(doc)
         DomainResult.Ok(DecodedCard(doc, raw, CardContainerFormat.JSON, detected, fileName))
     } catch (e: Exception) { validationError("invalid_json", e.message ?: "invalid JSON") }
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = DomainResult.Ok(
-        if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes.copyOf() else jsonBytes(card)
+        if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes else jsonBytes(card)
     )
 }

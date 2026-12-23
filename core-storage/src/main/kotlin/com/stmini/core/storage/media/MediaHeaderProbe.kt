@@ -3,7 +3,6 @@ package com.stmini.core.storage.media
 import com.stmini.core.model.ImageDimensions
 
 object MediaHeaderProbe {
-    const val MAX_PDF_BYTES = 64 * 1024 * 1024
     fun imageDimensions(b: ByteArray): ImageDimensions? {
         if (b.size < 10) return null
         fun u16(i: Int) = ((b[i].toInt() and 255) shl 8) or (b[i + 1].toInt() and 255)
@@ -32,7 +31,6 @@ object MediaHeaderProbe {
         }
         return null
     }
-    fun isValidPdf(bytes: ByteArray): Boolean = bytes.isNotEmpty() && bytes.size <= MAX_PDF_BYTES && bytes.copyOfRange(0, minOf(1024,bytes.size)).toString(Charsets.ISO_8859_1).contains("%PDF-")
     fun magicMime(bytes: ByteArray): String? = when {
         bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() -> "image/jpeg"
         bytes.size >= 8 && bytes.copyOfRange(0,8).contentEquals(byteArrayOf(137.toByte(),80,78,71,13,10,26,10)) -> "image/png"

@@ -17,12 +17,10 @@ internal fun <T> paginate(items: List<T>, page: PageRequest, key: (T) -> PageKey
             val parts = Json.parseToJsonElement(String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8)) as JsonArray
             require(parts.size == 2)
             PageKey(parts[0].jsonPrimitive.content.toLong(), parts[1].jsonPrimitive.content)
-        }.getOrElse { return DomainResult.Err(DomainError.Validation("invalid_cursor", "Invalid page cursor")) }
+        }.getOrNull()
     }
-    val remaining = if (cursorKey == null) sorted else sorted.dropWhile { item ->
-        val k = key(item)
-        !(k.updatedAt < cursorKey.updatedAt || (k.updatedAt == cursorKey.updatedAt && k.id > cursorKey.id))
-    }
+    val cursorIndex = cursorKey?.let { cursor -> sorted.indexOfFirst { key(it) == cursor } } ?: -1
+    val remaining = if (cursorIndex < 0) sorted else sorted.drop(cursorIndex + 1)
     val selected = remaining.take(page.limit)
     val more = remaining.size > selected.size
     val next = if (more && selected.isNotEmpty()) key(selected.last()).let {
@@ -31,6 +29,9 @@ internal fun <T> paginate(items: List<T>, page: PageRequest, key: (T) -> PageKey
     } else null
     return DomainResult.Ok(PageResult.of(selected, next, sorted.size))
 }
+
+internal fun applyPatchAtCurrentRevision(patch: FieldPatch, revision: Long, document: RawJsonDocument, kind: String, id: String) =
+    FieldPatch.of(revision, patch.ops).applyTo(RevisionedDocument(revision, document), kind, id)
 
 internal fun notFound(kind: String, id: String) = DomainResult.Err(DomainError.NotFound(kind, id, "$kind not found"))
 internal fun conflict(kind: String, id: String, field: String = "revision") = DomainResult.Err(DomainError.Conflict.of(kind, id, setOf(field), "Revision conflict"))
