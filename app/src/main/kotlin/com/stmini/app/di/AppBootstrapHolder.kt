@@ -35,8 +35,14 @@ sealed interface AppBootstrapState {
     data class Failed(val error: SafeBootstrapError) : AppBootstrapState
 }
 
-class AppBootstrapHolder(context: Context) {
-    private val appContext = context.applicationContext
+class AppBootstrapHolder private constructor(
+    context: Context?,
+    private val testInitializer: (suspend () -> StminiAppContainer)?,
+) {
+    constructor(context: Context) : this(context, null)
+    internal constructor(testInitializer: suspend () -> StminiAppContainer) : this(null, testInitializer)
+
+    private val appContext = context?.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val stateMutable = MutableStateFlow<AppBootstrapState>(AppBootstrapState.Loading)
@@ -47,18 +53,23 @@ class AppBootstrapHolder(context: Context) {
         started = true
         scope.launch {
             try {
-                val coordination = Mutex()
-                val secret = AndroidKeystoreSecretStore(File(appContext.filesDir,"secrets"), secretTransactionMutex=coordination)
-                secret.initialize()
-                val clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() }
-                val blob = RecoverableBlobStore(File(appContext.filesDir,"storage"),clock)
-                blob.recoverOnStartup()
-                val repository = PersistentAiConfigRepository(secret,secret,blob,coordination)
-                when(val recovered=repository.recoverOnStartup()) {
-                    is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(recovered.error))
-                    is DomainResult.Ok -> {
-                        secret.cleanupOldAliases()
-                        stateMutable.value = AppBootstrapState.Ready(StminiAppContainer(appContext.filesDir,secretStoreOverride=secret,blobStoreOverride=blob,aiConfigRepositoryOverride=repository))
+                if (testInitializer != null) {
+                    stateMutable.value = AppBootstrapState.Ready(testInitializer.invoke())
+                } else {
+                    val context = requireNotNull(appContext)
+                    val coordination = Mutex()
+                    val secret = AndroidKeystoreSecretStore(File(context.filesDir,"secrets"), secretTransactionMutex=coordination)
+                    secret.initialize()
+                    val clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() }
+                    val blob = RecoverableBlobStore(File(context.filesDir,"storage"),clock)
+                    blob.recoverOnStartup()
+                    val repository = PersistentAiConfigRepository(secret,secret,blob,coordination)
+                    when(val recovered=repository.recoverOnStartup()) {
+                        is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(recovered.error))
+                        is DomainResult.Ok -> {
+                            secret.cleanupOldAliases()
+                            stateMutable.value = AppBootstrapState.Ready(StminiAppContainer(context.filesDir,secretStoreOverride=secret,blobStoreOverride=blob,aiConfigRepositoryOverride=repository))
+                        }
                     }
                 }
             } catch (failure: Throwable) { stateMutable.value=AppBootstrapState.Failed(SafeBootstrapError.from(failure)) }

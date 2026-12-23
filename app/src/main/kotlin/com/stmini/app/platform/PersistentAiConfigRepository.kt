@@ -34,26 +34,28 @@ class PersistentAiConfigRepository(
     suspend fun recoverOnStartup(): DomainResult<Unit> = withContext(ioDispatcher) { lock.withLock {
         try {
             val journal = blobStore.read(journalKey)?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
-            if (journal?.get("state")?.jsonPrimitive?.content == "PENDING") {
+            val journalState = journal?.get("state")?.jsonPrimitive?.content
+            if (journal != null && journalState == "PENDING") {
                 val tx = journal.getValue("txId").jsonPrimitive.content
                 val old = journal.getValue("old").jsonPrimitive.content
                 val next = journal.getValue("new").jsonPrimitive.content
                 val current = blobStore.read(snapshotKey)?.decodeToString()
                 if (current == next) {
                     journal.getValue("deleteRefs").jsonArray.forEach { secretStore.delete(it.jsonPrimitive.content) }
-                    blobStore.remove(journalKey)
+                    writeJournalState(journal, "COMMITTED")
                 } else {
                     val backup = backupStore.restoreEncryptedBackup(tx)
                     backup.forEach { (ref, secret) -> if (secret == null) secretStore.delete(ref) else secretStore.put(ref, secret) }
                     journal.getValue("addedRefs").jsonArray.forEach { secretStore.delete(it.jsonPrimitive.content) }
                     if (old.isNotEmpty()) blobStore.put(snapshotKey, old.toByteArray()) else blobStore.remove(snapshotKey)
-                    blobStore.remove(journalKey)
+                    writeJournalState(journal, "ORPHANED")
                 }
                 backupStore.deleteEncryptedBackup(tx)
+            } else if (journal != null && (journalState == "COMMITTED" || journalState == "ORPHANED")) {
+                backupStore.deleteEncryptedBackup(journal.getValue("txId").jsonPrimitive.content)
             }
-            val journalKeys = blobStore.read(journalKey)
-            val backupIds = backupStore.listBackupIds()
-            if (journalKeys == null) backupIds.forEach { backupStore.deleteEncryptedBackup(it) }
+            val referencedTx = journal?.get("txId")?.jsonPrimitive?.content
+            backupStore.listBackupIds().filterNot { it == referencedTx }.forEach { backupStore.deleteEncryptedBackup(it) }
             val raw = blobStore.read(snapshotKey)
             if (raw != null) {
                 val root = json.parseToJsonElement(raw.decodeToString()).jsonObject
@@ -118,6 +120,10 @@ class PersistentAiConfigRepository(
 
     private suspend fun commit(providers: List<AiProviderConfig>, pools: List<AiPoolEntry>, routing: AiRoutingConfig, updates: Map<String, SecretUpdate>, deletes: Set<String>) = backupStore.inSecretTransaction {
         val sensitive = linkedMapOf<String, JsonObject>()
+        val previousSensitive = blobStore.read(snapshotKey)?.let { bytes ->
+            runCatching { json.parseToJsonElement(bytes.decodeToString()).jsonObject["sensitiveHeaders"]?.jsonObject ?: JsonObject(emptyMap()) }
+                .getOrDefault(JsonObject(emptyMap()))
+        } ?: JsonObject(emptyMap())
         val cleanProviders = providers.map { p ->
             val secretHeaders = linkedMapOf<String, String>()
             val clean = p.defaultHeaders.filter { (name, value) ->
@@ -125,6 +131,9 @@ class PersistentAiConfigRepository(
             }
             val refs = linkedMapOf<String, JsonPrimitive>()
             secretHeaders.forEach { (name, value) -> val ref="header:${p.id.value}:${name.lowercase()}"; updatesRef(ref, value); refs[name] = JsonPrimitive(ref) }
+            if (refs.isEmpty()) {
+                previousSensitive[p.id.value]?.jsonObject?.forEach { (name, ref) -> refs[name] = ref.jsonPrimitive }
+            }
             sensitive[p.id.value] = JsonObject(refs)
             AiProviderConfig.of(p.id,p.name,p.kind,p.baseUrl,p.apiWireMode,clean,p.additionalSensitiveHeaderNames,p.secretRef,p.hasApiKey,p.enabled,p.updatedAtEpochMs)
         }
@@ -141,10 +150,22 @@ class PersistentAiConfigRepository(
         effectiveUpdates.forEach { (ref, update) -> when(update) { SecretUpdate.Keep -> Unit; SecretUpdate.Clear -> Unit; is SecretUpdate.Set -> secretStore.put(ref, update.secret) } }
         blobStore.put(snapshotKey,payload.toByteArray())
         effectiveDeletes.forEach { secretStore.delete(it) }
-        blobStore.remove(journalKey); backupStore.deleteEncryptedBackup(tx)
+        writeJournalState(buildJsonObject {
+            put("txId", tx)
+            put("state", "COMMITTED")
+            put("old", oldBytes?.decodeToString().orEmpty())
+            put("new", payload)
+            put("addedRefs", JsonArray(added.map(::JsonPrimitive)))
+            put("deleteRefs", JsonArray(effectiveDeletes.map(::JsonPrimitive)))
+        }, "COMMITTED")
+        backupStore.deleteEncryptedBackup(tx)
         providersState.value = cleanProviders.map { it.copyFlags(secretStore.has(it.secretRef)) }
         poolsState.value = pools.map { it.copyFlags(it.overrideSecretRef?.let { ref -> secretStore.has(ref) } ?: false) }; routingState.value = routing
     }
+    private fun writeJournalState(journal: JsonObject, state: String) {
+        blobStore.put(journalKey, JsonObject(journal + ("state" to JsonPrimitive(state))).toString().toByteArray())
+    }
+
     private fun updatesRef(ref: String, value: String) { pendingHeaderUpdates[ref] = SecretUpdate.Set(SecretMaterial.of(value)) }
     private val pendingHeaderUpdates = mutableMapOf<String, SecretUpdate>()
     private fun snapshot(providers: List<AiProviderConfig>, pools: List<AiPoolEntry>, routing: AiRoutingConfig, sensitive: Map<String,JsonObject>): String = buildJsonObject {

@@ -21,12 +21,22 @@ class AndroidPlatformPersistenceTest {
         } finally { directory.deleteRecursively() }
     } }
 
-    @Test fun saf_sink_enforces_limit_before_provider_write() = runBlocking { withTimeout(10_000) {
+    @Test fun saf_content_resolver_file_uri_round_trip_and_limit() = runBlocking { withTimeout(10_000) {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val resolver=context.contentResolver
-        val uri=Uri.parse("content://com.stmini.test/nonexistent")
-        val sink=SafByteSink(context,resolver,uri,4)
-        try { sink.write(ByteArray(5)); throw AssertionError("Expected bounded write failure") }
-        catch (failure: SafIoException) { assertEquals("file_too_large",failure.code) }
+        val sourceFile=File(context.cacheDir,"saf-source-${System.nanoTime()}.PNG").apply { writeBytes("real content".toByteArray()) }
+        val destinationFile=File(context.cacheDir,"saf-destination-${System.nanoTime()}.bin")
+        try {
+            val source=SafByteSource(resolver,Uri.fromFile(sourceFile),maxBytes=32)
+            val (bytes,name)=source.readNamed()
+            assertEquals("real content",bytes.toString(Charsets.UTF_8))
+            assertEquals("imported_asset.bin",name)
+            SafByteSink(context,resolver,Uri.fromFile(destinationFile),maxBytes=32).write(bytes)
+            assertEquals("real content",destinationFile.readText())
+            try {
+                SafByteSink(context,resolver,Uri.fromFile(destinationFile),maxBytes=4).write(bytes)
+                throw AssertionError("Expected bounded write failure")
+            } catch (failure: SafIoException) { assertEquals("file_too_large",failure.code) }
+        } finally { sourceFile.delete(); destinationFile.delete() }
     } }
 }

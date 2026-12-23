@@ -1,0 +1,265 @@
+package com.stmini.app.platform
+
+import com.stmini.app.di.AppBootstrapHolder
+import com.stmini.app.di.AppBootstrapState
+import com.stmini.app.di.SafeBootstrapError
+import com.stmini.app.di.StminiAppContainer
+import com.stmini.core.model.AiPoolEntry
+import com.stmini.core.model.AiProviderConfig
+import com.stmini.core.model.AiRoutingConfig
+import com.stmini.core.model.Clock
+import com.stmini.core.model.DomainError
+import com.stmini.core.model.DomainResult
+import com.stmini.core.model.OpenAiWireMode
+import com.stmini.core.model.OptionalField
+import com.stmini.core.model.PoolEntryId
+import com.stmini.core.model.ProviderId
+import com.stmini.core.model.ProviderKind
+import com.stmini.core.model.SamplingConfig
+import com.stmini.core.model.SecretMaterial
+import com.stmini.core.model.SecretUpdate
+import com.stmini.core.storage.store.RecoverableBlobStore
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.Mutex
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+class PersistentAiConfigRepositoryTest {
+    private class TestCipher(val threads: MutableList<String> = mutableListOf()) : SecretCipher {
+        private val keys = mutableMapOf<Int, ByteArray>()
+        override fun createKey(aliasVersion: Int) { keys.putIfAbsent(aliasVersion, ByteArray(32) { (it + aliasVersion).toByte() }) }
+        override fun deleteKey(aliasVersion: Int) { keys.remove(aliasVersion) }
+        override fun encrypt(aliasVersion: Int, iv: ByteArray, aad: ByteArray, plaintext: ByteArray): ByteArray = crypt(javax.crypto.Cipher.ENCRYPT_MODE, aliasVersion, iv, aad, plaintext)
+        override fun decrypt(aliasVersion: Int, iv: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray = crypt(javax.crypto.Cipher.DECRYPT_MODE, aliasVersion, iv, aad, ciphertext)
+        private fun crypt(mode: Int, version: Int, iv: ByteArray, aad: ByteArray, input: ByteArray): ByteArray {
+            threads += Thread.currentThread().name
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(mode, javax.crypto.spec.SecretKeySpec(keys[version] ?: error("missing key"), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+            cipher.updateAAD(aad)
+            return cipher.doFinal(input)
+        }
+    }
+
+    private data class Fixture(
+        val root: File,
+        val cipher: TestCipher,
+        val secret: AndroidKeystoreSecretStore,
+        val blob: RecoverableBlobStore,
+        val repository: PersistentAiConfigRepository,
+    )
+
+    private suspend fun fixture(ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO): Fixture {
+        val root = Files.createTempDirectory("ai-config-test").toFile()
+        val cipher = TestCipher()
+        val mutex = Mutex()
+        val secret = AndroidKeystoreSecretStore(File(root, "secrets"), cipher, mutex)
+        secret.initialize()
+        val blob = RecoverableBlobStore(File(root, "storage"), object : Clock { override fun nowEpochMs() = System.currentTimeMillis() })
+        val repository = PersistentAiConfigRepository(secret, secret, blob, mutex, ioDispatcher)
+        return Fixture(root, cipher, secret, blob, repository)
+    }
+
+    private fun provider(headers: Map<String, String> = emptyMap()) = AiProviderConfig.of(
+        id = ProviderId("provider-1"), name = "Provider", kind = ProviderKind.OPENAI_COMPATIBLE,
+        baseUrl = "https://API.Example.test/v1", apiWireMode = OpenAiWireMode.RESPONSES,
+        defaultHeaders = headers, additionalSensitiveHeaderNames = setOf("x-custom-secret"),
+        secretRef = "provider-secret", hasApiKey = false, enabled = false, updatedAtEpochMs = 123456L,
+    )
+
+    @Test
+    fun `all schema fields and optional states survive snapshot reload`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            val configured = provider(mapOf("User-Agent" to "stmini", "Authorization" to "Bearer header", "X-Custom-Secret" to "custom-header"))
+            val saved = f.repository.saveProvider(configured, SecretUpdate.Set(SecretMaterial.of("api-key")))
+            assertTrue(saved is DomainResult.Ok)
+            val unsetPool = AiPoolEntry.of(PoolEntryId("pool-unset"), ProviderId("provider-1"), "model-unset", "Unset", 7, 3, false, "override-unset", false, SamplingConfig.of(0.2, 0.8, 40, 2048, -0.1, 0.3, OptionalField.Unset))
+            val explicitPool = AiPoolEntry.of(PoolEntryId("pool-explicit"), ProviderId("provider-1"), "model-explicit", "Explicit", 8, 2, true, "override-explicit", false, SamplingConfig.of(stopSequences = OptionalField.Explicit.ofList(emptyList())))
+            assertTrue(f.repository.savePoolEntry(unsetPool, SecretUpdate.Set(SecretMaterial.of("override-one"))) is DomainResult.Ok)
+            assertTrue(f.repository.savePoolEntry(explicitPool, SecretUpdate.Set(SecretMaterial.of("override-two"))) is DomainResult.Ok)
+            val routing = AiRoutingConfig(false, 0, 0, 1, 2)
+            assertTrue(f.repository.updateRoutingConfig(routing) is DomainResult.Ok)
+            val raw = f.blob.read("ai_config_snapshot")!!.decodeToString()
+            assertFalse(raw.contains("Bearer header"))
+            assertFalse(raw.contains("custom-header"))
+
+            val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(reloaded.recoverOnStartup() is DomainResult.Ok)
+            val restored = reloaded.providers.value.single()
+            assertEquals("Provider", restored.name)
+            assertEquals(ProviderKind.OPENAI_COMPATIBLE, restored.kind)
+            assertEquals("https://api.example.test/v1", restored.baseUrl)
+            assertEquals(OpenAiWireMode.RESPONSES, restored.apiWireMode)
+            assertEquals(mapOf("User-Agent" to "stmini", "Authorization" to "Bearer header", "X-Custom-Secret" to "custom-header"), restored.defaultHeaders)
+            assertEquals(setOf("x-custom-secret"), restored.additionalSensitiveHeaderNames)
+            assertEquals("provider-secret", restored.secretRef)
+            assertTrue(restored.hasApiKey)
+            assertFalse(restored.enabled)
+            assertEquals(123456L, restored.updatedAtEpochMs)
+            assertEquals(routing, reloaded.routingConfig.value)
+            val pools = reloaded.poolEntries.value.associateBy { it.id.value }
+            assertTrue(pools.getValue("pool-unset").sampling.stopSequences is OptionalField.Unset)
+            val explicit = pools.getValue("pool-explicit").sampling.stopSequences
+            assertTrue(explicit is OptionalField.Explicit)
+            assertTrue((explicit as OptionalField.Explicit).value.isEmpty())
+            assertTrue(pools.getValue("pool-unset").hasOverrideApiKey)
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `invalid routing values are rejected and sensitive header loss fails closed`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.updateRoutingConfig(AiRoutingConfig(connectTimeoutMs = 0)) is DomainResult.Err)
+            assertTrue(f.repository.saveProvider(provider(mapOf("Authorization" to "Bearer x")), SecretUpdate.Set(SecretMaterial.of("key"))) is DomainResult.Ok)
+            f.secret.delete("header:provider-1:authorization")
+            val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            val result = reloaded.recoverOnStartup()
+            assertEquals("missing_sensitive_header", (result as DomainResult.Err).error.code)
+            assertTrue(reloaded.providers.value.isEmpty())
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `pending overwrite and clear restore the old secret and retain orphaned journal state`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("old-key"))) is DomainResult.Ok)
+            val oldSnapshot = f.blob.read("ai_config_snapshot")!!.decodeToString()
+            suspend fun crash(tx: String, update: suspend () -> Unit) {
+                f.secret.writeEncryptedBackup(tx, setOf("provider-secret"))
+                update()
+                f.blob.put("ai_config_tx_journal", journal(tx, oldSnapshot, "new-snapshot", emptyList(), emptyList()).toString().toByteArray())
+                val recovered = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex).recoverOnStartup()
+                assertTrue(recovered is DomainResult.Ok)
+                assertEquals("old-key", f.secret.get("provider-secret")!!.unsafeReveal())
+                assertEquals("ORPHANED", Json.parseToJsonElement(f.blob.read("ai_config_tx_journal")!!.decodeToString()).jsonObject.getValue("state").jsonPrimitive.content)
+                assertTrue(f.secret.listBackupIds().isEmpty())
+            }
+            crash("overwrite-tx") { f.secret.put("provider-secret", SecretMaterial.of("new-key")) }
+            crash("clear-tx") { f.secret.delete("provider-secret") }
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `force detach recovery replays deletion and commits before backup cleanup`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            assertTrue(f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("provider-key"))) is DomainResult.Ok)
+            val pool = AiPoolEntry.of(PoolEntryId("pool"), ProviderId("provider-1"), "model", "Pool", 1, overrideSecretRef = "override")
+            assertTrue(f.repository.savePoolEntry(pool, SecretUpdate.Set(SecretMaterial.of("override-key"))) is DomainResult.Ok)
+            val oldSnapshot = f.blob.read("ai_config_snapshot")!!.decodeToString()
+            val oldRoot = Json.parseToJsonElement(oldSnapshot).jsonObject
+            val newSnapshot = JsonObject(oldRoot + ("providers" to JsonArray(emptyList())) + ("poolEntries" to JsonArray(emptyList()))).toString()
+            f.secret.writeEncryptedBackup("detach-tx", setOf("provider-secret", "override"))
+            f.blob.put("ai_config_snapshot", newSnapshot.toByteArray())
+            f.blob.put("ai_config_tx_journal", journal("detach-tx", oldSnapshot, newSnapshot, emptyList(), listOf("provider-secret", "override")).toString().toByteArray())
+            val reloaded = PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex)
+            assertTrue(reloaded.recoverOnStartup() is DomainResult.Ok)
+            assertFalse(f.secret.has("provider-secret"))
+            assertFalse(f.secret.has("override"))
+            assertTrue(reloaded.providers.value.isEmpty())
+            assertEquals("COMMITTED", Json.parseToJsonElement(f.blob.read("ai_config_tx_journal")!!.decodeToString()).jsonObject.getValue("state").jsonPrimitive.content)
+            assertTrue(f.secret.listBackupIds().isEmpty())
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `orphan backup without a journal is cleaned on startup`() = runBlocking { withTimeout(10_000) {
+        val f = fixture()
+        try {
+            f.secret.writeEncryptedBackup("orphan-tx", setOf("missing-ref"))
+            assertTrue(f.secret.listBackupIds().contains("orphan-tx"))
+            assertTrue(PersistentAiConfigRepository(f.secret, f.secret, f.blob, f.secret.secretTransactionMutex).recoverOnStartup() is DomainResult.Ok)
+            assertTrue(f.secret.listBackupIds().isEmpty())
+        } finally { f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `saveProvider moves blocking work away from restricted caller dispatcher`() = runBlocking { withTimeout(10_000) {
+        val io = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "platform-io") }.asCoroutineDispatcher()
+        val caller = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "restricted-caller") }.asCoroutineDispatcher()
+        val f = fixture(io)
+        try {
+            val result = withContext(caller) { f.repository.saveProvider(provider(), SecretUpdate.Set(SecretMaterial.of("thread-secret"))) }
+            assertTrue(result is DomainResult.Ok)
+            assertTrue(f.cipher.threads.isNotEmpty())
+            assertTrue(f.cipher.threads.none { it == "restricted-caller" })
+        } finally { caller.close(); io.close(); f.root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `container shares repository state flow and bootstrap initializes once`() = runBlocking { withTimeout(10_000) {
+        val root = Files.createTempDirectory("container-test").toFile()
+        try {
+            val f = fixture()
+            val container = StminiAppContainer(root, secretStoreOverride = f.secret, blobStoreOverride = f.blob, aiConfigRepositoryOverride = f.repository)
+            assertSame(f.repository.providers, container.aiGatewayFacade.providers)
+            val calls = AtomicInteger()
+            val holder = AppBootstrapHolder {
+                calls.incrementAndGet()
+                StminiAppContainer(root)
+            }
+            holder.initializeOnce()
+            holder.initializeOnce()
+            holder.bootstrapState.first { it is AppBootstrapState.Ready }
+            assertEquals(1, calls.get())
+            val safe = SafeBootstrapError.from(DomainError.IntegrityFailed("secret_store_corrupted", "api-key=top-secret path=/data/user/0/com.stmini/files/secrets"))
+            assertFalse(safe.summary.contains("top-secret"))
+            assertFalse(safe.summary.contains("/data/user/0"))
+            assertFalse(safe.recoveryHint.contains("top-secret"))
+        } finally { root.deleteRecursively() }
+        Unit
+    } }
+
+    @Test
+    fun `SAF coordinator preserves codec errors and applies error priority`() = runBlocking { withTimeout(10_000) {
+        val coordinator = SafAssetTransferCoordinator()
+        assertEquals("file_too_large", ((coordinator.transfer<Nothing> { throw SafIoException("file_too_large", "secret") } as DomainResult.Err).error).code)
+        assertEquals("saf_open_failed", ((coordinator.transfer<Nothing> { throw SafIoException("saf_open_failed", "secret") } as DomainResult.Err).error).code)
+        assertEquals("saf_io_failed", ((coordinator.transfer<Nothing> { throw SafIoException("other", "secret") } as DomainResult.Err).error).code)
+        val codec = DomainResult.Err(DomainError.Validation("codec_invalid", "codec rejected document"))
+        assertSame(codec, coordinator.transfer { codec })
+        assertEquals("saf_permission_denied", ((coordinator.transfer<Nothing> { throw SecurityException("secret") } as DomainResult.Err).error).code)
+        assertEquals("evil.png", sanitizeSafDisplayName("/../evil.PNG"))
+        assertEquals("imported_asset.bin", sanitizeSafDisplayName("..\\.."))
+        assertEquals("imported_asset.bin", sanitizeSafDisplayName(""))
+        Unit
+    } }
+
+    private fun journal(tx: String, old: String, next: String, added: List<String>, deletes: List<String>) = buildJsonObject {
+        put("txId", JsonPrimitive(tx))
+        put("state", JsonPrimitive("PENDING"))
+        put("old", JsonPrimitive(old))
+        put("new", JsonPrimitive(next))
+        put("addedRefs", JsonArray(added.map(::JsonPrimitive)))
+        put("deleteRefs", JsonArray(deletes.map(::JsonPrimitive)))
+    }
+}

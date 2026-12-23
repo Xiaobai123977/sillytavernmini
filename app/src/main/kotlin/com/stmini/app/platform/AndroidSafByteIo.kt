@@ -22,7 +22,7 @@ class SafByteSource(private val resolver: ContentResolver, private val uri: Uri,
         private set
     suspend fun readNamed(): Pair<ByteArray,String> { val bytes=readAll(); return bytes to displayName }
     override suspend fun readAll(): ByteArray = withContext(Dispatchers.IO) {
-        displayName = safeName(queryName())
+        displayName = sanitizeSafDisplayName(queryName())
         try {
             resolver.openAssetFileDescriptor(uri,"r")?.use { descriptor -> if(descriptor.length > maxBytes) throw SafIoException("file_too_large","Selected file exceeds the supported size") }
             val input = resolver.openInputStream(uri) ?: throw SafIoException("saf_open_failed","Selected file could not be opened")
@@ -34,12 +34,14 @@ class SafByteSource(private val resolver: ContentResolver, private val uri: Uri,
         } catch (e: SafIoException) { throw e } catch (e: SecurityException) { throw e } catch (_: IOException) { throw SafIoException("saf_io_failed","Selected file could not be read") }
     }
     private fun queryName(): String? = try { resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c: Cursor -> if(c.moveToFirst()) c.getString(0) else null } } catch (_: Exception) { null }
-    private fun safeName(value: String?): String {
-        val raw=value.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace("..","").filter { it.isLetterOrDigit() || it in "._- " }.trim()
-        if(raw.isBlank()) return "imported_asset.bin"
-        val dot=raw.lastIndexOf('.'); return if(dot>0) raw.substring(0,dot)+raw.substring(dot).lowercase() else raw
-    }
     companion object { const val DEFAULT_MAX_BYTES=32L*1024*1024 }
+}
+
+fun sanitizeSafDisplayName(value: String?): String {
+    val raw=value.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace("..","").filter { it.isLetterOrDigit() || it in "._- " }.trim()
+    if(raw.isBlank()) return "imported_asset.bin"
+    val dot=raw.lastIndexOf('.')
+    return if(dot>0) raw.substring(0,dot)+raw.substring(dot).lowercase() else raw
 }
 
 class SafByteSink(private val context: Context, private val resolver: ContentResolver, private val uri: Uri, private val maxBytes: Long = SafByteSource.DEFAULT_MAX_BYTES) : ByteSink {
