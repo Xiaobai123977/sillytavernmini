@@ -3,6 +3,9 @@ package com.stmini.app.di
 import android.content.Context
 import android.util.Log
 import android.webkit.WebView
+import com.stmini.app.platform.PersistentAiConfigRepository
+import com.stmini.app.platform.AndroidKeystoreSecretStore
+import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.app.webview.BlobUrlRegistry
 import com.stmini.app.webview.HeightReportTracker
 import com.stmini.app.webview.NativeFrameSession
@@ -19,7 +22,6 @@ import com.stmini.core.runtime.tavernhelper.*
 import com.stmini.core.runtime.xiaobaix.*
 import com.stmini.core.storage.memory.*
 import com.stmini.core.storage.repository.*
-import com.stmini.core.storage.store.RecoverableBlobStore
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -31,10 +33,13 @@ class StminiAppContainer(
     modelConfigResolverOverride: ModelConfigResolver? = null,
     llmClientOverride: LlmClient? = null,
     privateRequestFilterOverride: PrivateRequestFilter? = null,
+    secretStoreOverride: SecretStore? = null,
+    blobStoreOverride: RecoverableBlobStore? = null,
+    aiConfigRepositoryOverride: AiConfigRepository? = null,
 ) {
     private val clock = SystemClock
     private val ids = UuidIdGenerator
-    val blobStore = RecoverableBlobStore(File(filesDirectory, "storage"), clock)
+    val blobStore = blobStoreOverride ?: RecoverableBlobStore(File(filesDirectory, "storage"), clock)
     val assetTransactionRunner = JvmAssetTransactionRunner()
     val characterRepository: CharacterRepository = JvmCharacterRepository(blobStore, clock, ids, transactionRunner = assetTransactionRunner)
     val worldbookRepository: WorldbookRepository = JvmWorldbookRepository(blobStore, clock, ids, assetTransactionRunner)
@@ -45,8 +50,8 @@ class StminiAppContainer(
     val groupRepository: GroupRepository = JvmGroupRepository(blobStore, clock, ids, assetTransactionRunner)
     val chatRepository: ChatRepository = JvmChatRepository(blobStore, clock, ids, assetTransactionRunner)
     val settingsRepository: SettingsRepository = JvmSettingsRepository(blobStore, assetTransactionRunner)
-    val secretStore: SecretStore = InMemorySecretStore()
-    val aiConfigRepository: AiConfigRepository = JvmAiConfigRepository(secretStore)
+    val secretStore: SecretStore = secretStoreOverride ?: InMemorySecretStore()
+    val aiConfigRepository: AiConfigRepository = aiConfigRepositoryOverride ?: JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
     val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock)
     val privateRequestFilter = privateRequestFilterOverride ?: PrivateRequestFilter()
