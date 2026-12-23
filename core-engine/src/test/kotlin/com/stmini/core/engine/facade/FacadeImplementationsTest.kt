@@ -21,6 +21,8 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -427,6 +429,7 @@ class FacadeImplementationsTest {
         val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default), memoryHook = hook)
         val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
         val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        yield()
         assertTrue(facade.sendUserMessage(session.summary.id, "Hello", "memory-err") is DomainResult.Ok)
         withTimeout(5000) { completed.await() }
         val stored = (chats.get(session.summary.id) as DomainResult.Ok).value
@@ -529,6 +532,7 @@ class FacadeImplementationsTest {
             val seeded = ChatSessionSnapshot.of(session.summary, listOf(systemOne, userTurn, systemTwo), session.activePersonaId, session.boundWorldbookIds, session.integritySlug, session.chatMetadata)
             assertTrue(chats.save(seeded, session.summary.revision) is DomainResult.Ok)
             val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+            yield()
             facade.sendUserMessage(session.summary.id, "provider path", "provider-$kind")
             withTimeout(5000) { completed.await() }
             val request = client.lastRequest!!
@@ -688,4 +692,66 @@ private class TestPersonaRepository : PersonaRepository {
     override suspend fun create(name: String) = DomainResult.Err(DomainError.Validation("unused", "unused"))
     override suspend fun patch(id: PersonaId, patch: FieldPatch) = DomainResult.Err(DomainError.NotFound("persona", id.value, "missing"))
     override suspend fun delete(id: PersonaId) = DomainResult.Ok(Unit)
+}
+
+private class TestMediaAttachmentStore : MediaAttachmentStore {
+    val values = linkedMapOf<String, ByteArray>()
+    var gets = 0
+    override suspend fun put(attachmentId: String, bytes: ByteArray): DomainResult<Unit> { values[attachmentId] = bytes.copyOf(); return DomainResult.Ok(Unit) }
+    override suspend fun get(attachmentId: String): DomainResult<ByteArray?> { gets++; return DomainResult.Ok(values[attachmentId]?.copyOf()) }
+    override suspend fun delete(attachmentId: String): DomainResult<Unit> { values.remove(attachmentId); return DomainResult.Ok(Unit) }
+}
+
+class ChatAttachmentE2ETest {
+    private fun makeCharacter(): CharacterDetail {
+        val id = CharacterId("attachment-character")
+        val summary = CharacterSummary.of(id, "Ada", "creator", emptyList(), CardContainerFormat.JSON, CardSpecVersion.V3, true, false, 0, 0)
+        return CharacterDetail.of(summary, "", "", "", "", emptyList(), "", "", "", null, RawJsonDocument.empty())
+    }
+
+    @Test fun `attachments persist references survive reopen regenerate and branch-safe cleanup`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val store = TestMediaAttachmentStore()
+        val character = makeCharacter()
+        val facade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(), chats, TestSettings(), TestResolver(), llm, TestClock, TestIds(), CoroutineScope(Dispatchers.Default), mediaAttachmentStore = store)
+        val session = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val pending = listOf(
+            PendingUserAttachment.of(AttachmentKind.DOCUMENT_TEXT, "text/plain", "notes.txt", extractedText = "private extracted text"),
+            PendingUserAttachment.of(AttachmentKind.IMAGE, "image/jpeg", "image.jpg", byteArrayOf(4, 5), width = 10, height = 20),
+            PendingUserAttachment.of(AttachmentKind.PDF, "application/pdf", "doc.pdf", byteArrayOf(37, 80, 68, 70, 45, 1)),
+        )
+        val completed = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        val sent = facade.sendUserMessage(session.summary.id, "Question", "attach-e2e", pending) as DomainResult.Ok
+        withTimeout(5000) { completed.await() }
+        val message = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.first { it.id == sent.value }
+        assertTrue(message.text.contains("[Attachment: notes.txt]\nprivate extracted text"))
+        assertEquals(2, message.extra.root.jsonObject["stmini_attachments"]!!.jsonArray.size)
+        assertEquals(2, store.values.size)
+        assertEquals(0, store.gets)
+        assertTrue(facade.openSession(session.summary.id) is DomainResult.Ok)
+        assertTrue(llm.lastRequest!!.messages.any { it.attachments.size == 2 && it.attachments.all { part -> part.attachmentId != null && part.base64Data == null } })
+        val assistant = (chats.get(session.summary.id) as DomainResult.Ok).value.messages.last { it.role == "assistant" }
+        val regenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.regenerate(session.summary.id, assistant.id) is DomainResult.Ok)
+        withTimeout(5000) { regenerated.await() }
+        assertTrue(llm.lastRequest!!.messages.any { it.attachments.size == 2 })
+        assertEquals(0, store.gets)
+        val branch = (facade.forkBranch(session.summary.id, sent.value, "shared") as DomainResult.Ok).value
+        assertTrue(facade.deleteMessage(session.summary.id, sent.value) is DomainResult.Ok)
+        assertEquals(2, store.values.size)
+        assertTrue(facade.deleteSession(branch.summary.id) is DomainResult.Ok)
+        assertTrue(store.values.isEmpty())
+
+        val oldUser = ChatMessage.of(MessageId("legacy-user"), "user", "You", null, "old", listOf("old"), 0, false, 0, RawJsonDocument.fromJsonObject(buildJsonObject { put("clientMessageId", JsonPrimitive("legacy-client")); put("futureField", JsonPrimitive("kept")) }))
+        val oldAssistant = ChatMessage.of(MessageId("legacy-assistant"), "assistant", "Ada", null, "answer", listOf("answer"), 0, false, 0, RawJsonDocument.empty())
+        val legacyId = ChatId("legacy-chat")
+        val legacySession = ChatSessionSnapshot.of(session.summary.copy(id = legacyId, messageCount = 2, revision = 0), listOf(oldUser, oldAssistant), null, emptyList())
+        assertTrue(chats.save(legacySession, null) is DomainResult.Ok)
+        val legacyRegenerated = async { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.regenerate(legacyId, null) is DomainResult.Ok)
+        withTimeout(5000) { legacyRegenerated.await() }
+        assertTrue(llm.lastRequest!!.messages.none { it.attachments.isNotEmpty() })
+        assertEquals("kept", ((chats.get(legacyId) as DomainResult.Ok).value.messages.first().extra.root as JsonObject)["futureField"]?.jsonPrimitive?.content)
+    }
 }

@@ -19,7 +19,7 @@ data class PromptInputs(
 )
 data class AssembledPrompt(val messages: List<PromptMessage>, val systemPrompt: String, val tokenCount: Int, val trimmedHistoryMessages: Int) {
     fun toLlmMessages(): List<LlmMessage> = messages.map { message ->
-        LlmMessage(message.role, if (message.content is JsonPrimitive && message.content.isString) message.content.content else message.content.toString(), message.name)
+        LlmMessage(message.role, if (message.content is JsonPrimitive && message.content.isString) message.content.content else message.content.toString(), message.name, message.attachments)
     }
 }
 

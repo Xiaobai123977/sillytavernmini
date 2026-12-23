@@ -54,6 +54,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.intOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 class ChatFacadeImpl(
@@ -76,6 +78,7 @@ class ChatFacadeImpl(
     private val groupActivator: GroupChatActivator = GroupChatActivator(kotlin.random.Random.Default),
     private val memoryHook: ChatMemoryHook? = null,
     private val chatMemoryCoordinator: ChatMemoryAtomicCoordinator? = null,
+    private val mediaAttachmentStore: MediaAttachmentStore? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -85,6 +88,7 @@ class ChatFacadeImpl(
     private val _events = MutableSharedFlow<ChatUiEvent>(extraBufferCapacity = 64)
     override val events: SharedFlow<ChatUiEvent> = _events.asSharedFlow()
     private val activeMutex = Mutex()
+    private val mediaReferenceMutex = Mutex()
     private val chatMutexes = java.util.concurrent.ConcurrentHashMap<ChatId, Mutex>()
     private val active = LinkedHashMap<ChatId, ActiveGeneration>()
 
@@ -149,14 +153,108 @@ class ChatFacadeImpl(
     }
 
     override suspend fun deleteSession(chatId: ChatId): DomainResult<Unit> {
+        var attachmentIds = emptySet<String>()
         val result = chatMutex(chatId).withLock {
+            val before = (chats.get(chatId) as? DomainResult.Ok)?.value
+            attachmentIds = before?.messages.orEmpty().flatMap { it.attachmentRefs().map(ChatAttachmentRef::attachmentId) }.toSet()
             cancelGenerationLocked(chatId)
             val deleted = chatMemoryCoordinator?.deleteChatAndClearMemory(chatId) ?: chats.delete(chatId)
             if (deleted is DomainResult.Ok && _activeSession.value?.summary?.id == chatId) _activeSession.value = null
             deleted
         }
-        if (result is DomainResult.Ok && !hasActiveGeneration(chatId)) chatMutexes.remove(chatId)
+        if (result is DomainResult.Ok) {
+            if (!hasActiveGeneration(chatId)) chatMutexes.remove(chatId)
+            cleanupUnreferencedAttachments(attachmentIds)
+        }
         return result
+    }
+
+    override suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String, attachments: List<PendingUserAttachment>): DomainResult<MessageId> {
+        if (attachments.isEmpty()) return sendUserMessage(chatId, text, clientMessageId)
+        return chatMutex(chatId).withLock {
+            if (clientMessageId.isBlank()) return@withLock DomainResult.Err(DomainError.Validation("empty_client_message_id", "Client message id cannot be blank"))
+            val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+            val existing = current.messages.firstOrNull { it.extra.root.jsonObject["clientMessageId"]?.jsonPrimitive?.contentOrNull == clientMessageId }
+            if (existing != null) return@withLock DomainResult.Ok(existing.id)
+            for (attachment in attachments) {
+                if (attachment.kind == AttachmentKind.DOCUMENT_TEXT && attachment.extractedText.isNullOrBlank()) {
+                    return@withLock DomainResult.Err(DomainError.Validation("empty_document_text", "Document has no extracted text"))
+                }
+            }
+            if (attachments.any { it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.PDF } && mediaAttachmentStore == null) {
+                return@withLock DomainResult.Err(DomainError.Validation("media_store_unavailable", "Media attachment storage is unavailable"))
+            }
+            val checkedMedia = attachments.map { attachment ->
+                if (attachment.kind == AttachmentKind.DOCUMENT_TEXT) null else attachment.copyBytes()?.takeIf { it.isNotEmpty() && it.size.toLong() <= MAX_ATTACHMENT_BYTES }
+            }
+            if (attachments.indices.any { index -> attachments[index].kind != AttachmentKind.DOCUMENT_TEXT && checkedMedia[index] == null }) {
+                val tooLarge = attachments.indices.any { index -> attachments[index].kind != AttachmentKind.DOCUMENT_TEXT && (attachments[index].copyBytes()?.size?.toLong() ?: 0L) > MAX_ATTACHMENT_BYTES }
+                val code = if (tooLarge) "attachment_too_large" else "empty_attachment"
+                val message = if (tooLarge) "Media attachment exceeds the 20 MiB limit" else "Media attachment bytes must not be empty"
+                return@withLock DomainResult.Err(DomainError.Validation(code, message))
+            }
+            val bodyParts = mutableListOf(text.trim())
+            val refs = mutableListOf<ChatAttachmentRef>()
+            val storedIds = mutableListOf<String>()
+            for ((index, attachment) in attachments.withIndex()) {
+                when (attachment.kind) {
+                    AttachmentKind.DOCUMENT_TEXT -> {
+                        val extracted = attachment.extractedText.orEmpty()
+                        bodyParts += "[Attachment: ${attachment.fileName}]\n$extracted"
+                    }
+                    AttachmentKind.IMAGE, AttachmentKind.PDF -> {
+                        val store = mediaAttachmentStore!!
+                        val bytes = checkedMedia[index]!!
+                        val id = ids.nextId("attachment")
+                        val stored = try {
+                            store.put(id, bytes)
+                        } catch (cancelled: CancellationException) {
+                            cleanupUnreferencedAttachments(storedIds.toSet())
+                            throw cancelled
+                        } catch (failure: Error) {
+                            cleanupUnreferencedAttachments(storedIds.toSet())
+                            throw failure
+                        } catch (failure: Exception) {
+                            cleanupUnreferencedAttachments(storedIds.toSet())
+                            return@withLock DomainResult.Err(DomainError.Validation("media_store_write_failed", failure.message ?: "Could not persist attachment"))
+                        }
+                        when (stored) {
+                            is DomainResult.Err -> { cleanupUnreferencedAttachments(storedIds.toSet()); return@withLock stored }
+                            is DomainResult.Ok -> storedIds += id
+                        }
+                        val fallback = when (attachment.kind) {
+                            AttachmentKind.IMAGE -> attachment.extractedText?.takeIf(String::isNotBlank) ?: "Image attachment: ${attachment.fileName}"
+                            AttachmentKind.PDF -> attachment.extractedText?.takeIf(String::isNotBlank) ?: "PDF attachment: ${attachment.fileName}"
+                            AttachmentKind.DOCUMENT_TEXT -> error("unreachable")
+                        }
+                        refs += ChatAttachmentRef(id, attachment.kind, attachment.mimeType, attachment.fileName, bytes.size.toLong(), fallback, attachment.width, attachment.height)
+                    }
+                }
+            }
+            val messageText = bodyParts.filter(String::isNotBlank).joinToString("\n\n")
+            if (messageText.isBlank() && refs.isEmpty()) {
+                cleanupUnreferencedAttachments(storedIds.toSet())
+                return@withLock DomainResult.Err(DomainError.Validation("empty_message", "Message cannot be blank"))
+            }
+            val reserved = reserveGeneration(chatId) ?: run { cleanupUnreferencedAttachments(storedIds.toSet()); return@withLock generationConflict(chatId) }
+            var handedOff = false
+            try {
+                val extra = attachmentExtra(refs, clientMessageId)
+                val message = ChatMessage.of(MessageId(ids.nextId("message")), "user", "You", null, messageText, listOf(messageText), 0, false, clock.nowEpochMs(), extra)
+                val saved = saveSnapshot(current, current.messages + message)
+                if (saved is DomainResult.Err) { cleanupUnreferencedAttachments(storedIds.toSet()); return@withLock saved }
+                val snapshot = (saved as DomainResult.Ok).value
+                updateActiveSession(chatId, snapshot)
+                launchGeneration(chatId, snapshot, null, reserved)
+                handedOff = true
+                DomainResult.Ok(message.id)
+            } finally {
+                if (!handedOff) {
+                    releaseReservation(chatId, reserved)
+                    cleanupUnreferencedAttachments(storedIds.toSet())
+                }
+            }
+        }
     }
 
     override suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String): DomainResult<MessageId> = chatMutex(chatId).withLock {
@@ -225,19 +323,27 @@ class ChatFacadeImpl(
     override suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit> = chatMutex(chatId).withLock {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         if (current.messages.none { it.id == messageId }) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
-        saveSnapshot(current, current.messages.filterNot { it.id == messageId }).mapUnit { updateActiveSession(chatId, it) }
+        val removedIds = current.messages.first { it.id == messageId }.attachmentRefs().map(ChatAttachmentRef::attachmentId).toSet()
+        when (val saved = saveSnapshot(current, current.messages.filterNot { it.id == messageId })) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> {
+                updateActiveSession(chatId, saved.value)
+                cleanupUnreferencedAttachments(removedIds)
+                DomainResult.Ok(Unit)
+            }
+        }
     }
 
-    override suspend fun forkBranch(chatId: ChatId, fromMessageId: MessageId, title: String?): DomainResult<ChatSessionSnapshot> {
-        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+    override suspend fun forkBranch(chatId: ChatId, fromMessageId: MessageId, title: String?): DomainResult<ChatSessionSnapshot> = mediaReferenceMutex.withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val index = current.messages.indexOfFirst { it.id == fromMessageId }
-        if (index < 0) return DomainResult.Err(DomainError.NotFound("message", fromMessageId.value, "Message not found"))
+        if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", fromMessageId.value, "Message not found"))
         val id = ChatId(ids.nextId("chat"))
         val fork = ChatSessionSnapshot.of(
             ChatSessionSummary(id, current.summary.characterId, current.summary.groupId, title?.takeIf(String::isNotBlank) ?: "${current.summary.title} (branch)", index + 1, 0L, clock.nowEpochMs()),
             current.messages.take(index + 1), current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata,
         )
-        return when (val saved = chatMemoryCoordinator?.forkChatAndInvalidateMemory(chatId, fork) ?: chats.save(fork, null)) { is DomainResult.Err -> saved; is DomainResult.Ok -> { _activeSession.value = saved.value; saved } }
+        when (val saved = chatMemoryCoordinator?.forkChatAndInvalidateMemory(chatId, fork) ?: chats.save(fork, null)) { is DomainResult.Err -> saved; is DomainResult.Ok -> { _activeSession.value = saved.value; saved } }
     }
 
     override suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId?): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -377,6 +483,7 @@ class ChatFacadeImpl(
                         is DomainResult.Err -> finishFailure(generation, chatId, saved.error)
                         is DomainResult.Ok -> if (generation.terminal.compareAndSet(null, TerminalState.COMPLETED)) {
                             updateActiveSession(chatId, saved.value)
+                            activeMutex.withLock { if (active[chatId] === generation) active.remove(chatId) }
                             _streamState.value = GenerationStreamState.Completed(generation.requestId, chatId, assistant.id)
                             _events.emit(ChatUiEvent.GenerationCompleted(generation.requestId, chatId, assistant.id))
                             memorySnapshot = saved.value
@@ -463,7 +570,9 @@ class ChatFacadeImpl(
         )
         val history = snapshot.messages.map { message ->
             val body = applyRegex(macro(visibleTextWithoutReasoning(message.text)), character, if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT, macro)
-            PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank))
+            PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = message.attachmentRefs().map { ref ->
+                LlmAttachmentPart.ofReference(ref.attachmentId, ref.kind, ref.mimeType, ref.fileName, ref.sizeBytes, ref.fallbackText)
+            })
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "")
@@ -507,6 +616,69 @@ class ChatFacadeImpl(
         return RegexEngine.apply(scripts + card, text, RegexApplyOptions(placement), macro)
     }
 
+    private suspend fun cleanupUnreferencedAttachments(attachmentIds: Set<String>): Unit = mediaReferenceMutex.withLock {
+        val store = mediaAttachmentStore ?: return@withLock
+        if (attachmentIds.isEmpty()) return@withLock
+        val liveIds = mutableSetOf<String>()
+        var cursor: String? = null
+        try {
+            do {
+                val page = when (val result = chats.listPage(PageRequest(limit = 200, cursor = cursor))) {
+                    is DomainResult.Err -> return
+                    is DomainResult.Ok -> result.value
+                }
+                for (summary in page.items) {
+                    val snapshot = when (val result = chats.get(summary.id)) {
+                        is DomainResult.Err -> return
+                        is DomainResult.Ok -> result.value
+                    }
+                    snapshot.messages.forEach { message -> liveIds += message.attachmentRefs().map(ChatAttachmentRef::attachmentId) }
+                }
+                cursor = page.nextCursor
+            } while (cursor != null)
+            for (id in attachmentIds - liveIds) {
+                try {
+                    store.delete(id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Error) {
+                    throw failure
+                } catch (_: Exception) {
+                    // Blob cleanup is best effort and must not interrupt chat deletion.
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Error) {
+            throw failure
+        } catch (_: Exception) {
+            // Preserve the primary chat operation when reference scanning is unavailable.
+        }
+    }
+
+    private fun attachmentExtra(refs: List<ChatAttachmentRef>, clientMessageId: String): RawJsonDocument {
+        val fields = LinkedHashMap((RawJsonDocument.empty().root as JsonObject).toMap())
+        fields["clientMessageId"] = JsonPrimitive(clientMessageId)
+        if (refs.isNotEmpty()) fields[ATTACHMENT_EXTRA_KEY] = JsonArray(refs.map(::encodeAttachmentRef))
+        return RawJsonDocument.fromJsonObject(JsonObject(fields))
+    }
+
+    private fun encodeAttachmentRef(ref: ChatAttachmentRef): JsonObject = buildJsonObject {
+        put("attachmentId", JsonPrimitive(ref.attachmentId)); put("kind", JsonPrimitive(ref.kind.name)); put("mimeType", JsonPrimitive(ref.mimeType))
+        put("fileName", JsonPrimitive(ref.fileName)); put("sizeBytes", JsonPrimitive(ref.sizeBytes)); put("fallbackText", JsonPrimitive(ref.fallbackText))
+        ref.width?.let { put("width", JsonPrimitive(it)) }; ref.height?.let { put("height", JsonPrimitive(it)) }
+    }
+
+    private fun ChatMessage.attachmentRefs(): List<ChatAttachmentRef> = try {
+        val items = (extra.root as? JsonObject)?.get(ATTACHMENT_EXTRA_KEY) as? JsonArray ?: return emptyList()
+        items.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val kind = obj["kind"]?.jsonPrimitive?.contentOrNull?.let { runCatching { AttachmentKind.valueOf(it) }.getOrNull() } ?: return@mapNotNull null
+            val id = obj["attachmentId"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            ChatAttachmentRef(id, kind, obj["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty(), obj["fileName"]?.jsonPrimitive?.contentOrNull.orEmpty(), obj["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L, obj["fallbackText"]?.jsonPrimitive?.contentOrNull.orEmpty(), obj["width"]?.jsonPrimitive?.intOrNull, obj["height"]?.jsonPrimitive?.intOrNull)
+        }
+    } catch (_: Exception) { emptyList() }
+
     private suspend fun saveSnapshot(current: ChatSessionSnapshot, messages: List<ChatMessage>): DomainResult<ChatSessionSnapshot> {
         val next = ChatSessionSnapshot.of(current.summary.copy(messageCount = messages.size), messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata)
         return chats.save(next, current.summary.revision)
@@ -514,6 +686,10 @@ class ChatFacadeImpl(
 
     private suspend fun hasActiveGeneration(chatId: ChatId): Boolean = activeMutex.withLock { active.containsKey(chatId) }
     private fun generationConflict(chatId: ChatId, fields: Set<String> = setOf("active")): DomainResult.Err = DomainResult.Err(DomainError.Conflict.of("generation", chatId.value, fields, "Generation or revision conflict"))
+    companion object {
+        private const val ATTACHMENT_EXTRA_KEY = "stmini_attachments"
+        private const val MAX_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+    }
 }
 
 private fun CharacterDetail.cardData(): JsonObject {
@@ -528,7 +704,7 @@ private fun GroupActivationStrategy.toEngineStrategy(): EngineGroupActivationStr
     GroupActivationStrategy.POOLED -> EngineGroupActivationStrategy.POOLED
     GroupActivationStrategy.MANUAL -> EngineGroupActivationStrategy.MANUAL
 }
-private fun PromptMessage.toLlmMessage(): LlmMessage = LlmMessage(role, content.textContent(), name)
+private fun PromptMessage.toLlmMessage(): LlmMessage = LlmMessage(role, content.textContent(), name, attachments)
 private fun JsonElement.textContent(): String = when (this) {
     is JsonPrimitive -> content
     is JsonObject -> this["text"]?.let { if (it is JsonPrimitive) it.content else "" }.orEmpty()

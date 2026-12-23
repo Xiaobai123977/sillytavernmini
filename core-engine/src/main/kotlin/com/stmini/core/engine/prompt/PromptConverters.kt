@@ -11,6 +11,7 @@ data class PromptMessage(
     val toolCalls: JsonArray? = null,
     val toolCallId: String? = null,
     val extra: JsonObject = JsonObject(emptyMap()),
+    val attachments: List<com.stmini.core.model.LlmAttachmentPart> = emptyList(),
 )
 
 data class PromptNames(
