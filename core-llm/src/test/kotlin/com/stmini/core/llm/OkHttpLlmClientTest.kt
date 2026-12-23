@@ -39,6 +39,15 @@ class OkHttpLlmClientTest {
 
     private fun request(stream: Boolean = true) = LlmRequest.of("session", listOf(LlmMessage("user", "hello")), SamplingConfig.of(), stream)
 
+    @Test fun upstreamHttpFailureBodyIsShownToUserAndLimitedTo500Characters() = runBlocking {
+        val (client, plan) = client()
+        val body = "upstream-detail-" + "x".repeat(600)
+        server.enqueue(MockResponse().setResponseCode(400).setBody(body))
+        val event = client.stream(plan, request(stream = false)).toList().filterIsInstance<LlmStreamEvent.Failed>().single()
+        assertTrue(event.error.message.contains("upstream-detail"))
+        assertTrue(event.error.message.length < 600)
+    }
+
     @Test fun nonStreamingOpenAiChatParsesJsonResponse() = runBlocking {
         val (client, plan) = client()
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"""))

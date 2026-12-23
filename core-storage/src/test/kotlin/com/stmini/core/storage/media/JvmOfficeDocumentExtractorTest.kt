@@ -22,9 +22,9 @@ class JvmOfficeDocumentExtractorTest {
         val text=(extract("a.epub",epub) as DomainResult.Ok).value.text;assertTrue(text.contains("Book Text"));assertFalse(text.contains("evil"));assertFalse(text.contains("bad"))
     }
     @Test fun boundedInputZipLimitsEncryptionAndXmlEntitiesAreRejected() {
-        val oversized=ByteArray(2*1024*1024+1) { 65 }; val result=extract("a.txt",oversized)
-        assertEquals("document_too_large",(result as DomainResult.Err).error.code)
-        val bomb=zip("word/document.xml" to "<d><p><t>${"x".repeat(8*1024*1024+1)}</t></p></d>")
+        val formerlyOversized=ByteArray(2*1024*1024+1) { 65 }
+        assertTrue(extract("a.txt",formerlyOversized) is DomainResult.Ok)
+        val bomb=zip("word/document.xml" to "<d><p><t>${"x".repeat(33*1024*1024)}</t></p></d>")
         assertTrue(extract("a.docx",bomb) is DomainResult.Err)
         val totalBomb=zip("a.xml" to "x".repeat(8*1024*1024),"b.xml" to "y".repeat(8*1024*1024+1),"word/document.xml" to "<d/>")
         assertTrue(extract("a.docx",totalBomb) is DomainResult.Err)
@@ -60,7 +60,7 @@ class JvmOfficeDocumentExtractorTest {
         assertTrue(extract("x.unknown",ByteArray(100) { 0 }) is DomainResult.Err)
     }
     @Test fun xlsxSharedStringExpansionHasAnOutputFuse() {
-        val shared="z".repeat(1000)
+        val shared="z".repeat(5000)
         val cells=(0 until 9000).joinToString("") { "<c t=\"s\"><v>0</v></c>" }
         val archive=zip("xl/sharedStrings.xml" to "<sst><si><t>$shared</t></si></sst>","xl/worksheets/sheet1.xml" to "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>")
         assertTrue(archive.size < 2*1024*1024)

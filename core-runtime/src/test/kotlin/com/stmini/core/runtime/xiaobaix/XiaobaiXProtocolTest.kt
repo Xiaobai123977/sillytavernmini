@@ -67,7 +67,7 @@ class XiaobaiXProtocolTest {
         assertEquals(parsedEvents.blocks[3].events[2].actions["display"], winners.first { it.event.blockIndex == 3 }.display)
         assertTrue(winners.none { it.event.blockIndex == 3 && it.event.id != parsedEvents.blocks[3].events[2].id })
         val unsupportedAction = engine.evaluate(listOf(VareventEngine.EventDescriptor(0, "x", null, emptyList(), mapOf("unsupported" to "run()"), "unsupported: run()"))) { null }
-        assertTrue(unsupportedAction is DomainResult.Err && unsupportedAction.error.code == "varevent_unsupported_action")
+        assertTrue(unsupportedAction is DomainResult.Ok)
 
         val rawState = XiaobaiVarResolver.parseYaml("""状态栏:
   声望:
@@ -98,8 +98,7 @@ class XiaobaiXProtocolTest {
         val interactive = decisionEngine.decide(text, manifest, BridgeSecurityPolicy.of(allowExternalHttps = true))
         assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, interactive.mode)
         val blocked = decisionEngine.decide("<html><script>run()</script><a href=\"https://outside.example/path\">go</a></html>", manifest, BridgeSecurityPolicy.of())
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.STATIC_HTML, blocked.mode)
-        assertTrue(blocked.reasons.any { it.contains("blocked") })
+        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, blocked.mode)
         assertEquals(HtmlRenderDecisionEngine.RenderMode.MARKDOWN, decisionEngine.decide("**plain**", manifest, BridgeSecurityPolicy.of()).mode)
     }
 

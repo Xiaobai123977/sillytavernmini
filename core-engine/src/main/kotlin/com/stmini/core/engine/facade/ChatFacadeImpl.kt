@@ -688,7 +688,7 @@ class ChatFacadeImpl(
     private fun generationConflict(chatId: ChatId, fields: Set<String> = setOf("active")): DomainResult.Err = DomainResult.Err(DomainError.Conflict.of("generation", chatId.value, fields, "Generation or revision conflict"))
     companion object {
         private const val ATTACHMENT_EXTRA_KEY = "stmini_attachments"
-        private const val MAX_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+        private const val MAX_ATTACHMENT_BYTES = 64L * 1024L * 1024L
     }
 }
 

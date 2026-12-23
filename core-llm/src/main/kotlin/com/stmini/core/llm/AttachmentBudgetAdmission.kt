@@ -4,7 +4,7 @@ import com.stmini.core.model.*
 import java.util.Base64
 
 const val ATTACHMENT_BUDGET_BASE64_CHARS = 28 * 1024 * 1024
-private const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
+private const val MAX_ATTACHMENT_BYTES = 64L * 1024 * 1024
 
 object AttachmentBudgetAdmission {
     suspend fun admit(messages: List<LlmMessage>, capabilities: ResolvedModelCapabilities, mediaAttachmentStore: MediaAttachmentStore?): List<LlmMessage> {

@@ -452,22 +452,6 @@ private fun decodeChats(bytes: ByteArray, fallbackId: String? = null): LinkedHas
     return records
 }
 
-private fun incomingIntegritySlug(snapshot: ChatSessionSnapshot): String? {
-    if (!snapshot.integritySlug.isNullOrEmpty()) return snapshot.integritySlug
-    val root = snapshot.chatMetadata.root as? JsonObject ?: return null
-    val nested = root["chat_metadata"] as? JsonObject
-    return (nested ?: root).optionalString("integrity")?.takeIf(String::isNotEmpty)
-}
-
-private fun existingChatIntegrityMatches(bytes: ByteArray?, incomingSlug: String): Boolean {
-    if (bytes == null || bytes.isEmpty()) return true
-    val firstLine = bytes.toString(Charsets.UTF_8).substringBefore('\n').removePrefix("\uFEFF")
-    val header = runCatching { Json.parseToJsonElement(firstLine) as? JsonObject }.getOrNull() ?: return false
-    val metadata = header["chat_metadata"] as? JsonObject ?: header
-    val existingSlug = metadata.optionalString("integrity")
-    return existingSlug.isNullOrEmpty() || incomingSlug.isEmpty() || existingSlug == incomingSlug
-}
-
 private fun validateChatSnapshot(snapshot: ChatSessionSnapshot): String? {
     val summary = snapshot.summary
     if (summary.title.isBlank()) return "Chat title cannot be blank"
@@ -581,11 +565,6 @@ class JvmChatRepository(
         val loadFailure = chatLoadErrors[id]
         if (loadFailure != null && !forceOverwrite) return@withLock integrity("chat_load", loadFailure)
         if (chatLoadErrors["*"] != null && !forceOverwrite) return@withLock integrity("chat_load", chatLoadErrors.getValue("*"))
-        val incomingSlug = incomingIntegritySlug(snapshot)
-        if (!forceOverwrite && incomingSlug != null) {
-            val existing = runCatching { existingChatBytes(id) }.getOrElse { return@withLock integrity("chat_load", it) }
-            if (!existingChatIntegrityMatches(existing, incomingSlug)) return@withLock DomainResult.Err(DomainError.IntegrityFailed("chat_integrity", "Chat integrity check failed"))
-        }
         validateChatSnapshot(snapshot)?.let { return@withLock validation(it) }
         val current = records[id]
         if (current == null && expectedRevision != null) return@withLock notFound("chat", id)
@@ -604,7 +583,7 @@ class JvmChatRepository(
             snapshot.messages,
             snapshot.activePersonaId,
             snapshot.boundWorldbookIds,
-            snapshot.integritySlug ?: incomingSlug,
+            snapshot.integritySlug,
             snapshot.chatMetadata,
         )
         val updated = ChatRecord(id, normalized)

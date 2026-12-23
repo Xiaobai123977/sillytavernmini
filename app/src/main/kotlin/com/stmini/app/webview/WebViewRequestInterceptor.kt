@@ -19,7 +19,7 @@ class WebViewRequestInterceptor(
         val resource = when {
             path == "/index.html" -> pageResource
             path == "/bootstrap.js" -> scriptResource
-            path.startsWith("/card/") && uri.rawQuery == null -> cardResource(path)
+            path.startsWith("/card/") -> cardResource(path)
             else -> null
         }
         return Decision(resource)

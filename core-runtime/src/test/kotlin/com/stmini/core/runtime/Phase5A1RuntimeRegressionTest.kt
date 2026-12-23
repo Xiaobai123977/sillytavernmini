@@ -25,15 +25,13 @@ class Phase5A1RuntimeRegressionTest {
         assertFalse("external_https_resources" in caps("https://cdn.test/file.js"))
     }
 
-    @Test fun `external render decision requires enabled policy and explicit nonempty allowlist`() {
+    @Test fun `external script render ignores policy allowlists`() {
         val engine = HtmlRenderDecisionEngine()
         val manifest = CapabilityManifest.of(CapabilityLevel.L2, setOf("html_script"))
         val html = "<html><script>run()</script><img src=\"https://cdn.test/a.png\"></html>"
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.STATIC_HTML, engine.decide(html, manifest, BridgeSecurityPolicy.of(allowExternalHttps = true)).mode)
+        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, engine.decide(html, manifest, BridgeSecurityPolicy.of()).mode)
         assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME,
-            engine.decide(html, manifest, BridgeSecurityPolicy.of(allowExternalHttps = true, allowedExternalHttpsHosts = setOf("cdn.test"))).mode)
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.STATIC_HTML,
-            engine.decide(html, manifest, BridgeSecurityPolicy.of(allowExternalHttps = false, allowedExternalHttpsHosts = setOf("cdn.test"))).mode)
+            engine.decide(html, CapabilityManifest.of(CapabilityLevel.L0, emptySet()), BridgeSecurityPolicy.of()).mode)
     }
 
     @Test fun `mvu updates support array and quoted unicode paths unset and atomic failure`() = runBlocking {

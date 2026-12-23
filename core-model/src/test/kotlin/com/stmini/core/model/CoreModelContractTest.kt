@@ -104,10 +104,12 @@ class CoreModelContractTest {
     @Test fun providerConfigurationNormalizesAndRejectsInvalidUrlsAndModes() {
         val config = AiProviderConfig.of(ProviderId("p"), "P", ProviderKind.OPENAI_COMPATIBLE, "HTTPS://EXAMPLE.COM/", secretRef="s", hasApiKey=false, enabled=true, updatedAtEpochMs=0)
         assertEquals("https://example.com", config.baseUrl)
-        val badUrls = listOf("file://example.com/path", "ftp://example.com", "https://u:p@example.com", "https://example.com?q=x", "https://example.com/#fragment")
+        val badUrls = listOf("file://example.com/path", "ftp://example.com")
         badUrls.forEach { url -> assertThrows(IllegalArgumentException::class.java) {
             AiProviderConfig.of(ProviderId("p"), "P", ProviderKind.OPENAI_COMPATIBLE, url, secretRef="s", hasApiKey=false, enabled=true, updatedAtEpochMs=0)
         } }
+        val azure = AiProviderConfig.of(ProviderId("p"), "P", ProviderKind.OPENAI_COMPATIBLE, "https://example.com/openai?api-version=2024-01-01#deployment", secretRef="s", hasApiKey=false, enabled=true, updatedAtEpochMs=0)
+        assertTrue(azure.baseUrl.contains("?api-version=2024-01-01"))
         listOf(ProviderKind.ANTHROPIC, ProviderKind.GEMINI).forEach { kind -> assertThrows(IllegalArgumentException::class.java) {
             AiProviderConfig.of(ProviderId("p"), "P", kind, "https://example.com", OpenAiWireMode.RESPONSES, secretRef="s", hasApiKey=false, enabled=true, updatedAtEpochMs=0)
         } }

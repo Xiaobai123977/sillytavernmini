@@ -2,8 +2,8 @@ package com.stmini.app.webview
 
 /** Owns URLs minted in the trusted document. Opaque documents release their own URLs on unload. */
 class BlobUrlRegistry(
-    private val maxEntries: Int = 32,
-    private val maxTotalBytes: Long = 16L * 1024 * 1024,
+    private val maxEntries: Int = 64,
+    private val maxTotalBytes: Long = 64L * 1024 * 1024,
     private val revokeObjectUrl: (String) -> Unit,
 ) {
     data class Entry(val url: String, val ownerFrameId: String, val scopeEpoch: Long, val byteSize: Long, val createdAtEpochMs: Long)

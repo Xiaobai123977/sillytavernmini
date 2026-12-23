@@ -167,7 +167,11 @@ class JvmDerivedVectorIndex(private val file: File) : DerivedVectorIndex {
         val temp = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
         try {
             Files.write(temp.toPath(), bytes)
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
             this.identity = identity
         } finally {
             Files.deleteIfExists(temp.toPath())

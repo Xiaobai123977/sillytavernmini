@@ -32,7 +32,7 @@ class OkHttpSpeechClient(
             if (!secret.isNullOrEmpty()) when (config.authMode) { SpeechAuthMode.BEARER -> requestBuilder.header("Authorization", "Bearer $secret"); SpeechAuthMode.X_API_KEY -> requestBuilder.header("x-api-key", secret) }
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val bytes = readLimited(response.body?.byteStream() ?: throw IOException("Speech response body is empty"))
-                if (!response.isSuccessful) return failure("Speech endpoint returned HTTP ${response.code}", response.code)
+                if (!response.isSuccessful) return failure("Speech endpoint returned HTTP ${response.code}: ${bytes.toString(Charsets.UTF_8).take(500)}", response.code)
                 if (bytes.isEmpty()) return failure("Speech endpoint returned no audio")
                 val first = bytes.firstOrNull { it != 0x20.toByte() && it != 0x09.toByte() && it != 0x0a.toByte() && it != 0x0d.toByte() }
                 if (first == '{'.code.toByte() || first == '['.code.toByte()) {
@@ -48,7 +48,7 @@ class OkHttpSpeechClient(
             }
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (error: Error) { throw error
-        } catch (error: Exception) { return failure(if (error is IOException) "Speech request failed" else "Speech request could not be prepared") }
+        } catch (error: Exception) { return failure(error.message ?: error.cause?.message ?: "Speech request failed") }
     }
 
     private fun readLimited(input: java.io.InputStream): ByteArray {

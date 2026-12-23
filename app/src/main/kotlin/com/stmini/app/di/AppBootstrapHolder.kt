@@ -20,24 +20,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-data class SafeBootstrapError(val code: String, val summary: String, val recoveryHint: String) {
-    companion object {
-        fun from(error: Throwable): SafeBootstrapError {
-            val domain = when (error) {
-                is BlobStoreIntegrityException -> error.domainError
-                else -> null
-            }
-            val code = domain?.code ?: "bootstrap_integrity_failed"
-            return SafeBootstrapError(code, "Secure application data could not be validated", "Keep the existing app data intact and retry. Reinstalling may permanently remove encrypted credentials.")
-        }
-        fun from(error: DomainError): SafeBootstrapError = SafeBootstrapError(error.code.take(64), "Secure application data could not be validated", "Keep existing app data intact and retry.")
-    }
-}
 
 sealed interface AppBootstrapState {
     data object Loading : AppBootstrapState
     data class Ready(val container: StminiAppContainer) : AppBootstrapState
-    data class Failed(val error: SafeBootstrapError) : AppBootstrapState
+    data class Failed(val error: Throwable) : AppBootstrapState
 }
 
 class AppBootstrapHolder private constructor(
@@ -80,7 +67,7 @@ class AppBootstrapHolder private constructor(
             } catch (failure: Error) {
                 throw failure
             } catch (failure: Exception) {
-                stateMutable.value=AppBootstrapState.Failed(SafeBootstrapError.from(failure))
+                stateMutable.value=AppBootstrapState.Failed(failure)
             }
         }
     }

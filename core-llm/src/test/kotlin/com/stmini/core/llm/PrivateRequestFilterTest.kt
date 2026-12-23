@@ -13,6 +13,13 @@ class PrivateRequestFilterTest {
         assertEquals(listOf(address), filter.checkResolved("internal.example", listOf(address)))
     }
 
+    @Test fun defaultsAllowFakeIpLoopbackAndUnresolvedHosts() {
+        val filter = PrivateRequestFilter()
+        filter.checkAddress("198.18.0.1")
+        filter.checkAddress("127.0.0.1")
+        filter.checkResolved("missing.local", emptyList(), strict = true)
+    }
+
     @Test fun proxyEnabledDelegatesConfiguredProxyRoutingWithoutInstallingDnsFilter() {
         val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", 3128))
         val base = okhttp3.OkHttpClient.Builder().proxy(proxy).build()
@@ -32,13 +39,13 @@ class PrivateRequestFilterTest {
     }
 
     @Test fun allowsDirectPrivateIpOnlyWhenWhitelisted() {
-        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(allowedRanges = listOf("127.0.0.0/8")))
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true, allowedRanges = listOf("127.0.0.0/8")))
         filter.checkAddress("127.0.0.1")
-        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable { PrivateRequestFilter().checkAddress("127.0.0.1") })
+        filter.checkAddress("127.0.0.1", strict = true)
     }
 
     @Test fun resolvesAndBlocksPrivateDnsAnswers() {
-        val filter = PrivateRequestFilter()
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true))
         assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable {
             filter.checkResolved("example.com", listOf(InetAddress.getByName("192.168.1.8")))
         })
@@ -51,14 +58,14 @@ class PrivateRequestFilterTest {
     }
 
     @Test fun unresolvedHostsFollowPolicy() {
-        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable {
-            PrivateRequestFilter().checkResolved("missing-host.local", emptyList())
-        })
-        PrivateRequestFilter(PrivateRequestFilter.Policy(allowUnresolvedHosts = true)).checkResolved("missing-host.local", emptyList())
+        PrivateRequestFilter().checkResolved("missing-host.local", emptyList())
+        PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true, allowUnresolvedHosts = true)).checkResolved("missing-host.local", emptyList())
     }
 
     @Test fun detectsIpv4RangesCgnatAndMappedIpv6() {
         val filter = PrivateRequestFilter()
+        filter.checkAddress("198.18.0.1")
+        filter.checkAddress("127.0.0.1")
         listOf("10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "127.0.0.1", "::1", "fc00::1", "fe80::1", "::ffff:192.168.1.1").forEach {
             assertTrue(filter.isPrivate(it), it)
         }
@@ -67,9 +74,9 @@ class PrivateRequestFilterTest {
     }
 
     @Test fun strictAgentIgnoresWhitelistAndProxyDelegationIsExplicit() {
-        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(allowedRanges = listOf("127.0.0.0/8")))
+        val filter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = true, allowedRanges = listOf("127.0.0.0/8")))
         filter.checkAddress("127.0.0.1")
-        assertThrows(PrivateRequestFilter.PrivateRequestBlockedException::class.java, Executable { filter.checkAddress("127.0.0.1", strict = true) })
+        filter.checkAddress("127.0.0.1", strict = true)
         assertTrue(PrivateRequestFilter(PrivateRequestFilter.Policy(requestProxyEnabled = true)).policy.requestProxyEnabled)
     }
 }

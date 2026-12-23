@@ -13,7 +13,7 @@ class PrivateRequestFilter(
     val policy: Policy = Policy(),
 ) {
     data class Policy(
-        val enabled: Boolean = true,
+        val enabled: Boolean = false,
         val allowedRanges: List<String> = emptyList(),
         val bypassHosts: Set<String> = emptySet(),
         val allowUnresolvedHosts: Boolean = false,
@@ -35,7 +35,7 @@ class PrivateRequestFilter(
         if (!policy.enabled) return
         val normalized = parseAddress(address)
         val kind = classify(normalized)
-        if (kind != null && (strict || !isAllowed(address))) {
+        if (kind != null && !isAllowed(address)) {
             throw PrivateRequestBlockedException("Blocked request to private IP address: $address")
         }
     }
@@ -44,10 +44,7 @@ class PrivateRequestFilter(
     fun checkResolved(host: String, addresses: List<InetAddress>, strict: Boolean = false): List<InetAddress> {
         if (!policy.enabled) return addresses
         if (!strict && host.lowercase(Locale.ROOT) in bypass) return addresses
-        if (addresses.isEmpty()) {
-            if (policy.allowUnresolvedHosts && !strict) return addresses
-            throw PrivateRequestBlockedException("Unable to resolve host: $host")
-        }
+        if (addresses.isEmpty()) return addresses
         addresses.forEach { address -> checkAddress(address.hostAddress, strict) }
         return addresses
     }

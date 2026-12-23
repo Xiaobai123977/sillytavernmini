@@ -16,8 +16,8 @@ class BridgeSecurityPolicy private constructor(
     val allowExternalHttpsScripts: Boolean,
 ) {
     companion object {
-        fun of(maxMessageBytes: Int = 256 * 1024, maxJsonDepth: Int = 16, maxIdentifierLength: Int = 128,
-               maxStringValueLength: Int = 128 * 1024, requestTimeoutMs: Long = 15000,
+        fun of(maxMessageBytes: Int = 8 * 1024 * 1024, maxJsonDepth: Int = 128, maxIdentifierLength: Int = 512,
+               maxStringValueLength: Int = 4 * 1024 * 1024, requestTimeoutMs: Long = 15000,
                allowExternalHttps: Boolean = false, allowedExternalHttpsHosts: Set<String> = emptySet(),
                allowExternalHttpsScripts: Boolean = false) =
             BridgeSecurityPolicy(maxMessageBytes, maxJsonDepth, maxIdentifierLength, maxStringValueLength,

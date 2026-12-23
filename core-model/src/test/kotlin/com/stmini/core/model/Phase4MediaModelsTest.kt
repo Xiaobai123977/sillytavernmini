@@ -64,8 +64,7 @@ class Phase4MediaModelsTest {
         assertEquals(4.0,SpeechConfig.of(speed=99.0).speed)
         assertEquals(.25,SpeechConfig.of(speed=0.0).speed)
         assertThrows(IllegalArgumentException::class.java) { SpeechConfig.of(baseUrl="ftp://example.com") }
-        assertThrows(IllegalArgumentException::class.java) { SpeechConfig.of(baseUrl="https://user@example.com") }
-        assertThrows(IllegalArgumentException::class.java) { SpeechConfig.of(baseUrl="https://example.com/?x=1") }
+        assertTrue(SpeechConfig.of(baseUrl="https://voice.example/?api-version=2024-01-01").baseUrl.contains("api-version=2024-01-01"))
         assertTrue(SpeechConfig.of().ready)
         val endpoint=SpeechConfig.of(engine=TtsEngineKind.OPENAI_COMPATIBLE,baseUrl="https://voice.example")
         assertTrue(endpoint.apiReady); assertTrue(endpoint.ready); assertFalse(endpoint.hasApiKey)

@@ -433,8 +433,8 @@ class RecoverableBlobStore(
             }
             try {
                 Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (failure: AtomicMoveNotSupportedException) {
-                integrity("Atomic rename is not supported for ${target.name}")
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
             } catch (failure: IOException) {
                 integrity("Atomic rename failed for ${target.name}: ${failure.message}")
             }

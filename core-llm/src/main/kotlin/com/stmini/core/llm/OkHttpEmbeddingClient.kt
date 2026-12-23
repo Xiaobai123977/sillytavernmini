@@ -81,7 +81,7 @@ class OkHttpEmbeddingClient(
             response.use {
                 status = response.code
                 if (!response.isSuccessful) {
-                    val error = mapHttpFailure(response.code)
+                    val error = mapHttpFailure(response.code, response.body?.string())
                     errorCode = error.llmCode.name
                     return DomainResult.Err(error)
                 }
@@ -173,11 +173,15 @@ class OkHttpEmbeddingClient(
         catch (_: Throwable) { throw InvalidEmbeddingResponse("Invalid vector values") }
     }
 
-    private fun mapHttpFailure(status: Int): DomainError.LlmFailure = when (status) {
-        401, 403 -> DomainError.LlmFailure(LlmErrorCode.AUTH_FAILED, status, false, false, "Provider authentication failed")
-        429 -> DomainError.LlmFailure(LlmErrorCode.RATE_LIMITED, status, true, true, "Provider rate limited the request")
-        in 500..599 -> DomainError.LlmFailure(LlmErrorCode.SERVER_ERROR, status, true, true, "Provider server error")
-        else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, "Provider rejected the request")
+    private fun mapHttpFailure(status: Int, body: String?): DomainError.LlmFailure {
+        val detail = body.orEmpty().trim().take(500)
+        val suffix = detail.takeIf(String::isNotBlank)?.let { ": $it" }.orEmpty()
+        return when (status) {
+        401, 403 -> DomainError.LlmFailure(LlmErrorCode.AUTH_FAILED, status, false, false, "Provider authentication failed$suffix")
+        429 -> DomainError.LlmFailure(LlmErrorCode.RATE_LIMITED, status, true, true, "Provider rate limited the request$suffix")
+        in 500..599 -> DomainError.LlmFailure(LlmErrorCode.SERVER_ERROR, status, true, true, "Provider server error$suffix")
+        else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, "Provider rejected the request$suffix")
+        }
     }
 
     private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) {

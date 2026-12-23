@@ -53,7 +53,7 @@ class AttachmentIngestService(
     }
 
     companion object {
-        const val MAX_PDF_BYTES = 20L * 1024L * 1024L
+        const val MAX_PDF_BYTES = 64L * 1024L * 1024L
         private const val PDF_HEADER_SCAN_BYTES = 1024
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
     }

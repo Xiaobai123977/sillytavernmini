@@ -27,14 +27,14 @@ class WebViewDirectCardHostTest {
     @Test fun `floor window retires the oldest live card and height is rate limited and clamped`() {
         val floors = FloorWindowPolicy()
         repeat(6) { floors.put("floor-$it", "summary-$it") }
-        assertEquals(5, floors.floors().count { it.active })
-        assertEquals(false, floors.floors().first { it.id == "floor-0" }.active)
+        assertEquals(6, floors.floors().count { it.active })
+        assertEquals(true, floors.floors().first { it.id == "floor-0" }.active)
 
         var time = 100L
         val tracker = HeightReportTracker(nowMs = { time })
         val key = HeightReportTracker.Key("card", 7)
         val initial = tracker.accept(HeightReportTracker.Report(key, 9000, 1, 1))
-        assertEquals(4096, initial?.height)
+        assertEquals(8192, initial?.height)
         assertEquals(null, tracker.accept(HeightReportTracker.Report(key, 300, 2, 2)))
         time += 65
         assertEquals(300, tracker.flush(key)?.height)

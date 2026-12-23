@@ -4,20 +4,20 @@ import android.annotation.SuppressLint
 import android.webkit.WebSettings
 
 internal data class WebViewSettingsPolicy(
-    val allowFileAccess: Boolean = false,
-    val allowContentAccess: Boolean = false,
+    val allowFileAccess: Boolean = true,
+    val allowContentAccess: Boolean = true,
     val allowFileAccessFromFileURLs: Boolean = false,
     val allowUniversalAccessFromFileURLs: Boolean = false,
     val mixedContentMode: Int = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW,
-    val javaScriptCanOpenWindowsAutomatically: Boolean = false,
-    val supportMultipleWindows: Boolean = false,
+    val javaScriptCanOpenWindowsAutomatically: Boolean = true,
+    val supportMultipleWindows: Boolean = true,
     val blockNetworkLoads: Boolean = false,
 ) {
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION") // Set legacy flags explicitly on every supported API.
     fun applyTo(settings: WebSettings) = with(settings) {
         javaScriptEnabled = true
-        domStorageEnabled = false
+        domStorageEnabled = true
         setGeolocationEnabled(false)
         allowFileAccess = this@WebViewSettingsPolicy.allowFileAccess
         allowContentAccess = this@WebViewSettingsPolicy.allowContentAccess

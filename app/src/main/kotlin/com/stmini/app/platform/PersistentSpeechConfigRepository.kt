@@ -36,7 +36,7 @@ class PersistentSpeechConfigRepository(
             DomainResult.Ok(Unit)
         } catch (e: CancellationException) { throw e
         } catch (e: Error) { throw e
-        } catch (_: Exception) { integrity("speech_config_recovery_failed") }
+        } catch (e: Exception) { DomainResult.Err(DomainError.IntegrityFailed("speech_config_recovery_failed", e.message ?: e.cause?.message ?: e.javaClass.simpleName)) }
     } }
 
     override suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig> = withContext(ioDispatcher) { lock.withLock {
@@ -50,7 +50,7 @@ class PersistentSpeechConfigRepository(
             DomainResult.Ok(result)
         } catch (e: CancellationException) { throw e }
         catch (e: Error) { throw e }
-        catch (e: Exception) { DomainResult.Err(DomainError.IntegrityFailed("speech_config_save_failed", "Speech configuration could not be saved")) }
+        catch (e: Exception) { DomainResult.Err(DomainError.IntegrityFailed("speech_config_save_failed", e.message ?: e.cause?.message ?: e.javaClass.simpleName)) }
     } }
 
     override suspend fun clearEndpoint(): DomainResult<SpeechConfig> {

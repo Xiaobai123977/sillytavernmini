@@ -117,7 +117,7 @@ class PngCardCodec : CardCodec {
                 break
             }
         }
-        if (!sawEnd || position != bytes.size) throw PngFormatException("invalid_png_structure", "invalid PNG structure")
+        if (!sawEnd) throw PngFormatException("invalid_png_structure", "invalid PNG structure")
         return result
     }
 

@@ -4,6 +4,8 @@ import com.stmini.core.model.SecretMaterial
 import com.stmini.core.model.SecretStore
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -23,9 +25,10 @@ class AtomicJsonFile(private val file: File) {
             output.write(text.toByteArray(Charsets.UTF_8))
             output.fd.sync()
         }
-        if (!temporary.renameTo(file)) {
-            if (file.exists() && !file.delete()) error("Could not replace ${file.name}")
-            check(temporary.renameTo(file)) { "Could not commit ${file.name}" }
+        try {
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 }

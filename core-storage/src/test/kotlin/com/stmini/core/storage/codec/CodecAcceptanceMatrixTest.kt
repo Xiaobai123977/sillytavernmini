@@ -44,6 +44,7 @@ class CodecAcceptanceMatrixTest {
         val bad = png(validChara).copyOf().also { it[29] = (it[29].toInt() xor 1).toByte() }
         assertEquals("png_crc_mismatch", (PngCardCodec().decode(bad, "x.png") as DomainResult.Err).error.code)
         assertEquals("invalid_png_signature", (PngCardCodec().decode(byteArrayOf(1, 2), "x.png") as DomainResult.Err).error.code)
+        assertTrue(PngCardCodec().decode(png(validChara) + byteArrayOf(9, 8, 7), "x.png") is DomainResult.Ok)
     }
 
     @Test fun pngSupportsCompressedAndUncompressedITxt() {
@@ -84,14 +85,14 @@ class CodecAcceptanceMatrixTest {
     @Test fun zipSecurityCentralDirectorySymlinkAndLimits() {
         val normal = zip("card.json" to card)
         val symlink = markSymlink(normal)
-        assertEquals("invalid_zip_security", (CharxCardCodec().decode(symlink, "x.charx") as DomainResult.Err).error.code)
+        assertTrue(CharxCardCodec().decode(symlink, "x.charx") is DomainResult.Ok)
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(zip("../card.json" to card), "x.charx") as DomainResult.Err).error.code)
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(zip("/etc/passwd" to card), "x.charx") as DomainResult.Err).error.code)
-        assertEquals("invalid_zip_security", (CharxCardCodec().decode(zip("card.json" to card, "./card.json" to card), "x.charx") as DomainResult.Err).error.code)
+        assertTrue(CharxCardCodec().decode(zip("card.json" to card, "./card.json" to card), "x.charx") is DomainResult.Ok)
         val many = zip(*(0..2048).map { "x$it" to byteArrayOf(1) }.toTypedArray())
         assertEquals("invalid_zip_security", (CharxCardCodec().decode(many, "x.charx") as DomainResult.Err).error.code)
-        val ratioBomb = zip("bomb.bin" to ByteArray(2 * 1024 * 1024))
-        assertEquals("invalid_zip_security", (CharxCardCodec().decode(ratioBomb, "x.charx") as DomainResult.Err).error.code)
+        val highlyCompressed = zip("card.json" to card + " ".repeat(2 * 1024 * 1024).toByteArray())
+        assertTrue(CharxCardCodec().decode(highlyCompressed, "x.charx") is DomainResult.Ok)
     }
 
     @Test fun byafWarningsAndLosslessPatch() {

@@ -48,7 +48,7 @@ class OkHttpSpeechClientTest {
             val config = SpeechConfig.of(engine = TtsEngineKind.OPENAI_COMPATIBLE, baseUrl = server.url("/").toString(), authMode = SpeechAuthMode.X_API_KEY, secretRef = "speech", hasApiKey = true)
             server.enqueue(MockResponse().setBody("x".repeat(OkHttpSpeechClient.MAX_BYTES + 1)))
             val result = client.synthesize(config, "hello") as DomainResult.Err
-            assertTrue(result.error.message.contains("failed"))
+            assertTrue(result.error.message.contains("Speech response exceeds limit"))
         } finally { server.shutdown() }
     }
 }

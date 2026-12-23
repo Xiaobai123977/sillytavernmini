@@ -71,8 +71,8 @@ class PersistentAiConfigRepository(
             throw e
         } catch (e: Error) {
             throw e
-        } catch (_: Exception) {
-            integrity("ai_config_recovery_failed")
+        } catch (e: Exception) {
+            DomainResult.Err(DomainError.IntegrityFailed("ai_config_recovery_failed", e.message ?: e.cause?.message ?: e.javaClass.simpleName))
         }
     } }
 
@@ -174,30 +174,18 @@ class PersistentAiConfigRepository(
         val oldBytes = file.read()?.toByteArray()
         val oldRoot = oldBytes?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
         val previousSensitive = oldRoot?.get("sensitiveHeaders")?.jsonObject ?: JsonObject(emptyMap())
-        val headerUpdates = linkedMapOf<String, SecretUpdate>()
         val sensitive = linkedMapOf<String, JsonObject>()
         val cleanProviders = providers.map { provider ->
-            val headerRefs = linkedMapOf<String, JsonPrimitive>()
-            val cleanHeaders = provider.defaultHeaders.filter { (name, value) ->
-                if (isSensitive(name, provider.additionalSensitiveHeaderNames)) {
-                    val ref = "header:${provider.id.value}:${name.lowercase()}"
-                    headerUpdates[ref] = SecretUpdate.Set(SecretMaterial.of(value))
-                    headerRefs[name] = JsonPrimitive(ref)
-                    false
-                } else true
-            }
-            sensitive[provider.id.value] = JsonObject(headerRefs)
             AiProviderConfig.of(provider.id, provider.name, provider.kind, provider.baseUrl, provider.apiWireMode,
-                cleanHeaders, provider.additionalSensitiveHeaderNames, provider.secretRef, provider.hasApiKey, provider.enabled, provider.updatedAtEpochMs)
+                provider.defaultHeaders, emptySet(), provider.secretRef,
+                updates[provider.secretRef] is SecretUpdate.Set || secretStore.has(provider.secretRef),
+                provider.enabled, provider.updatedAtEpochMs)
         }
-        val oldHeaderRefs = previousSensitive.values.flatMap { it.jsonObject.values.map { value -> value.jsonPrimitive.content } }.toSet()
-        val newHeaderRefs = sensitive.values.flatMap { it.values.map { value -> value.jsonPrimitive.content } }.toSet()
-        val effectiveUpdates = updates + headerUpdates
-        val effectiveDeletes = deletes + (oldHeaderRefs - newHeaderRefs) + effectiveUpdates.filterValues { it == SecretUpdate.Clear }.keys
-        effectiveUpdates.forEach { (ref, update) -> when (update) {
-            SecretUpdate.Keep, SecretUpdate.Clear -> Unit
-            is SecretUpdate.Set -> secretStore.put(ref, update.secret)
-        } }
+        val effectiveUpdates = updates
+        val effectiveDeletes = deletes + effectiveUpdates.filterValues { it == SecretUpdate.Clear }.keys
+        effectiveUpdates.forEach { (ref, update) ->
+            if (update is SecretUpdate.Set) secretStore.put(ref, update.secret)
+        }
         val payload = snapshot(cleanProviders, pools, routing, sensitive)
         file.write(payload)
         effectiveDeletes.forEach { secretStore.delete(it) }

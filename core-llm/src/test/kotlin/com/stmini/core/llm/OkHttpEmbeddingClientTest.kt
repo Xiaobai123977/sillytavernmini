@@ -104,7 +104,9 @@ class OkHttpEmbeddingClientTest {
         listOf(401 to LlmErrorCode.AUTH_FAILED, 429 to LlmErrorCode.RATE_LIMITED, 500 to LlmErrorCode.SERVER_ERROR).forEach { (status, code) ->
             server.enqueue(MockResponse().setResponseCode(status).setBody("credential echo embedding-secret-123"))
             val result = client().embed(listOf("a"), identity)
-            assertEquals(code, (((result as DomainResult.Err).error) as DomainError.LlmFailure).llmCode)
+            val failure = (((result as DomainResult.Err).error) as DomainError.LlmFailure)
+            assertEquals(code, failure.llmCode)
+            assertTrue(failure.message.contains("credential echo embedding-secret-123"))
         }
         assertEquals(3, logs.recentLogs.value.size)
         assertTrue(logs.recentLogs.value.all { !it.redactedSummary.contains("embedding-secret-123") })

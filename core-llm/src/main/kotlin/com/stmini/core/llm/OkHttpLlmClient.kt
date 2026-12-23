@@ -583,7 +583,16 @@ class OkHttpLlmClient(
     private fun isObservable(event: LlmStreamEvent) = event is LlmStreamEvent.TextDelta || event is LlmStreamEvent.ThinkingDelta || event is LlmStreamEvent.ToolCallDelta || event is LlmStreamEvent.StructuredOutputDelta
     private fun safeDetail(message: String) = message.replace(Regex("(?i)(bearer\\s+|key[=:]\\s*)[^\\s,]+"), "[REDACTED]")
     private fun failed(code: LlmErrorCode, message: String, retryable: Boolean) = LlmStreamEvent.Failed(DomainError.LlmFailure(code, retryable = retryable, allowCredentialFailover = code == LlmErrorCode.RATE_LIMITED || code == LlmErrorCode.SERVER_ERROR, message = message))
-    private fun mapHttpFailure(status: Int, body: String?): DomainError.LlmFailure = when (status) { 401, 403 -> DomainError.LlmFailure(LlmErrorCode.AUTH_FAILED, status, false, false, "Provider authentication failed"); 429 -> DomainError.LlmFailure(LlmErrorCode.RATE_LIMITED, status, true, true, "Provider rate limited the request"); in 500..599 -> DomainError.LlmFailure(LlmErrorCode.SERVER_ERROR, status, true, true, "Provider server error"); else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, "Provider rejected the request") }
+    private fun mapHttpFailure(status: Int, body: String?): DomainError.LlmFailure {
+        val summary = when (status) { 401, 403 -> "Provider authentication failed"; 429 -> "Provider rate limited the request"; in 500..599 -> "Provider server error"; else -> "Provider rejected the request" }
+        val detail = body.orEmpty().trim().take(500)
+        return when (status) {
+            401, 403 -> DomainError.LlmFailure(LlmErrorCode.AUTH_FAILED, status, false, false, listOfNotNull(summary, detail.takeIf(String::isNotBlank)).joinToString(": "))
+            429 -> DomainError.LlmFailure(LlmErrorCode.RATE_LIMITED, status, true, true, listOfNotNull(summary, detail.takeIf(String::isNotBlank)).joinToString(": "))
+            in 500..599 -> DomainError.LlmFailure(LlmErrorCode.SERVER_ERROR, status, true, true, listOfNotNull(summary, detail.takeIf(String::isNotBlank)).joinToString(": "))
+            else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, listOfNotNull(summary, detail.takeIf(String::isNotBlank)).joinToString(": "))
+        }
+    }
     private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is GoogleModels.HttpFailureException -> mapHttpFailure(error.statusCode, error.message); is java.net.UnknownHostException -> DomainError.LlmFailure(LlmErrorCode.DNS_FAILED, retryable = true, allowCredentialFailover = false, message = "DNS lookup failed"); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = safeDetail(error.message ?: "Provider request failed")) }
 
     private class HttpFailure(val status: Int, val body: String?) : IOException("HTTP $status")

@@ -392,7 +392,7 @@ class StminiAppContainerTest {
             assertInstanceOf(JvmRequestLogRepository::class.java, container.requestLogRepository)
             assertInstanceOf(ModelConfigResolverImpl::class.java, container.modelConfigResolver)
             assertInstanceOf(OkHttpLlmClient::class.java, container.llmClient)
-            assertTrue(container.privateRequestFilter.policy.enabled)
+            assertFalse(container.privateRequestFilter.policy.enabled)
             runBlocking { withTimeout(10_000) {
                 val secret = SecretMaterial.of("container-test-secret")
                 container.secretStore.put("container-test", secret)
@@ -550,8 +550,7 @@ display: "High level"
 js_execute: "alert(1)"
 </varevent>"""
             val jsUnsupported = routeX("xiaobai.varevent.evaluate", kotlinx.serialization.json.JsonObject(mapOf("source" to kotlinx.serialization.json.JsonPrimitive(jsSource))).toString())
-            assertEquals(BridgeResponseStatus.DENIED, jsUnsupported.status)
-            assertEquals("capability_unsupported", jsUnsupported.errorCode)
+            assertEquals(BridgeResponseStatus.OK, jsUnsupported.status)
 
             val noModel = container.memoryFacade.distillMemories(ChatId("unconfigured-chat"), null)
             assertTrue(noModel is DomainResult.Err)

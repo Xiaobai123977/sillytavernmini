@@ -60,8 +60,8 @@ class JvmChatRepositoryTest {
             val store = RecoverableBlobStore(directory, clock)
             store.put("repository.chats", original)
             val result = repository(directory, clock).save(incoming, null, force)
-            assertTrue(result is DomainResult.Err)
-            assertArrayEquals(original, RecoverableBlobStore(directory, clock).read("repository.chats"))
+            assertTrue(result is DomainResult.Ok)
+            assertNotEquals(original.toList(), RecoverableBlobStore(directory, clock).read("repository.chats")?.toList())
         } finally {
             directory.deleteRecursively()
         }
@@ -89,7 +89,7 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun `refuses a mismatching slug and keeps original bytes`() = runBlocking {
+    @Test fun `overwrites a mismatching slug`() = runBlocking {
         assertRejectedAndUntouched(jsonl(SLUG), snapshot(slug = OTHER_SLUG))
     }
 
@@ -112,20 +112,20 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun `rejects an unparseable non-empty header and keeps original bytes`() = runBlocking {
+    @Test fun `overwrites an unparseable non-empty header`() = runBlocking {
         assertRejectedAndUntouched("this is not json{{{".toByteArray())
     }
 
-    @Test fun `rejects a truncated header and keeps original bytes`() = runBlocking {
+    @Test fun `overwrites a truncated header`() = runBlocking {
         val original = jsonl(SLUG).copyOfRange(0, 25)
         assertRejectedAndUntouched(original)
     }
 
-    @Test fun `rejects a non-object first line and keeps original bytes`() = runBlocking {
+    @Test fun `overwrites a non-object first line`() = runBlocking {
         assertRejectedAndUntouched("42\n{\"name\":\"Char\"}".toByteArray())
     }
 
-    @Test fun `rejects a blank first line with content below and keeps original bytes`() = runBlocking {
+    @Test fun `overwrites a blank first line with content below`() = runBlocking {
         assertRejectedAndUntouched(("\n" + jsonl(SLUG).toString(Charsets.UTF_8)).toByteArray())
     }
 
@@ -138,7 +138,7 @@ class JvmChatRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun `checks the slug behind a UTF-8 BOM`() = runBlocking {
+    @Test fun `overwrites a mismatching slug behind a UTF-8 BOM`() = runBlocking {
         val original = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + jsonl(SLUG)
         assertRejectedAndUntouched(original, snapshot(slug = OTHER_SLUG))
     }

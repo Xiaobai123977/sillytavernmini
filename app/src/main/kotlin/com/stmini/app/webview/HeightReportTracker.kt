@@ -3,7 +3,7 @@ package com.stmini.app.webview
 /** Records high-water marks and exposes a trailing-edge flush for reports suppressed by throttling. */
 class HeightReportTracker(
     private val minHeightPx: Int = 80,
-    private val maxHeightPx: Int = 4096,
+    private val maxHeightPx: Int = 8192,
     private val hysteresisPx: Int = 2,
     private val minIntervalMs: Long = 65,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },

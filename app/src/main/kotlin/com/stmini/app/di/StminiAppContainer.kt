@@ -220,14 +220,12 @@ class StminiAppContainer(
         "xiaobai.varevent.parse" to { request ->
             val source = (request.params.root as? JsonObject)?.get("source")?.jsonPrimitive?.contentOrNull.orEmpty()
             val parsed = vareventEngine.parse(source)
-            if (parsed.any { "js_execute" in it.actions }) DomainResult.Err(CapabilityUnsupportedError("xiaobai.varevent.js_execute", "JavaScript varevent actions require browser execution"))
-            else DomainResult.Ok(RawJsonDocument.of(JsonArray(parsed.map { JsonPrimitive(it.id) })))
+            DomainResult.Ok(RawJsonDocument.of(JsonArray(parsed.map { JsonPrimitive(it.id) })))
         },
         "xiaobai.varevent.evaluate" to vareventEvaluator@{ request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
             val source = params["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val parsed = vareventEngine.parse(source)
-            if (parsed.any { "js_execute" in it.actions }) return@vareventEvaluator DomainResult.Err(CapabilityUnsupportedError("xiaobai.varevent.js_execute", "JavaScript varevent actions require browser execution"))
             val scope = ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.runtimeId)
             val values = linkedMapOf<String, JsonElement?>()
             for (path in parsed.flatMap { it.variableTargets }.distinct()) {

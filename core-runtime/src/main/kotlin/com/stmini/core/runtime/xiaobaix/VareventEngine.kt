@@ -65,17 +65,8 @@ class VareventEngine {
     private fun evaluateBlocks(blocks: List<VareventBlock>, readPath: (String) -> JsonElement?): DomainResult<List<Evaluation>> {
         val result = mutableListOf<Evaluation>()
         for (block in blocks) {
-            block.events.forEach { event ->
-                val unknown = event.actions.keys - setOf("display", "js_execute")
-                if (unknown.isNotEmpty()) {
-                    return DomainResult.Err(DomainError.Validation(
-                        "varevent_unsupported_action",
-                        "Unsupported varevent action(s): ${unknown.joinToString()}",
-                    ))
-                }
-            }
             for (event in block.events.asReversed()) {
-                if (event.actions["display"].isNullOrBlank() && event.actions["js_execute"].isNullOrBlank()) continue
+                if (event.actions.values.all(String::isBlank)) continue
                 val condition = event.condition
                 val matched = if (condition.isNullOrBlank()) true else try {
                     ConditionParser(condition, readPath).parse()

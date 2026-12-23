@@ -39,7 +39,7 @@ class AttachmentIngestServiceTest {
         assertTrue(documents.names.isEmpty())
     }
 
-    @Test fun `pdf validates signature and enforces bounded twenty MiB input`() = runBlocking {
+    @Test fun `pdf validates signature and enforces bounded sixty-four MiB input`() = runBlocking {
         var lastLimit = -1L
         val source = object : BoundedByteSource {
             private val data = ByteArray(16) { 0 }.also { "%PDF-1.7".toByteArray().copyInto(it) }
@@ -50,7 +50,7 @@ class AttachmentIngestServiceTest {
         val valid = service.prepareAttachment(source, "x.pdf") as DomainResult.Ok
         assertEquals(AttachmentKind.PDF, valid.value.kind)
         assertEquals("application/pdf", valid.value.mimeType)
-        assertEquals(20L * 1024L * 1024L, lastLimit)
+        assertEquals(64L * 1024L * 1024L, lastLimit)
         val bad = service.prepareAttachment(ByteArraySource.of("not pdf".toByteArray()), "bad.pdf") as DomainResult.Err
         assertEquals("invalid_pdf", bad.error.code)
         val tooLarge = object : BoundedByteSource {
@@ -59,7 +59,7 @@ class AttachmentIngestServiceTest {
         }
         val large = service.prepareAttachment(tooLarge, "large.pdf") as DomainResult.Err
         assertEquals("pdf_too_large", large.error.code)
-        assertEquals(20L * 1024L * 1024L, lastLimit)
+        assertEquals(64L * 1024L * 1024L, lastLimit)
     }
 
     @Test fun `office and plain text delegate extraction with requested character bound`() = runBlocking {

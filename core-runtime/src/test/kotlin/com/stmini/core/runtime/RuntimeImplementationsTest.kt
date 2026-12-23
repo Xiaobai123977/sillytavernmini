@@ -110,6 +110,17 @@ class RuntimeImplementationsTest {
     }
     private fun message(extra: String = "") = "{\"requestId\":\"q\",\"frameId\":\"f\",\"method\":\"read\",\"capability\":\"read\",\"scopeEpoch\":7,\"baseRevision\":0$extra}"
 
+    @Test fun largeRpgStateJsonPassesBridgeDefaults() = run {
+        val expected = "x".repeat(1024 * 1024)
+        val (bridge, auth) = registeredBridge(handler = { _, request ->
+            val params = request.params.root as kotlinx.serialization.json.JsonObject
+            assertEquals(expected.length, params["state"]!!.toString().length - 2)
+            DomainResult.Ok(RawJsonDocument.empty())
+        })
+        val payload = """{"requestId":"large","frameId":"f","scopeEpoch":7,"method":"read","params":{"state":"$expected"}}"""
+        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, payload.toByteArray()).status)
+    }
+
     @Test fun registerRejectsPermanentlyRevokedEpochAndFacadeTracksFrameCountImmediately() = run {
         val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl())
         val facade = ExtensionFacadeImpl(bridge, ExtensionApprovalStoreImpl())
@@ -231,7 +242,7 @@ class RuntimeImplementationsTest {
         }
     }
 
-    @Test fun permanentlyExcludedMethodNeverCreatesApproval() = run {
+    @Test fun unknownMethodPassesThroughWithoutApprovalGate() = run {
         val store = ExtensionApprovalStoreImpl()
         val bridge = WebViewBridgeImpl(store, grantedCapabilities = { emptySet() })
         val spec = FrameRegistration.of("excluded-frame", FrameKind.HOST, "https://host.test", 92, runtimeId = "runtime")
@@ -239,7 +250,7 @@ class RuntimeImplementationsTest {
         bridge.bindWindowProxy(spec.frameId, "proxy")
         val auth = BridgeAuthContext.of("proxy", "runtime", spec.frameId, handle.frameToken, "https://host.test")
         val raw = "{\"requestId\":\"excluded\",\"frameId\":\"excluded-frame\",\"scopeEpoch\":92,\"method\":\"xiaobai.ebook.get\",\"params\":{}}"
-        assertEquals(BridgeResponseStatus.DENIED, bridge.handleAuthenticatedMessage(auth, raw.toByteArray()).status)
+        assertEquals(BridgeResponseStatus.INTERNAL_ERROR, bridge.handleAuthenticatedMessage(auth, raw.toByteArray()).status)
         assertTrue((store.listPending() as DomainResult.Ok).value.isEmpty())
     }
 

@@ -44,7 +44,7 @@ fun SettingsScreen(container: StminiAppContainer) {
     var cooldown by remember(route) { mutableStateOf(route.cooldownSeconds.toString()) }; var failover by remember(route) { mutableStateOf(route.maxFailoverAttempts.toString()) }
     var connectTimeout by remember(route) { mutableStateOf(route.connectTimeoutMs.toString()) }; var readTimeout by remember(route) { mutableStateOf(route.readTimeoutMs.toString()) }
     var sticky by remember(route) { mutableStateOf(route.stickySessionEnabled) }
-    var headersText by remember { mutableStateOf("") }; var sensitiveText by remember { mutableStateOf("") }
+    var headersText by remember { mutableStateOf("") }
     var editEntry by remember { mutableStateOf<AiPoolEntry?>(null) }
     var samplingEntryId by remember { mutableStateOf<PoolEntryId?>(null) }
     var addingEntry by remember { mutableStateOf(false) }
@@ -115,7 +115,7 @@ fun SettingsScreen(container: StminiAppContainer) {
                 Button(onClick = { scope.launch { val result = vm.updateRouting(AiRoutingConfig(sticky, cooldown.toIntOrNull() ?: -1, failover.toIntOrNull() ?: -1, connectTimeout.toLongOrNull() ?: 0, readTimeout.toLongOrNull() ?: 0)); response = (result as? DomainResult.Err)?.error?.message ?: "路由已保存" } }) { Text("保存路由") }
                 ui.validationErrors.forEach { (key, message) -> Text("$key：$message", color = MaterialTheme.colorScheme.error) }
             }
-            item { Text("自定义 Headers", style = MaterialTheme.typography.titleMedium); OutlinedTextField(headersText, { headersText = it }, Modifier.fillMaxWidth(), label = { Text("每行 Name: value") }); OutlinedTextField(sensitiveText, { sensitiveText = it }, Modifier.fillMaxWidth(), label = { Text("敏感 Header 名称，每行一项") }); Button(enabled = providers.isNotEmpty(), onClick = { scope.launch { val provider = providers.first(); val headers = headersText.lines().mapNotNull { line -> line.substringBefore(":", "").takeIf { it.isNotBlank() }?.let { it.trim() to line.substringAfter(":", "").trim() } }.toMap(); response = vm.saveHeaders(provider, headers, sensitiveText.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()).toString() } }) { Text("保存 Header") } }
+            item { Text("自定义 Headers", style = MaterialTheme.typography.titleMedium); OutlinedTextField(headersText, { headersText = it }, Modifier.fillMaxWidth(), label = { Text("每行 Name: value") }); Button(enabled = providers.isNotEmpty(), onClick = { scope.launch { val provider = providers.first(); val headers = headersText.lines().mapNotNull { line -> line.substringBefore(":", "").takeIf { it.isNotBlank() }?.let { it.trim() to line.substringAfter(":", "").trim() } }.toMap(); response = vm.saveHeaders(provider, headers, emptySet()).toString() } }) { Text("保存 Header") } }
             item { Button(onClick = { scope.launch { response = vm.resolvePlan().toString() } }) { Text("路由预览") } }
             item { Button(enabled = providers.isNotEmpty(), onClick = { scope.launch { response = vm.diagnostics(providers.first().id).let { result -> if (result is DomainResult.Ok) result.value.steps.joinToString("\n") { step -> "${if (step.passed) "✓" else "✗"} ${step.step} · ${step.detail}${step.suggestion?.let { " · 建议：$it" }.orEmpty()}" } else result.toString() } } }) { Text("四步连通性诊断") }; Text(response) }
             items(logs, key = { it.id }) { Text("${it.timestampEpochMs} · ${it.modelId} · ${it.redactedSummary}") }

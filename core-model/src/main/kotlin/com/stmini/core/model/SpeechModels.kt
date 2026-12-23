@@ -14,7 +14,7 @@ class SpeechConfig private constructor(
     val ready: Boolean get() = engine == TtsEngineKind.SYSTEM || (engine == TtsEngineKind.OPENAI_COMPATIBLE && apiReady)
     companion object {
         fun of(engine: TtsEngineKind = TtsEngineKind.SYSTEM, autoSpeak: AutoSpeakMode = AutoSpeakMode.OFF, voiceBubbles: Boolean = true, baseUrl: String = "", speechPath: String = "/audio/speech", model: String = "", voice: String = "", speed: Double = 1.0, instructions: String = "", authMode: SpeechAuthMode = SpeechAuthMode.BEARER, secretRef: String = "speech_api_key", hasApiKey: Boolean = false): SpeechConfig {
-            if (baseUrl.isNotBlank()) { val uri = java.net.URI(baseUrl); require(uri.scheme?.lowercase() in setOf("http", "https") && uri.host != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) }
+            if (baseUrl.isNotBlank()) { val uri = java.net.URI(baseUrl); require(uri.scheme?.lowercase() in setOf("http", "https") && uri.host != null) }
             require(speed.isFinite())
             return SpeechConfig(engine, autoSpeak, voiceBubbles, baseUrl.trimEnd('/'), speechPath, model, voice, speed.coerceIn(0.25, 4.0), instructions, authMode, secretRef, hasApiKey)
         }

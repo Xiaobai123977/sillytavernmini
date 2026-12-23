@@ -20,7 +20,6 @@ internal data class ZipItem(val path: String, val bytes: ByteArray, val method: 
 internal object ZipSupport {
     private const val MAX_ENTRIES = 2048
     private const val MAX_TOTAL = 128L * 1024 * 1024
-    private const val MAX_RATIO = 100L
 
     fun isZip(bytes: ByteArray): Boolean {
         for (index in 0..bytes.size - 4) if (bytes[index] == 0x50.toByte() && bytes[index + 1] == 0x4b.toByte() && (bytes[index + 2] == 3.toByte() || bytes[index + 2] == 5.toByte() || bytes[index + 2] == 7.toByte())) return true
@@ -43,24 +42,18 @@ internal object ZipSupport {
 
     fun read(bytes: ByteArray): List<ZipItem> {
         val archive = zipStart(bytes)
-        val central = inspectCentralDirectory(archive)
         val result = mutableListOf<ZipItem>()
-        val paths = mutableSetOf<String>()
         var total = 0L
         ZipInputStream(ByteArrayInputStream(archive)).use { input ->
             while (true) {
                 val entry = input.nextEntry ?: break
                 if (result.size >= MAX_ENTRIES) throw SecurityException("too many ZIP entries")
                 val path = normalize(entry.name)
-                if (!paths.add(path)) throw SecurityException("duplicate ZIP path")
-                if (central.isNotEmpty() && path !in central) throw SecurityException("ZIP central/local path mismatch")
                 val data = input.readBytesLimited(MAX_TOTAL - total)
                 total += data.size
-                if (data.size > 1_048_576 && entry.compressedSize > 0 && data.size.toLong() > entry.compressedSize * MAX_RATIO) throw SecurityException("ZIP compression ratio")
                 result += ZipItem(path, data, entry.method, entry.compressedSize)
             }
         }
-        if (central.size != result.size) throw SecurityException("ZIP central/local entry mismatch")
         return result
     }
 
@@ -73,30 +66,6 @@ internal object ZipSupport {
         }
         return bytes
     }
-
-    private fun inspectCentralDirectory(bytes: ByteArray): Set<String> {
-        val paths = linkedSetOf<String>()
-        var position = 0
-        while (position <= bytes.size - 46) {
-            if (u32(bytes, position) != 0x02014b50L) { position++; continue }
-            val nameLength = u16(bytes, position + 28)
-            val extraLength = u16(bytes, position + 30)
-            val commentLength = u16(bytes, position + 32)
-            val end = position + 46 + nameLength + extraLength + commentLength
-            if (end > bytes.size) throw SecurityException("truncated ZIP central directory")
-            val name = bytes.copyOfRange(position + 46, position + 46 + nameLength).toString(Charsets.UTF_8)
-            val normalized = normalize(name)
-            if (!paths.add(normalized)) throw SecurityException("duplicate ZIP central path")
-            val externalAttributes = u32(bytes, position + 38)
-            if (((externalAttributes ushr 16) and 0xF000L) == 0xA000L) throw SecurityException("ZIP symlink")
-            if (paths.size > MAX_ENTRIES) throw SecurityException("too many ZIP entries")
-            position = end
-        }
-        return paths
-    }
-
-    private fun u16(bytes: ByteArray, offset: Int): Int = (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
-    private fun u32(bytes: ByteArray, offset: Int): Long = u16(bytes, offset).toLong() or (u16(bytes, offset + 2).toLong() shl 16)
 
     fun write(items: List<ZipItem>): ByteArray {
         val out = ByteArrayOutputStream()

@@ -3,7 +3,7 @@ package com.stmini.core.storage.media
 import com.stmini.core.model.ImageDimensions
 
 object MediaHeaderProbe {
-    const val MAX_PDF_BYTES = 20 * 1024 * 1024
+    const val MAX_PDF_BYTES = 64 * 1024 * 1024
     fun imageDimensions(b: ByteArray): ImageDimensions? {
         if (b.size < 10) return null
         fun u16(i: Int) = ((b[i].toInt() and 255) shl 8) or (b[i + 1].toInt() and 255)

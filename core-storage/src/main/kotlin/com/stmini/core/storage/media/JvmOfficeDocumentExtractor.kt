@@ -13,15 +13,15 @@ import org.w3c.dom.Node
 
 class JvmOfficeDocumentExtractor : DocumentExtractorPort {
     companion object {
-        const val SAMPLE_MAX_BYTES = 2 * 1024 * 1024
-        const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
-        const val MAX_TOTAL_BYTES = 16 * 1024 * 1024
+        const val SAMPLE_MAX_BYTES = 64 * 1024 * 1024
+        const val MAX_ENTRY_BYTES = 32 * 1024 * 1024
+        const val MAX_TOTAL_BYTES = 128 * 1024 * 1024
         private val binaryFileExts = ("zip apk aab rar 7z tar gz bz2 xz zst jar war pdf doc docx xls xlsx ppt pptx odt ods odp rtf pages numbers key epub mobi azw3 chm ps psd ai eps fig sketch xd ttf otf woff woff2 eot class dex so dll exe msi dmg iso bin dat db sqlite sqlite3 realm wallet png jpg jpeg webp gif bmp heic heif avif tiff tif ico raw cr2 nef mp3 flac wav ogg oga m4a aac opus wma aiff mp4 mkv webm mov avi 3gp 3g2 ts m4v wmv mpg mpeg flv rmvb").split(' ').toSet()
     }
     override suspend fun extract(source: BoundedByteSource, fileName: String, maxChars: Int): DomainResult<ExtractedDocumentSample> {
         require(maxChars >= 0)
         try {
-            val bytes = source.readUpTo(SAMPLE_MAX_BYTES.toLong()) ?: return err("document_too_large", "Document exceeds 2 MiB")
+            val bytes = source.readUpTo(SAMPLE_MAX_BYTES.toLong()) ?: return err("document_too_large", "Document exceeds 64 MiB")
             if (bytes.isEmpty()) return err("document_unsupported", "Document is empty")
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val extracted = when (ext) {

@@ -109,8 +109,8 @@ class SafByteSource(
             throw e
         } catch (e: FileNotFoundException) {
             throw SafIoException("saf_open_failed", "Selected file could not be opened")
-        } catch (_: IOException) {
-            throw SafIoException("saf_io_failed", "Selected file could not be read")
+        } catch (e: IOException) {
+            throw SafIoException("saf_io_failed", e.message ?: "Selected file could not be read")
         }
     }
 
@@ -121,7 +121,7 @@ class SafByteSource(
     }
 
     companion object {
-        const val DEFAULT_MAX_BYTES = 32L * 1024 * 1024
+        const val DEFAULT_MAX_BYTES = 128L * 1024 * 1024
     }
 }
 
@@ -188,8 +188,8 @@ class SafByteSink(
             throw e
         } catch (e: FileNotFoundException) {
             throw SafIoException("saf_open_failed", "Export destination could not be opened")
-        } catch (_: IOException) {
-            throw SafIoException("saf_io_failed", "Export destination may be incomplete. Please retry")
+        } catch (e: IOException) {
+            throw SafIoException("saf_io_failed", e.message ?: "Export destination may be incomplete. Please retry")
         } finally {
             temp.delete()
         }
@@ -212,9 +212,9 @@ class SafAssetTransferCoordinator(
         throw e
     } catch (e: SafIoException) {
         when (e.code) {
-            "file_too_large" -> DomainResult.Err(DomainError.Validation("file_too_large", "File exceeds the 32 MiB limit"))
-            "saf_open_failed" -> DomainResult.Err(DomainError.Validation("saf_open_failed", "Selected document could not be opened"))
-            else -> DomainResult.Err(DomainError.Validation("saf_io_failed", "Document transfer failed. The SAF destination may be incomplete, please retry"))
+            "file_too_large" -> DomainResult.Err(DomainError.Validation("file_too_large", e.message ?: "File exceeds the 128 MiB limit"))
+            "saf_open_failed" -> DomainResult.Err(DomainError.Validation("saf_open_failed", e.message ?: "Selected document could not be opened"))
+            else -> DomainResult.Err(DomainError.Validation("saf_io_failed", e.message ?: "Document transfer failed"))
         }
     } catch (e: SecurityException) {
         DomainResult.Err(DomainError.AuthOrConfig("saf_permission_denied", "Document permission expired. Select the file again"))
