@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Lifecycle state of one generation of the sandbox host. */
+/** Lifecycle state of one generation of the WebView host. */
 enum class HostLifecycleState { UNINITIALIZED, CREATING, READY, CLOSING, CLOSED, RENDERER_GONE }
 data class WebViewHostStatus(val generation: Long, val runtimeId: String?, val scopeEpoch: Long?, val state: HostLifecycleState)
 data class WebViewRenderRequest(

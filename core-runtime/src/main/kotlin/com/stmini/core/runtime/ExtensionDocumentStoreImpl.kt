@@ -6,13 +6,34 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 /** In-memory, namespace-preserving implementation. The raw document is retained verbatim between edits. */
-class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
+class ExtensionDocumentStoreImpl(private val persistence: RuntimeStatePersistencePort? = null) : ExtensionDocumentStore {
     private data class Key(val extensionId: String, val namespace: String)
     private data class Cell(val epoch: Long, val revision: Long, val document: RawJsonDocument)
     private val mutex = Mutex()
     private val cells = mutableMapOf<Key, Cell>()
     private val epochs = mutableMapOf<Key, Long>()
     private val revokedEpochs = mutableSetOf<Long>()
+    private var loaded = false
+
+    private suspend fun ensureLoaded() = mutex.withLock {
+        if (loaded) return@withLock
+        persistence?.load("extension-documents")?.let { bytes -> runCatching {
+            Json.parseToJsonElement(bytes.decodeToString()).jsonArray.forEach { element ->
+                val item = element.jsonObject
+                val key = Key(item.getValue("extensionId").jsonPrimitive.content, item.getValue("namespace").jsonPrimitive.content)
+                cells[key] = Cell(0L, item.getValue("revision").jsonPrimitive.long, RawJsonDocument.of(item.getValue("document")))
+            }
+        } }
+        loaded = true
+    }
+
+    private suspend fun persistLocked() {
+        val entries = cells.map { (key, cell) -> buildJsonObject {
+            put("extensionId", key.extensionId); put("namespace", key.namespace)
+            put("revision", cell.revision); put("document", cell.document.root)
+        } }
+        persistence?.save("extension-documents", JsonArray(entries).toString().toByteArray())
+    }
 
     override suspend fun read(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<RawJsonDocument?> =
         when (val result = readSnapshot(extensionId, namespace, scopeEpoch)) {
@@ -20,16 +41,21 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
             is DomainResult.Ok -> DomainResult.Ok(result.value.document)
         }
 
-    override suspend fun readSnapshot(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<ExtensionDocumentSnapshot> = mutex.withLock {
+    override suspend fun readSnapshot(extensionId: String, namespace: String, scopeEpoch: Long): DomainResult<ExtensionDocumentSnapshot> {
+        ensureLoaded()
+        return mutex.withLock {
         val key = Key(extensionId, namespace)
         if (scopeEpoch in revokedEpochs) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", "$extensionId/$namespace", setOf("scopeEpoch"), "Scope epoch was revoked"))
         val epoch = epochs[key] ?: scopeEpoch.also { epochs[key] = it }
         if (scopeEpoch != epoch) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", "$extensionId/$namespace", setOf("scopeEpoch"), "Scope epoch expired"))
         val cell = cells[key]
         DomainResult.Ok(ExtensionDocumentSnapshot(cell?.document, epoch, cell?.revision ?: 0L))
+        }
     }
 
-    override suspend fun write(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument): DomainResult<VariableCommitResult> = mutex.withLock {
+    override suspend fun write(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument): DomainResult<VariableCommitResult> {
+        ensureLoaded()
+        return mutex.withLock {
         val key = Key(extensionId, namespace)
         if (scopeEpoch in revokedEpochs) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", "$extensionId/$namespace", setOf("scopeEpoch"), "Scope epoch was revoked"))
         val epoch = epochs[key] ?: scopeEpoch.also { epochs[key] = it }
@@ -42,10 +68,14 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
         val nextDocument = RawJsonDocument.of(merged)
         val next = VariableSnapshot(snapshot.scopeKey, epoch, revision + 1, nextDocument)
         cells[key] = Cell(epoch, next.revision, nextDocument)
+        persistLocked()
         DomainResult.Ok(VariableCommitResult.Committed(next))
+        }
     }
 
-    override suspend fun delete(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long): DomainResult<VariableCommitResult> = mutex.withLock {
+    override suspend fun delete(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long): DomainResult<VariableCommitResult> {
+        ensureLoaded()
+        return mutex.withLock {
         val key = Key(extensionId, namespace)
         if (scopeEpoch in revokedEpochs) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", "$extensionId/$namespace", setOf("scopeEpoch"), "Scope epoch was revoked"))
         val epoch = epochs[key] ?: scopeEpoch.also { epochs[key] = it }
@@ -55,21 +85,26 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
         val snapshot = VariableSnapshot(ScopeKey.of(VariableScopeKind.EXTENSION, extensionId = extensionId), epoch, revision, current?.document ?: RawJsonDocument.empty())
         if (baseRevision != revision) return@withLock DomainResult.Ok(VariableCommitResult.Conflict(snapshot))
         cells.remove(key)
+        persistLocked()
         DomainResult.Ok(VariableCommitResult.Committed(snapshot.copy(revision = revision + 1, data = RawJsonDocument.empty())))
+        }
     }
 
-    suspend fun readRaw(extensionId: String, scopeEpoch: Long): DomainResult<RawJsonDocument> = mutex.withLock {
+    suspend fun readRaw(extensionId: String, scopeEpoch: Long): DomainResult<RawJsonDocument> {
+        ensureLoaded()
+        return mutex.withLock {
         val matches = cells.filterKeys { it.extensionId == extensionId }
-        if (matches.values.any { it.epoch != scopeEpoch }) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", extensionId, setOf("scopeEpoch"), "Scope epoch expired"))
+        if (matches.values.any { it.epoch != 0L && it.epoch != scopeEpoch }) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", extensionId, setOf("scopeEpoch"), "Scope epoch expired"))
         val root = linkedMapOf<String, JsonElement>()
         matches.forEach { (key, value) -> root[key.namespace] = value.document.root }
         DomainResult.Ok(RawJsonDocument.fromJsonObject(JsonObject(root)))
+        }
     }
 
     suspend fun revokeEpoch(scopeEpoch: Long): Int = mutex.withLock {
         revokedEpochs += scopeEpoch
         val keys = (epochs.filterValues { it == scopeEpoch }.keys + cells.filterValues { it.epoch == scopeEpoch }.keys).toSet()
-        keys.forEach { key -> cells.remove(key); epochs.remove(key) }
+        keys.forEach(epochs::remove)
         keys.size
     }
 
@@ -83,11 +118,13 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
     suspend fun writeNamespace(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument) = write(extensionId, namespace, scopeEpoch, baseRevision, document)
     suspend fun readNamespace(extensionId: String, namespace: String, scopeEpoch: Long) = read(extensionId, namespace, scopeEpoch)
     suspend fun deleteNamespaceField(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long) = delete(extensionId, namespace, scopeEpoch, baseRevision)
-    suspend fun writeRaw(extensionId: String, scopeEpoch: Long, raw: RawJsonDocument): DomainResult<Unit> = mutex.withLock {
+    suspend fun writeRaw(extensionId: String, scopeEpoch: Long, raw: RawJsonDocument): DomainResult<Unit> {
+        ensureLoaded()
+        return mutex.withLock {
         if (scopeEpoch in revokedEpochs) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", extensionId, setOf("scopeEpoch"), "Scope epoch was revoked"))
         val obj = raw.root as? JsonObject ?: return@withLock DomainResult.Err(DomainError.Validation("invalid_extension_document", "Raw extension document must be an object"))
         val prior = cells.filterKeys { it.extensionId == extensionId }
-        if (prior.values.any { it.epoch != scopeEpoch }) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", extensionId, setOf("scopeEpoch"), "Scope epoch expired"))
+        if (prior.values.any { it.epoch != 0L && it.epoch != scopeEpoch }) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_document", extensionId, setOf("scopeEpoch"), "Scope epoch expired"))
         prior.keys.forEach(cells::remove)
         obj.forEach { (name, element) ->
             val key = Key(extensionId, name)
@@ -95,6 +132,8 @@ class ExtensionDocumentStoreImpl : ExtensionDocumentStore {
             epochs[key] = scopeEpoch
             cells[key] = Cell(scopeEpoch, rev, RawJsonDocument.of(element))
         }
+        persistLocked()
         DomainResult.Ok(Unit)
+        }
     }
 }

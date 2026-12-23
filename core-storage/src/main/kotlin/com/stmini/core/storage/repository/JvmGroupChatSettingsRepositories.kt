@@ -609,7 +609,7 @@ class JvmChatRepository(
         )
         val updated = ChatRecord(id, normalized)
         val next = LinkedHashMap(records).apply { put(id, updated) }
-        when (val persisted = persist(next)) {
+        when (val persisted = persist(next, changedChatId = id)) {
             is DomainResult.Err -> persisted
             is DomainResult.Ok -> { chatLoadErrors.remove(id); DomainResult.Ok(normalized) }
         }
@@ -618,7 +618,7 @@ class JvmChatRepository(
     override suspend fun delete(id: ChatId): DomainResult<Unit> = mutex.withLock {
         chatLoadErrors[id.value]?.let { return@withLock integrity("chat_load", it) }
         val next = LinkedHashMap(records).apply { remove(id.value) }
-        persist(next)
+        persist(next, deletedChatId = id.value)
     }
 
     private fun existingChatBytes(id: String): ByteArray? {
@@ -629,12 +629,17 @@ class JvmChatRepository(
 
     private fun chatKey(id: String): String = "$KEY.chat.$id"
 
-    private suspend fun persist(next: LinkedHashMap<String, ChatRecord>): DomainResult<Unit> = try {
-        val existingKeys = store.listKeys().filter { it.startsWith("$KEY.chat.") }.toSet()
-        val protectedCorrupt = chatLoadErrors.keys.filter { it != "*" }.map(::chatKey).toSet()
-        val operations = ArrayList<BlobBatchOperation>()
-        next.values.forEach { record -> operations += BlobBatchOperation.put(chatKey(record.id), encodeChat(record)) }
-        (existingKeys - next.keys.map(::chatKey).toSet() - protectedCorrupt).forEach { operations += BlobBatchOperation.delete(it) }
+    private suspend fun persist(
+        next: LinkedHashMap<String, ChatRecord>,
+        changedChatId: String? = null,
+        deletedChatId: String? = null,
+    ): DomainResult<Unit> = try {
+        val operations = ArrayList<BlobBatchOperation>(2)
+        if (changedChatId != null) {
+            val record = next[changedChatId] ?: error("Changed chat $changedChatId is missing")
+            operations += BlobBatchOperation.put(chatKey(changedChatId), encodeChat(record))
+        }
+        if (deletedChatId != null) operations += BlobBatchOperation.delete(chatKey(deletedChatId))
         val manifestIds = (next.keys + chatLoadErrors.keys.filter { it != "*" && it !in next.keys }).toList()
         val manifest = JsonArray(manifestIds.map(::JsonPrimitive)).toString().toByteArray()
         operations += BlobBatchOperation.put(KEY, manifest)

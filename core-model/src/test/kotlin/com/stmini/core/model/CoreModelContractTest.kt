@@ -132,8 +132,6 @@ class CoreModelContractTest {
         assertEquals("https://example.com", FrameRegistration.of("f", FrameKind.HOST, "HTTPS://EXAMPLE.COM:443", 1).expectedOrigin)
         assertEquals("http://example.com", FrameRegistration.of("f", FrameKind.HOST, "HTTP://Example.Com:80", 1).expectedOrigin)
         assertEquals("https://example.com:8443", FrameRegistration.of("f", FrameKind.HOST, "https://EXAMPLE.com:8443", 1).expectedOrigin)
-        assertThrows(IllegalArgumentException::class.java) { FrameRegistration.of("f", FrameKind.HOST, "null", 1) }
-        assertEquals("null", FrameRegistration.of("f", FrameKind.HOST, "null", 1, authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY).expectedOrigin)
         assertThrows(IllegalArgumentException::class.java) { FrameRegistration.of("f", FrameKind.HOST, "*", 1) }
 
         val capabilities = linkedSetOf("read")

@@ -28,28 +28,21 @@ object WebViewBootstrapBuilder {
             if (entry.channel) entry.channel.close();
             entry.frame.remove();
           };
-          const hasSandbox = frame => frame.getAttribute('sandbox') === 'allow-scripts';
           const live = (frameId, entry) => frames.get(frameId) === entry && entry.frame.isConnected &&
-            entry.frame.contentWindow === entry.contentWindow && hasSandbox(entry.frame);
+            entry.frame.contentWindow === entry.contentWindow;
           const drop = (frameId, entry) => {
             if (frames.get(frameId) !== entry) return;
             closeFrame(frameId);
             sendNative({kind:'drop', frameId, documentId:entry.documentId});
           };
           const activate = (frameId, entry) => {
-            if (!live(frameId, entry) || !entry.loaded || !entry.sourceOrigin || entry.channel) return;
+            if (!live(frameId, entry) || !entry.loaded || entry.channel) return;
             const channel = new MessageChannel();
             entry.channel = channel.port1;
             channel.port1.onmessageerror = () => drop(frameId, entry);
             channel.port1.onmessage = event => {
               if (!live(frameId, entry)) return;
               const message = event.data;
-              if (!entry.proved) {
-                if (!message || message.kind !== 'proof' || message.proof !== entry.proof) return drop(frameId, entry);
-                entry.proved = true;
-                sendNative({kind:'activate', frameId, documentId:entry.documentId, sourceOrigin:entry.sourceOrigin});
-                return;
-              }
               if (!entry.binding) return;
               try {
                 if (message?.kind !== 'request' && message?.kind !== 'stmini:height') throw new TypeError('Invalid card message');
@@ -63,24 +56,21 @@ object WebViewBootstrapBuilder {
                   error:{code:'protocol_error', message:'Invalid card transport envelope'}});
               }
             };
-            // Opaque origin has no serializable target origin. Send only the port until the document proves its identity.
-            const transfer = {type:'stmini:init', frameId};
-            entry.contentWindow.postMessage(transfer, '*', [channel.port2]);
+            entry.contentWindow.postMessage({type:'stmini:init', frameId}, HOST_ORIGIN, [channel.port2]);
+            sendNative({kind:'activate', frameId, documentId:entry.documentId, sourceOrigin:HOST_ORIGIN});
           };
-          const createSandboxedFrame = (frameId, html, options) => {
-            if (options.sandbox !== undefined && options.sandbox !== 'allow-scripts') throw new Error('Forbidden sandbox flags');
+          const createFrame = (frameId, html, options) => {
             const url = new URL(html.url);
-            if (url.origin !== '$CARD_ORIGIN' || url.pathname !== '/card/' + options.documentId || url.search || url.hash) {
+            if (url.origin !== '$HOST_ORIGIN' || url.pathname !== '/card/' + options.documentId || url.search || url.hash) {
               throw new Error('Invalid card document');
             }
             closeFrame(frameId);
             placeholders.get(frameId)?.remove();
             placeholders.delete(frameId);
             const frame = document.createElement('iframe');
-            frame.setAttribute('sandbox', 'allow-scripts');
             frame.referrerPolicy = 'no-referrer';
             frame.style.cssText = 'display:block;width:100%;height:80px;border:0';
-            const entry = {frame, documentId:options.documentId, proof:options.proof, eventIds:new Set(), eventOrder:[]};
+            const entry = {frame, documentId:options.documentId, sourceOrigin:HOST_ORIGIN, eventIds:new Set(), eventOrder:[]};
             frame.addEventListener('load', () => {
               if (!live(frameId, entry) || entry.loaded) return drop(frameId, entry);
               entry.loaded = true;
@@ -89,10 +79,7 @@ object WebViewBootstrapBuilder {
             frame.src = url.href;
             root.appendChild(frame);
             entry.contentWindow = frame.contentWindow;
-            if (!hasSandbox(frame) || !entry.contentWindow) {
-              frame.remove();
-              throw new Error('Unusable sandbox');
-            }
+            if (!entry.contentWindow) { frame.remove(); throw new Error('Frame is unavailable'); }
             frames.set(frameId, entry);
             entry.timer = setTimeout(() => drop(frameId, entry), 10000);
           };
@@ -101,7 +88,7 @@ object WebViewBootstrapBuilder {
             for (const [frameId, entry] of frames) {
               if (!live(frameId, entry)) drop(frameId, entry);
             }
-          }).observe(root, {childList:true, subtree:true, attributes:true, attributeFilter:['sandbox']});
+          }).observe(root, {childList:true, subtree:true});
           const attachNativePort = port => {
             nativePort = port;
             port.onmessageerror = () => console.error('Invalid native bridge message');
@@ -113,9 +100,9 @@ object WebViewBootstrapBuilder {
               const entry = frames.get(frameId);
               switch (message.kind) {
                 case 'mount':
-                  try { createSandboxedFrame(frameId, message.html, message.options); }
+                  try { createFrame(frameId, message.html, message.options); }
                   catch (error) {
-                    console.error('Sandbox registration rejected', error);
+                    console.error('Card registration failed', error);
                     sendNative({kind:'drop', frameId, documentId:message.options.documentId});
                   }
                   break;
@@ -131,18 +118,16 @@ object WebViewBootstrapBuilder {
                   }
                   break;
                 case 'binding':
-                  if (!entry || !live(frameId, entry) || !entry.proved || entry.binding || entry.documentId !== message.documentId) break;
+                  if (!entry || !live(frameId, entry) || !entry.channel || entry.binding || entry.documentId !== message.documentId) break;
                   clearTimeout(entry.timer);
                   entry.binding = message.auth;
                   entry.channel.postMessage({kind:'binding', auth:entry.binding});
                   break;
                 case 'height':
-                  if (entry && live(frameId, entry) && entry.documentId === message.documentId &&
-                      entry.binding?.tokenGeneration === message.tokenGeneration) entry.frame.style.height = message.height + 'px';
+                  if (entry && live(frameId, entry) && entry.documentId === message.documentId) entry.frame.style.height = message.height + 'px';
                   break;
                 case 'event':
-                  if (entry && live(frameId, entry) && entry.documentId === message.documentId &&
-                      entry.binding?.tokenGeneration === message.tokenGeneration) {
+                  if (entry && live(frameId, entry) && entry.documentId === message.documentId) {
                     const eventId = typeof message.eventId === 'string' ? message.eventId : '';
                     if (eventId && entry.eventIds.has(eventId)) break;
                     if (eventId) {
@@ -154,8 +139,7 @@ object WebViewBootstrapBuilder {
                   break;
                 case 'response':
                   if (message.documentId == null) hosts.receive(message.response);
-                  else if (entry && live(frameId, entry) && entry.documentId === message.documentId &&
-                      entry.binding?.tokenGeneration === message.tokenGeneration) entry.channel.postMessage(message.response);
+                  else if (entry && live(frameId, entry) && entry.documentId === message.documentId) entry.channel.postMessage(message.response);
                   break;
               }
             };
@@ -172,21 +156,14 @@ object WebViewBootstrapBuilder {
               nativeReady();
               return;
             }
-            const message = event.data;
-            if (!message || message.type !== 'stmini:ready') return;
-            const registered = frames.get(message.frameId);
-            if (!registered || event.source !== registered.contentWindow || event.origin !== 'null' || event.ports.length !== 0 ||
-                !live(message.frameId, registered) || message.documentId !== registered.documentId || registered.sourceOrigin) return;
-            registered.sourceOrigin = event.origin;
-            activate(message.frameId, registered);
-          });
+            });
           window.postMessage('stmini:host-origin', HOST_ORIGIN);
           installApi(hosts);
           $clientApi
         })();
     """.trimIndent()
 
-    internal fun cardHtml(frameId: String, documentId: String, proof: String, html: String): String = """
+    internal fun cardHtml(frameId: String, documentId: String, html: String): String = """
         <!doctype html><meta charset="utf-8"><script>
         (() => {
           'use strict';
@@ -242,7 +219,6 @@ object WebViewBootstrapBuilder {
               } else if (binding) client.receive(message);
             });
             call(startPort, port);
-            call(postPort, port, {kind:'proof', proof:${scriptString(proof)}});
           }
           window.addEventListener('message', acceptInit, true);
           installApi(client);

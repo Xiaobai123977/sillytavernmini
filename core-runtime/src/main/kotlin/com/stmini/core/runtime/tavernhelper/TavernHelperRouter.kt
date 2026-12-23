@@ -66,8 +66,9 @@ class TavernHelperRouter(
     private suspend fun routeMessages(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         val service = messages ?: return unsupported("tavern.messages")
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
+        val chatId = request.chatId ?: return validation("missing_chat_id", "chatId is required")
         return when (request.method.removePrefix("tavern.messages.")) {
-            "get" -> service.getChatMessages(params["range"]?.jsonPrimitive?.contentOrNull ?: "0", params["include_swipes"]?.jsonPrimitive?.booleanOrNull ?: false)
+            "get" -> service.getChatMessages(chatId, params["range"]?.jsonPrimitive?.contentOrNull ?: "0", params["include_swipes"]?.jsonPrimitive?.booleanOrNull ?: false)
                 .toPayload { list -> JsonArray(list.map(::messageJson)) }
             "set" -> {
                 val patches = (params["patches"] as? JsonArray)?.map(::patchJson) ?: emptyList()
@@ -76,20 +77,20 @@ class TavernHelperRouter(
                     "all" -> ChatMessageRefreshMode.ALL
                     else -> ChatMessageRefreshMode.AFFECTED
                 }
-                service.setChatMessages(patches, refresh, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
+                service.setChatMessages(chatId, patches, refresh, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
             }
             "create" -> {
                 val creates = (params["messages"] as? JsonArray)?.map(::createJson) ?: emptyList()
-                service.createChatMessages(creates, params["insert_before"]?.jsonPrimitive?.intOrNull, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
+                service.createChatMessages(chatId, creates, params["insert_before"]?.jsonPrimitive?.intOrNull, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
             }
             "delete" -> {
                 val ids = (params["message_ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
-                service.deleteChatMessages(ids, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
+                service.deleteChatMessages(chatId, ids, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
             }
             "deleteSwipe" -> {
                 val id = params["message_id"]?.jsonPrimitive?.contentOrNull ?: return validation("missing_message_id", "message_id is required")
                 val swipe = params["swipe_id"]?.jsonPrimitive?.intOrNull ?: return validation("missing_swipe_id", "swipe_id is required")
-                service.deleteSwipe(MessageId(id), swipe, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
+                service.deleteSwipe(chatId, MessageId(id), swipe, request.baseRevision).toPayload { snapshot -> JsonObject(mapOf("revision" to JsonPrimitive(snapshot.summary.revision))) }
             }
             else -> unsupported(request.method)
         }
@@ -135,13 +136,6 @@ class TavernHelperRouter(
         val script = params["script"]?.jsonPrimitive?.contentOrNull
             ?: params["command"]?.jsonPrimitive?.contentOrNull
             ?: return validation("missing_script", "script is required")
-        val classification = when (val result = port.classify(script)) {
-            is DomainResult.Err -> return result
-            is DomainResult.Ok -> result.value
-        }
-        if (classification.tier == SlashPermissionTier.FORBIDDEN) {
-            return DomainResult.Err(DomainError.Validation("stscript_command_forbidden", "STscript command is forbidden: ${classification.forbiddenCommand ?: "unknown"}"))
-        }
         return when (val result = port.execute(script, request.chatId, request.messageId, request.swipeId?.toIntOrNull(), request.extensionId, request.scopeEpoch)) {
             is DomainResult.Err -> result
             is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(JsonObject(mapOf("result" to JsonPrimitive(result.value)))))

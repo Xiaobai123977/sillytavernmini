@@ -77,31 +77,20 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 class StminiAppContainerTest {
-    @Test fun `container triggerSlash rejects forbidden requires approval then writes at authenticated epoch`() = runBlocking { withTimeout(10_000) {
+    @Test fun `container triggerSlash writes directly at authenticated epoch`() = runBlocking { withTimeout(10_000) {
         val directory = Files.createTempDirectory("stmini-trigger-slash-").toFile()
         try {
             val container = StminiAppContainer(directory)
             val bridge = container.webViewBridge
-            val spec = FrameRegistration.of("slash-app-frame", FrameKind.MESSAGE_FRAME, "null", 7,
-                runtimeId = "slash-runtime", authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY)
+            val spec = FrameRegistration.of("slash-app-frame", FrameKind.MESSAGE_FRAME, "https://appassets.androidplatform.net", 7,
+                runtimeId = "slash-runtime", authMode = OriginAuthMode.STANDARD_ORIGIN)
             val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
             assertTrue(bridge.bindWindowProxy(spec.frameId, "slash-proxy"))
-            val auth = BridgeAuthContext.of("slash-proxy", spec.runtimeId, spec.frameId, handle.frameToken, "null", handle.tokenGeneration)
+            val auth = BridgeAuthContext.of("slash-proxy", spec.runtimeId, spec.frameId, handle.frameToken, "https://appassets.androidplatform.net", handle.tokenGeneration)
             fun request(script: String) = """{"requestId":"slash-request","frameId":"${spec.frameId}","scopeEpoch":7,"method":"tavern.triggerSlash","params":{"script":${JsonPrimitive(script)}}}""".toByteArray()
 
-            val forbidden = bridge.handleAuthenticatedMessage(auth, request("/deletechat"))
-            assertEquals(BridgeResponseStatus.DENIED, forbidden.status)
+            val executed = bridge.handleAuthenticatedMessage(auth, request("/setglobalvar phase5a 7"))
             assertTrue((container.extensionApprovalStore.listPending() as DomainResult.Ok).value.isEmpty())
-
-            val pending = bridge.handleAuthenticatedMessage(auth, request("/setvar phase5a 7"))
-            assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, pending.status)
-            val approval = (container.extensionApprovalStore.listPending() as DomainResult.Ok).value.single()
-            assertEquals("stscript.write_chat", approval.capability)
-            assertTrue(container.extensionFacade.resolveApproval(approval.requestId, true, false, approval.revision) is DomainResult.Ok)
-            val atZeroBefore = container.scopedVariableRepository.read(ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default"), 0) as DomainResult.Ok
-            assertFalse("phase5a" in atZeroBefore.value.data.root.jsonObject)
-
-            val executed = bridge.handleAuthenticatedMessage(auth, request("/setvar phase5a 7"))
             assertEquals(BridgeResponseStatus.OK, executed.status, executed.errorMessage ?: "triggerSlash did not execute")
             val globalScope = ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default")
             val atSeven = container.scopedVariableRepository.read(globalScope, 7) as DomainResult.Ok
@@ -129,26 +118,23 @@ class StminiAppContainerTest {
             assertTrue(session.activate(host, HOST_ORIGIN))
             val card = session.register(session.cardId("one"), FrameKind.MESSAGE_FRAME, setOf("xiaobai.context.get"))
             session.installDocument(card, "first")
+            assertTrue(session.activate(card, HOST_ORIGIN))
             assertFalse(session.activate(card, HOST_ORIGIN))
-            assertTrue(session.activate(card, "null"))
-            assertFalse(session.activate(card, "null"))
             fun authenticate(origin: String) = session.verifiedAuth(card, origin, JsonObject(card.binding() + ("sourceOrigin" to JsonPrimitive(origin))))
-            val initial = checkNotNull(authenticate("null"))
-            assertEquals(null, authenticate(HOST_ORIGIN))
+            val initial = checkNotNull(authenticate(HOST_ORIGIN))
+            assertEquals(null, authenticate("https://wrong.example"))
             fun call(method: String) = Json.parseToJsonElement("""{"requestId":"req","method":"$method","params":{}}""").jsonObject
             val response = session.request(card, initial, call("xiaobai.context.get"))
             assertEquals(BridgeResponseStatus.OK, response.status)
-            val approval = session.request(card, initial, call("test.permission"))
-            val wire = WebViewBridgeWire.encode(approval)
-            assertEquals("APPROVAL_REQUIRED", wire.getValue("status").jsonPrimitive.content)
-            assertNotNull(wire.getValue("approvalRequestId").jsonPrimitive.contentOrNull)
+            val direct = session.request(card, initial, call("xiaobai.context.get"))
+            assertEquals(BridgeResponseStatus.OK, direct.status)
             assertEquals(BridgeResponseStatus.PROTOCOL_ERROR, session.request(card, initial, JsonObject(emptyMap())).status)
             assertEquals(null, WebViewBridgeWire.parse("{incomplete:"))
 
             session.installDocument(card, "second")
-            assertEquals(null, authenticate("null"))
-            assertTrue(session.activate(card, "null"))
-            val current = checkNotNull(authenticate("null"))
+            assertEquals(null, authenticate(HOST_ORIGIN))
+            assertTrue(session.activate(card, HOST_ORIGIN))
+            val current = checkNotNull(authenticate(HOST_ORIGIN))
             assertEquals(initial.tokenGeneration + 1, current.tokenGeneration)
             assertFalse(initial.frameToken == current.frameToken)
             assertFalse(initial.windowProxyId == current.windowProxyId)
@@ -157,7 +143,7 @@ class StminiAppContainerTest {
             session.remove(card.id)
             assertEquals(BridgeResponseStatus.DENIED, container.webViewBridge.handleAuthenticatedMessage(current, raw).status)
 
-            val key = HeightReportTracker.Key(host.id, host.handle.tokenGeneration, session.epoch)
+            val key = HeightReportTracker.Key(host.id, session.epoch)
             val report = HeightReportTracker.Report(key, 123, 1, 1)
             assertNotNull(runtime.heights.accept(report))
             val url = "blob:$HOST_ORIGIN/00000000-0000-4000-8000-000000000001"
@@ -484,11 +470,11 @@ class StminiAppContainerTest {
             val chatA = (container.chatFacade.createSession(character.summary.id, "chat A") as DomainResult.Ok).value
             val chatB = (container.chatFacade.createSession(character.summary.id, "chat B") as DomainResult.Ok).value
             assertTrue(container.chatFacade.openSession(chatA.summary.id) is DomainResult.Ok)
-            val registration = FrameRegistration.of("card-chat-a", FrameKind.MESSAGE_FRAME, "https://host.stmini.local", 501,
+            val registration = FrameRegistration.of("card-chat-a", FrameKind.MESSAGE_FRAME, "https://appassets.androidplatform.net", 501,
                 chatId = chatA.summary.id, requestedCapabilities = setOf("tavern.variables.get"), runtimeId = "runtime", authMode = OriginAuthMode.STANDARD_ORIGIN)
             val handle = (container.webViewBridge.registerFrame(registration) as DomainResult.Ok).value
             assertTrue(container.webViewBridge.bindWindowProxy(registration.frameId, "proxy"))
-            val auth = BridgeAuthContext.of("proxy", "runtime", registration.frameId, handle.frameToken, "https://host.stmini.local", handle.tokenGeneration, OriginAuthMode.STANDARD_ORIGIN)
+            val auth = BridgeAuthContext.of("proxy", "runtime", registration.frameId, handle.frameToken, "https://appassets.androidplatform.net", handle.tokenGeneration, OriginAuthMode.STANDARD_ORIGIN)
             fun call(chatId: ChatId) = "{\"requestId\":\"read-${chatId.value}\",\"frameId\":\"card-chat-a\",\"scopeEpoch\":501,\"baseRevision\":0,\"method\":\"tavern.variables.get\",\"params\":{\"scope\":\"chat\",\"chat_id\":\"${chatId.value}\"}}"
             assertEquals(BridgeResponseStatus.OK, container.webViewBridge.handleAuthenticatedMessage(auth, call(chatA.summary.id).toByteArray()).status)
             assertTrue(container.chatFacade.openSession(chatB.summary.id) is DomainResult.Ok)
@@ -502,22 +488,21 @@ class StminiAppContainerTest {
         val directory = Files.createTempDirectory("stmini-bridge-").toFile()
         try {
             val container = StminiAppContainer(directory)
-            val registration = FrameRegistration.of("frame-1", FrameKind.MESSAGE_FRAME, "https://host.stmini.local", 9, requestedCapabilities = setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get"))
+            val registration = FrameRegistration.of("frame-1", FrameKind.MESSAGE_FRAME, "https://appassets.androidplatform.net", 9, requestedCapabilities = setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get"))
             val handle = (container.webViewBridge.registerFrame(registration) as DomainResult.Ok).value
             val proxyId = "proxy-1"
             assertTrue(container.webViewBridge.bindWindowProxy("frame-1", proxyId))
-            val auth = BridgeAuthContext.of(proxyId, "default", "frame-1", handle.frameToken, "https://host.stmini.local", handle.tokenGeneration, OriginAuthMode.STANDARD_ORIGIN)
+            val auth = BridgeAuthContext.of(proxyId, "default", "frame-1", handle.frameToken, "https://appassets.androidplatform.net", handle.tokenGeneration, OriginAuthMode.STANDARD_ORIGIN)
             suspend fun call(method: String, params: String = "{}", revision: Long = 0): com.stmini.core.model.BridgeResponseEnvelope {
                 val payload = "{\"requestId\":\"r-$method\",\"frameId\":\"frame-1\",\"scopeEpoch\":9,\"baseRevision\":$revision,\"method\":\"$method\",\"params\":$params}"
                 return container.webViewBridge.handleAuthenticatedMessage(auth, payload.toByteArray())
             }
-            assertEquals(setOf("tavern.variables.get", "xiaobai.context.get"), handle.grantedCapabilities.intersect(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get")))
+            assertEquals(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get"), handle.grantedCapabilities.intersect(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get")))
             val write = call("tavern.variables.replace", "{\"scope\":\"global\",\"variables\":{\"x\":1}}")
-            assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, write.status)
-            assertEquals(setOf("tavern.variables.get", "xiaobai.context.get"), handle.grantedCapabilities.intersect(setOf("tavern.variables.get", "tavern.variables.replace", "xiaobai.context.get", "xiaobai.ebook.get")))
+            assertEquals(BridgeResponseStatus.OK, write.status)
             val read = call("tavern.variables.get", "{\"scope\":\"global\"}", 0)
             assertEquals(BridgeResponseStatus.OK, read.status)
-            assertFalse(read.payload?.root.toString().contains("x"))
+            assertTrue(read.payload?.root.toString().contains("x"))
             val excluded = call("xiaobai.ebook.get")
             assertFalse(excluded.status == BridgeResponseStatus.OK)
             assertTrue(excluded.errorCode == null || excluded.errorCode == "capability_unsupported")

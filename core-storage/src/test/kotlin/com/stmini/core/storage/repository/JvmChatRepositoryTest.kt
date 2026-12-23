@@ -4,7 +4,9 @@ import com.stmini.core.model.*
 import com.stmini.core.storage.store.BlobBatchOperation
 import com.stmini.core.storage.store.RecoverableBlobStore
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -165,6 +167,25 @@ class JvmChatRepositoryTest {
             val clock = TestClock()
             RecoverableBlobStore(directory, clock).put("repository.chats", jsonl(SLUG))
             assertTrue(repository(directory, clock).save(snapshot(slug = null), null) is DomainResult.Ok)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `updating one chat leaves other chat blob bytes untouched and manifest current`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-incremental-commit").toFile()
+        try {
+            val clock = TestClock()
+            val repository = repository(directory, clock)
+            val first = (repository.save(snapshot("one"), null) as DomainResult.Ok).value
+            repository.save(snapshot("two"), null)
+            val store = RecoverableBlobStore(directory, clock)
+            val untouched = store.read("repository.chats.chat.two")!!.copyOf()
+            val changed = ChatSessionSnapshot.of(first.summary, listOf(ChatMessage.of(
+                first.messages.single().id, "assistant", "Char", CharacterId("char"), "Changed", emptyList(), 0,
+                false, 2L, first.messages.single().extra,
+            )), first.activePersonaId, first.boundWorldbookIds, first.integritySlug, first.chatMetadata)
+            assertTrue(repository.save(changed, first.summary.revision) is DomainResult.Ok)
+            assertArrayEquals(untouched, store.read("repository.chats.chat.two"))
+            assertEquals(setOf("one", "two"), Json.parseToJsonElement(store.read("repository.chats")!!.decodeToString()).jsonArray.map { it.jsonPrimitive.content }.toSet())
         } finally { directory.deleteRecursively() }
     }
 

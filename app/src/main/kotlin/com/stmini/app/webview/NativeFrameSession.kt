@@ -38,7 +38,6 @@ internal class NativeFrameSession(
             put("runtimeId", handle.runtimeId)
             put("scopeEpoch", handle.scopeEpoch)
             put("frameToken", handle.frameToken)
-            put("tokenGeneration", handle.tokenGeneration)
             put("authMode", handle.authMode.name)
             put("chatId", registration.chatId?.value)
             put("messageId", registration.messageId?.value)
@@ -60,11 +59,10 @@ internal class NativeFrameSession(
     suspend fun register(id: String, kind: FrameKind, capabilities: Set<String>, chatId: ChatId? = null,
                          messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null): Frame {
         check(!closed)
-        val opaque = kind == FrameKind.MESSAGE_FRAME
-        val spec = FrameRegistration.of(id, kind, if (opaque) "null" else HOST_ORIGIN, epoch,
+        val spec = FrameRegistration.of(id, kind, HOST_ORIGIN, epoch,
             chatId = chatId, messageId = messageId, swipeIndex = swipeIndex, extensionId = extensionId,
             requestedCapabilities = capabilities, runtimeId = runtimeId,
-            authMode = if (opaque) OriginAuthMode.OPAQUE_WINDOW_PROXY else OriginAuthMode.STANDARD_ORIGIN)
+            authMode = OriginAuthMode.STANDARD_ORIGIN)
         val frame = Frame(spec, bridge.registerFrame(spec).requireOk(), UUID.randomUUID().toString())
         frames[id] = frame
         contextBridge?.registerFrame(id, epoch, delivery = { frameId, event -> contextEventSink(frameId, event) })
@@ -161,7 +159,7 @@ internal class NativeFrameSession(
         val height = request.number("height")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return null
         val sequence = request.number("sequence") ?: return null
         val revision = request.number("contentRevision") ?: return null
-        return heights.accept(HeightReportTracker.Report(HeightReportTracker.Key(auth.frameId, auth.tokenGeneration, epoch), height, sequence, revision))
+        return heights.accept(HeightReportTracker.Report(HeightReportTracker.Key(auth.frameId, epoch), height, sequence, revision))
     }
 }
 

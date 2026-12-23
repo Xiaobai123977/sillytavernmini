@@ -220,7 +220,7 @@ class StscriptExecutor(
         return when (op) { "=", "==" -> a == b; "!=", "<>" -> a != b; ">" -> if (numeric) a.toDouble() > b.toDouble() else a > b; "<" -> if (numeric) a.toDouble() < b.toDouble() else a < b; ">=" -> if (numeric) a.toDouble() >= b.toDouble() else a >= b; "<=" -> if (numeric) a.toDouble() <= b.toDouble() else a <= b; else -> false }
     }
 
-    private fun scopeKey(global: Boolean, context: ScriptCommandContext): ScopeKey = if (global) ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "global") else context.scopeKey ?: ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "chat-default")
+    private fun scopeKey(global: Boolean, context: ScriptCommandContext): ScopeKey = if (global) ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "global") else context.scopeKey ?: throw StscriptDomainException(DomainError.Validation("missing_variable_scope", "A chat or extension variable scope is required"))
     private suspend fun readVariable(global: Boolean, name: String, context: ScriptCommandContext): String {
         val repo = variableRepository ?: throw StscriptDomainException(CapabilityUnsupportedError("stscript.variables"))
         return when (val result = repo.read(scopeKey(global, context), context.scopeEpoch)) {

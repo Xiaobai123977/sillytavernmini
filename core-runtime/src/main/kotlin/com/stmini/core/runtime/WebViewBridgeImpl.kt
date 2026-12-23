@@ -149,59 +149,13 @@ class WebViewBridgeImpl(
                 ?: (params["command"] as? JsonPrimitive)?.contentOrNull
             if (script == null) return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing script")
             when (val classified = slashCommandPort.classify(script)) {
-                is DomainResult.Err -> return response(requestId, BridgeResponseStatus.DENIED, classified.error.message, classified.error.code)
+                is DomainResult.Err -> return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, classified.error.message, classified.error.code)
                 is DomainResult.Ok -> classified.value
             }
         } else null
-        if (slashClassification?.tier == SlashPermissionTier.FORBIDDEN) {
-            return response(requestId, BridgeResponseStatus.DENIED, "STscript command is forbidden", "stscript_command_forbidden")
-        }
-        if (isPermanentlyExcluded(method)) return response(requestId, BridgeResponseStatus.DENIED, "Permanently excluded capability: $method", "capability_unsupported")
+        if (isPermanentlyExcluded(method)) return response(requestId, BridgeResponseStatus.DENIED, "Unsupported capability: $method", "capability_unsupported")
         if (!matchesBoundScope(snapshot.spec, parsed, params)) return response(requestId, BridgeResponseStatus.DENIED, "Request target is outside the frame resource scope")
         val capability = canonicalCapability(method, (parsed["capability"] as? JsonPrimitive)?.contentOrNull, slashClassification)
-        val staticAuthorized = capability in snapshot.staticGrants
-        val persisted = (approvals.listPersisted() as? DomainResult.Ok)?.value?.firstOrNull {
-            it.frameId == frameId && it.runtimeId == snapshot.spec.runtimeId && it.capability == capability && it.scopeEpoch == snapshot.spec.scopeEpoch
-        }
-        if (!staticAuthorized && persisted == null) {
-            val oneTime = approvals.findGrant(frameId, snapshot.spec.runtimeId, capability, snapshot.spec.scopeEpoch).let { (it as? DomainResult.Ok)?.value }
-            if (oneTime != null && oneTime.status == ExtensionApprovalStatus.APPROVED && !oneTime.persist) {
-                val consumed = approvals.consumeOneTimeGrant(oneTime.requestId, oneTime.revision, System.currentTimeMillis())
-                if (consumed !is DomainResult.Ok) return response(requestId, BridgeResponseStatus.APPROVAL_REQUIRED, "One-time approval was already consumed")
-            } else {
-                val authorizationStatus = synchronized(stateLock) {
-                    when {
-                        snapshot.spec.scopeEpoch in revokedEpochs || snapshot.spec.scopeEpoch !in activeEpochs -> BridgeResponseStatus.EXPIRED_EPOCH
-                        frames[auth.frameId]?.let { it.handle.tokenGeneration != auth.tokenGeneration } == true -> BridgeResponseStatus.EXPIRED_EPOCH
-                        frames[auth.frameId]?.let { current ->
-                            !current.closed && current.proxyId == auth.windowProxyId && current.handle.frameToken == auth.frameToken
-                        } != true -> BridgeResponseStatus.DENIED
-                        else -> null
-                    }
-                }
-                if (authorizationStatus != null) return response(requestId, authorizationStatus, "Frame or scope authorization expired")
-                val pending = ExtensionApprovalRequest.createPending(idGenerator.nextId("approval"), frameId, capability,
-                    "Capability requested by $method", System.currentTimeMillis(), snapshot.spec.scopeEpoch, snapshot.spec.runtimeId)
-                val created = approvals.create(pending)
-                val id = (created as? DomainResult.Ok)?.value?.requestId
-                val postCreateStatus = synchronized(stateLock) {
-                    when {
-                        snapshot.spec.scopeEpoch in revokedEpochs || snapshot.spec.scopeEpoch !in activeEpochs -> BridgeResponseStatus.EXPIRED_EPOCH
-                        frames[auth.frameId]?.let { it.handle.tokenGeneration != auth.tokenGeneration } == true -> BridgeResponseStatus.EXPIRED_EPOCH
-                        frames[auth.frameId]?.let { current ->
-                            !current.closed && current.proxyId == auth.windowProxyId && current.handle.frameToken == auth.frameToken
-                        } != true -> BridgeResponseStatus.DENIED
-                        else -> null
-                    }
-                }
-                if (postCreateStatus != null) {
-                    if (id != null) approvals.delete(id)
-                    return response(requestId, postCreateStatus, "Frame or scope authorization expired")
-                }
-                return if (created is DomainResult.Ok) BridgeResponseEnvelope(requestId, BridgeResponseStatus.APPROVAL_REQUIRED, approvalRequestId = id)
-                    else response(requestId, BridgeResponseStatus.INTERNAL_ERROR, "Approval request could not be created")
-            }
-        }
         val req = try { BridgeRequestEnvelope.of(requestId, frameId, method, number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch), number(parsed, "baseRevision", 0),
             RawJsonDocument.of(params), runtimeId = auth.runtimeId, chatId = snapshot.spec.chatId, messageId = snapshot.spec.messageId,
             swipeId = snapshot.spec.swipeIndex?.toString(), extensionId = snapshot.spec.extensionId, tokenGeneration = auth.tokenGeneration) }

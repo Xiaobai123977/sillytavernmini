@@ -9,9 +9,7 @@ data class MvuApplyResult(val variables: RawJsonDocument, val snapshot: ChatSess
 data class MvuBeforeMessageUpdate(val messageId: MessageId, val swipeId: Int, val oldVariables: RawJsonDocument, val newVariables: RawJsonDocument)
 
 /** A small, deterministic implementation of the MVU command subset used by Tavern Helper cards. */
-class MvuService(
-    private val chatMessages: TavernChatMessageService? = null,
-) {
+object MvuService {
     private val listeners = linkedMapOf<MvuLifecycle, MutableList<suspend (Any) -> Unit>>()
 
     fun on(lifecycle: MvuLifecycle, listener: suspend (Any) -> Unit): () -> Unit {
@@ -89,13 +87,14 @@ class MvuService(
     }
 
     suspend fun applyMessageUpdate(
+        chatId: ChatId,
+        chatMessages: TavernChatMessageService,
         messageId: MessageId,
         message: String,
         expectedRevision: Long? = null,
         swipeId: Int? = null,
     ): DomainResult<MvuApplyResult> {
-        val service = chatMessages ?: return DomainResult.Err(DomainError.Validation("chat_service_required", "MVU message updates require a chat service"))
-        val snapshot = when (val result = service.snapshot()) {
+        val snapshot = when (val result = chatMessages.snapshot(chatId)) {
             is DomainResult.Err -> return result
             is DomainResult.Ok -> result.value
         }
@@ -112,8 +111,8 @@ class MvuService(
         val before = MvuBeforeMessageUpdate(existing.id, selectedSwipe, old, applied.variables)
         listeners[MvuLifecycle.BEFORE_MESSAGE_UPDATE].orEmpty().toList().forEach { it(before) }
         val data = existing.swipesData.toMutableList().also { it[selectedSwipe] = applied.variables }
-        val saved = service.setChatMessages(
-            listOf(ChatMessagePatch.of(existing.id, swipeId = selectedSwipe, swipesData = data)),
+        val saved = chatMessages.setChatMessages(
+            chatId, listOf(ChatMessagePatch.of(existing.id, swipeId = selectedSwipe, swipesData = data)),
             expectedRevision = expectedRevision ?: snapshot.summary.revision,
         )
         return when (saved) {

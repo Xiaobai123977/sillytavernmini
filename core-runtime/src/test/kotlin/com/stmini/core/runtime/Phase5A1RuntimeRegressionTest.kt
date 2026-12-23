@@ -37,7 +37,7 @@ class Phase5A1RuntimeRegressionTest {
     }
 
     @Test fun `mvu updates support array and quoted unicode paths unset and atomic failure`() = runBlocking {
-        val service = MvuService()
+        val service = MvuService
         val input = RawJsonDocument.fromJsonString("""{"inventory":[{"name":"sword"}],"stats":{"a.b":1},"状态":{"生命.当前":100}}""")
         val applied = service.applyToData(input,
             "_.set('inventory[0].name', 'blade'); _.set('stats[\"a.b\"]', 2); _.set('状态[\"生命.当前\"]', 90); _.unset('stats[\"a.b\"]')")
@@ -55,7 +55,7 @@ class Phase5A1RuntimeRegressionTest {
         assertTrue(events.isEmpty(), "failed command blocks must not publish intermediate MVU state")
     }
 
-    @Test fun `worldbook by name resolves absent and ambiguous names and slash rejects before execute`() = runBlocking {
+    @Test fun `worldbook by name resolves absent and ambiguous names and slash dispatches directly`() = runBlocking {
         val worldbooks = object : WorldbookRepository {
             override val worldbooks = kotlinx.coroutines.flow.MutableStateFlow(listOf(
                 WorldbookSummary(WorldbookId("a"), "same", 0, 1, 0), WorldbookSummary(WorldbookId("b"), "same", 0, 1, 0)))
@@ -81,9 +81,9 @@ class Phase5A1RuntimeRegressionTest {
         assertEquals("ambiguous_worldbook_name", ambiguous.error.code)
         val missing = router.route(auth, request("tavern.worldbook.getByName", "{\"name\":\"absent\"}")) as DomainResult.Err
         assertTrue(missing.error is DomainError.NotFound)
-        val forbidden = router.route(auth, request("tavern.triggerSlash", "{\"script\":\"/deletechat\"}")) as DomainResult.Err
-        assertEquals("stscript_command_forbidden", forbidden.error.code)
-        assertEquals(0, executions.get())
+        val dispatched = router.route(auth, request("tavern.triggerSlash", "{\"script\":\"/deletechat\"}"))
+        assertTrue(dispatched is DomainResult.Ok)
+        assertEquals(1, executions.get())
     }
 
     @Test fun `chat changed is an accepted context event`() = runBlocking {

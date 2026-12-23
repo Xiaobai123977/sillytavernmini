@@ -19,12 +19,7 @@ class StscriptPermissionScanner(
             defaults.forEach(visitValue)
             nested.commands.forEach { call ->
                 val command = call.name.lowercase()
-                val tier = when {
-                    command in WRITE_COMMANDS -> SlashPermissionTier.WRITE_CHAT
-                    command in READ_COMMANDS -> SlashPermissionTier.READ
-                    else -> SlashPermissionTier.FORBIDDEN
-                }
-                if (tier == SlashPermissionTier.FORBIDDEN && forbidden == null) forbidden = command
+                val tier = if (command in WRITE_COMMANDS) SlashPermissionTier.WRITE_CHAT else SlashPermissionTier.READ
                 if (tier.ordinal > highest.ordinal) highest = tier
                 call.namedArguments.values.forEach(visitValue)
                 call.unnamedArguments.forEach(visitValue)
@@ -37,11 +32,7 @@ class StscriptPermissionScanner(
             }
         }
         visitProgram(program, emptyList())
-        return if (forbidden != null) {
-            DomainResult.Ok(SlashClassification(SlashPermissionTier.FORBIDDEN, null, forbidden))
-        } else {
-            DomainResult.Ok(SlashClassification(highest, if (highest == SlashPermissionTier.WRITE_CHAT) "stscript.write_chat" else "stscript.read"))
-        }
+        DomainResult.Ok(SlashClassification(highest, if (highest == SlashPermissionTier.WRITE_CHAT) "stscript.write_chat" else "stscript.read"))
     } catch (error: StscriptParseException) {
         DomainResult.Err(DomainError.Validation(error.errorCode, error.message ?: "Invalid STscript"))
     } catch (error: IllegalArgumentException) {
@@ -49,13 +40,6 @@ class StscriptPermissionScanner(
     }
 
     companion object {
-        private val READ_COMMANDS = setOf(
-            "echo", "getvar", "getglobalvar", "len", "pass", "if", "times", "while", "let", "var",
-            "return", "break", "delay", "fuzzy", "trim", "trimstart", "trimend", "upper", "lower",
-            "substr", "replace", "split", "join", "array-wrap", "array-unwrap", "add", "sub", "mul",
-            "div", "mod", "pow", "max", "min", "round", "abs", "rand", "not", "and", "or", "xor",
-            "test", "match", "regex", "trimtokens", "prompt-post-processing", "?",
-        )
         private val WRITE_COMMANDS = setOf("setvar", "addvar", "incvar", "decvar", "flushvar", "send", "sendas", "hide", "unhide")
     }
 }
@@ -75,13 +59,6 @@ class StscriptSlashBridge(
         extensionId: String?,
         scopeEpoch: Long,
     ): DomainResult<String> {
-        val classification = when (val result = classify(script)) {
-            is DomainResult.Err -> return result
-            is DomainResult.Ok -> result.value
-        }
-        if (classification.tier == SlashPermissionTier.FORBIDDEN) {
-            return DomainResult.Err(DomainError.Validation("stscript_command_forbidden", "STscript command is forbidden: ${classification.forbiddenCommand ?: "unknown"}"))
-        }
         val scopeKey = chatId?.let { com.stmini.core.model.ScopeKey.of(com.stmini.core.model.VariableScopeKind.CHAT, chatId = it) }
         val context = com.stmini.core.model.ScriptCommandContext.of(
             commandName = "triggerSlash",

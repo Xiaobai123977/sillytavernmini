@@ -8,10 +8,10 @@ internal data class WebViewSettingsPolicy(
     val allowContentAccess: Boolean = false,
     val allowFileAccessFromFileURLs: Boolean = false,
     val allowUniversalAccessFromFileURLs: Boolean = false,
-    val mixedContentMode: Int = WebSettings.MIXED_CONTENT_NEVER_ALLOW,
+    val mixedContentMode: Int = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW,
     val javaScriptCanOpenWindowsAutomatically: Boolean = false,
     val supportMultipleWindows: Boolean = false,
-    val blockNetworkLoads: Boolean = true,
+    val blockNetworkLoads: Boolean = false,
 ) {
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION") // Set legacy flags explicitly on every supported API.

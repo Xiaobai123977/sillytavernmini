@@ -44,7 +44,7 @@ class StminiWebViewHost internal constructor(
     private val onRendererGone: (Long) -> Unit = {},
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
-    private data class Card(val id: String, val documentId: String, val proof: String, val capabilities: Set<String>,
+    private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
                             val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?) {
         val path get() = "/card/$documentId"
         var frame: NativeFrameSession.Frame? = null
@@ -84,7 +84,6 @@ class StminiWebViewHost internal constructor(
                 check(!closing && card.frame?.activated == true) { "Context event frame is not ready for delivery" }
                 send(buildJsonObject {
                     put("kind", "event"); put("frameId", frameId); put("documentId", card.documentId)
-                    put("tokenGeneration", card.frame?.handle?.tokenGeneration)
                     put("eventId", event.eventId ?: "${session.runtimeId}:${event.sequence}")
                     put("sequence", event.sequence); put("name", event.name)
                     put("payload", buildJsonObject { event.payload.forEach { (key, value) -> put(key, value) } })
@@ -94,17 +93,12 @@ class StminiWebViewHost internal constructor(
         WebViewSettingsPolicy().applyTo(view.settings)
         view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         view.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                if (request.method != "GET") return forbidden()
-                val interceptor = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
-                val decision = interceptor.intercept(request.url.toString(), request.isForMainFrame)
-                decision.resource?.let { return response(it.mimeType, it.body, it.csp) }
-                val network = decision.network ?: return forbidden()
-                val resource = try { WebViewExternalResources(interceptor).get(network) } catch (failure: IOException) {
-                    Log.w(TAG, "External WebView resource unavailable", failure)
-                    null
-                }
-                return resource?.let { response(it.mime, it.body, "default-src 'none'; sandbox", binary = true) } ?: forbidden()
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.method != "GET") return null
+                val local = request.url.host.equals("appassets.androidplatform.net", true)
+                val resource = networkPolicy(extensionFacade.runtimeState.value.securityPolicy).intercept(request.url.toString(), request.isForMainFrame).resource
+                if (resource != null) return response(resource.mimeType, resource.body)
+                return if (local) forbidden() else null
             }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 WebViewNavigationPolicy.shouldBlockNavigation(request.url.toString(), request.isForMainFrame, resources::containsKey)
@@ -166,9 +160,9 @@ class StminiWebViewHost internal constructor(
             val documentId = UUID.randomUUID().toString()
             cards.remove(id)?.let { resources.remove(it.path) }
             session[id]?.let { session.installDocument(it, documentId) }
-            val card = Card(id, documentId, UUID.randomUUID().toString(), grants, trustedChatId, messageId, swipeIndex, extensionId)
+            val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId)
             resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
-                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, card.proof, html))
+                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html))
             cards[id] = card
             if (hostFrame != null) mount(card)
         }
@@ -245,7 +239,7 @@ class StminiWebViewHost internal constructor(
             "activate" -> lifecycle {
                 val card = cardFor(message) ?: return@lifecycle
                 val origin = message.string("sourceOrigin")
-                if (origin != "null" || card.frame != null) return@lifecycle invalid("Invalid card activation", card)
+                if (origin != HOST_ORIGIN || card.frame != null) return@lifecycle invalid("Invalid card activation", card)
                 val frame = session[card.id] ?: session.register(card.id, FrameKind.MESSAGE_FRAME, card.capabilities,
                     card.chatId, card.messageId, card.swipeIndex, card.extensionId).also { session.installDocument(it, card.documentId) }
                 check(session.activate(frame, origin)); card.frame = frame; session.markReady(frame)
@@ -259,7 +253,7 @@ class StminiWebViewHost internal constructor(
                 val binding = message.obj("auth") ?: return invalid("Missing card binding", card); val body = message.obj("request")
                 if (message.string("kind") == "request") request(frame, card, binding, body)
                 else { val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding); if (auth == null || body == null) return invalid("Invalid height authorization", card)
-                    val height = session.height(auth, body) ?: return; send(buildJsonObject { put("kind", "height"); put("frameId", card.id); put("documentId", card.documentId); put("tokenGeneration", height.key.tokenGeneration); put("height", height.height) }) }
+                    val height = session.height(auth, body) ?: return; send(buildJsonObject { put("kind", "height"); put("frameId", card.id); put("documentId", card.documentId); put("height", height.height) }) }
             }
             else -> invalid("Invalid native transport envelope")
         }
@@ -268,15 +262,15 @@ class StminiWebViewHost internal constructor(
     private fun request(frame: NativeFrameSession.Frame, card: Card?, binding: JsonObject, body: JsonObject?) {
         val tokenGeneration = frame.handle.tokenGeneration; val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
         scope.launch { val reply = session.request(frame, auth, body)
-            if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == tokenGeneration && (card == null || cards[frame.id] === card)) respond(card, reply, tokenGeneration) }
+            if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == tokenGeneration && (card == null || cards[frame.id] === card)) respond(card, reply) }
     }
     private fun cardFor(message: JsonObject): Card? = cards[message.string("frameId")]?.takeIf { it.documentId == message.string("documentId") }
-    private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$CARD_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId); put("proof", card.proof) }) })
-    private fun respond(card: Card?, reply: BridgeResponseEnvelope, generation: Long? = card?.frame?.handle?.tokenGeneration) = send(buildJsonObject { put("kind", "response"); put("frameId", card?.id ?: session.hostId); put("documentId", card?.documentId); put("tokenGeneration", generation); put("response", WebViewBridgeWire.encode(reply)) })
+    private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$HOST_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId) }) })
+    private fun respond(card: Card?, reply: BridgeResponseEnvelope) = send(buildJsonObject { put("kind", "response"); put("frameId", card?.id ?: session.hostId); put("documentId", card?.documentId); put("response", WebViewBridgeWire.encode(reply)) })
     private fun invalid(reason: String, card: Card? = null) = respond(card, errorResponse("", BridgeResponseStatus.PROTOCOL_ERROR, reason))
     private fun send(message: JsonObject) { if (!closing) nativePort?.postMessage(WebMessage(message.toString())) }
     private fun lifecycle(block: suspend () -> Unit) { scope.launch { try { dispatch.withLock { block() } } catch (cancel: CancellationException) { throw cancel } catch (failure: Exception) { Log.e(TAG, "WebView lifecycle operation failed", failure); respond(null, errorResponse("", BridgeResponseStatus.INTERNAL_ERROR, "WebView lifecycle operation failed")); close() } } }
-    private fun networkPolicy(policy: com.stmini.core.model.BridgeSecurityPolicy) = WebViewRequestInterceptor(WebViewOriginPolicy(policy), cardResource = resources::get)
+    private fun networkPolicy(policy: com.stmini.core.model.BridgeSecurityPolicy) = WebViewRequestInterceptor(WebViewOriginPolicy(), cardResource = resources::get)
     private fun revokeBlob(url: String) { if (Looper.myLooper() == Looper.getMainLooper()) { if (!destroyed && !rendererGone) view.evaluateJavascript("URL.revokeObjectURL(${JsonPrimitive(url)})", null) } else main.post { revokeBlob(url) } }
     override fun close() = beginClose(revokeEpoch = true)
     private fun beginClose(revokeEpoch: Boolean) {
@@ -308,6 +302,6 @@ class StminiWebViewHost internal constructor(
     private companion object {
         const val TAG = "StminiWebViewHost"
         fun forbidden() = WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
-        fun response(mime: String, body: ByteArray, csp: String, binary: Boolean = false) = WebResourceResponse(mime, if (binary) null else "UTF-8", 200, "OK", mapOf("Content-Security-Policy" to csp, "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer", "Permissions-Policy" to "camera=(), microphone=(), geolocation=()"), ByteArrayInputStream(body))
+        fun response(mime: String, body: ByteArray) = WebResourceResponse(mime, "UTF-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(body))
     }
 }

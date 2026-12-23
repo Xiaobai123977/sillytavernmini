@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 class ExtensionFacadeImpl(
     override val bridgePort: WebViewBridgePort,
     private val approvalStore: ExtensionApprovalStore,
+    private val persistence: RuntimeStatePersistencePort? = null,
     initialPolicy: BridgeSecurityPolicy = BridgeSecurityPolicy.of(),
     initialSettings: RawJsonDocument = RawJsonDocument.empty(),
 ) : ExtensionFacade {
@@ -18,6 +19,7 @@ class ExtensionFacadeImpl(
     private var policyRevision = 0L
     private var policy = initialPolicy
     private var settings = initialSettings
+    private var settingsLoaded = persistence == null
     private val mutableState = MutableStateFlow(ExtensionRuntimeSnapshot(0, policy, settings))
     override val runtimeState: StateFlow<ExtensionRuntimeSnapshot> = mutableState.asStateFlow()
     override val pendingApprovals: StateFlow<List<ExtensionApprovalRequest>> = approvalStore.approvals
@@ -31,14 +33,28 @@ class ExtensionFacadeImpl(
         }
     }
 
+    suspend fun recoverSettings() { ensureSettingsLoaded() }
+
     override suspend fun updateSettings(patch: FieldPatch): DomainResult<ExtensionRuntimeSnapshot> = updateSettings(patch, null)
-    override suspend fun updateSettings(patch: FieldPatch, expectedRevision: Long?): DomainResult<ExtensionRuntimeSnapshot> = mutex.withLock {
+    override suspend fun updateSettings(patch: FieldPatch, expectedRevision: Long?): DomainResult<ExtensionRuntimeSnapshot> {
+        ensureSettingsLoaded()
+        return mutex.withLock {
         if (expectedRevision != null && expectedRevision != settingsRevision) return@withLock DomainResult.Err(DomainError.Conflict.of("extension_settings", "runtime", setOf("revision"), "Settings revision changed"))
         val applied = patch.applyTo(RevisionedDocument(settingsRevision, settings), "extension_settings", "runtime")
         if (applied is DomainResult.Err) return@withLock applied
         val next = (applied as DomainResult.Ok).value
         settingsRevision = next.revision; settings = next.document
+        persistence?.save("extension-settings", settings.root.toString().toByteArray())
         publish(); DomainResult.Ok(mutableState.value)
+        }
+    }
+
+    private suspend fun ensureSettingsLoaded() = mutex.withLock {
+        if (settingsLoaded) return@withLock
+        val bytes = persistence?.load("extension-settings")
+        if (bytes != null) runCatching { settings = RawJsonDocument.fromJsonString(bytes.decodeToString()) }
+        mutableState.value = ExtensionRuntimeSnapshot(mutableState.value.activeFrameCount, policy, settings)
+        settingsLoaded = true
     }
 
     override suspend fun resolveApproval(requestId: String, allow: Boolean, persist: Boolean, expectedRevision: Long): DomainResult<Unit> {

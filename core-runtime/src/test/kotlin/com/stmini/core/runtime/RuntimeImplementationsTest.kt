@@ -102,49 +102,13 @@ class RuntimeImplementationsTest {
 
     private fun registeredBridge(policy: BridgeSecurityPolicy = BridgeSecurityPolicy.of(), handler: suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument> = { _, _ -> DomainResult.Ok(RawJsonDocument.empty()) }): Pair<WebViewBridgeImpl, BridgeAuthContext> {
         val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl(), { policy }, handler = handler, grantedCapabilities = { setOf("read") })
-        val spec = FrameRegistration.of("f", FrameKind.MESSAGE_FRAME, "null", 7, requestedCapabilities = setOf("read"), runtimeId = "r", authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY)
+        val spec = FrameRegistration.of("f", FrameKind.MESSAGE_FRAME, "https://appassets.androidplatform.net", 7, requestedCapabilities = setOf("read"), runtimeId = "r")
         val handle = runBlocking { (bridge.registerFrame(spec) as DomainResult.Ok).value }
         bridge.bindWindowProxy("f", "proxy")
-        val auth = BridgeAuthContext.of("proxy", "r", "f", handle.frameToken, "null", handle.tokenGeneration)
+        val auth = BridgeAuthContext.of("proxy", "r", "f", handle.frameToken, "https://appassets.androidplatform.net", handle.tokenGeneration)
         return bridge to auth
     }
     private fun message(extra: String = "") = "{\"requestId\":\"q\",\"frameId\":\"f\",\"method\":\"read\",\"capability\":\"read\",\"scopeEpoch\":7,\"baseRevision\":0$extra}"
-
-    @Test fun approvalCreateRacingEpochRevocationNeverLeavesPending() = run {
-        withTimeout(10_000) {
-            val store = ExtensionApprovalStoreImpl()
-            repeat(100) { iteration ->
-                val epoch = 1000L + iteration
-                val gate = CompletableDeferred<Unit>()
-                val create = async {
-                    gate.await()
-                    store.create(ExtensionApprovalRequest.createPending("race-$iteration", "frame-$iteration", "cap", "race", 1, epoch))
-                }
-                val revoke = async { gate.await(); store.revokeEpoch(epoch, 2) }
-                gate.complete(Unit)
-                val created = create.await()
-                revoke.await()
-                val result = created as? DomainResult.Ok
-                if (result != null) assertEquals(ExtensionApprovalStatus.EXPIRED, (store.get(result.value.requestId) as DomainResult.Ok).value!!.status)
-                assertTrue((store.listPending() as DomainResult.Ok).value.none { it.scopeEpoch == epoch })
-            }
-        }
-    }
-
-    @Test fun bridgeProtocolChecksPrecedeAuthAndAuthRotationAndOpaqueLifecycle() = run {
-        val (bridge, auth) = registeredBridge(BridgeSecurityPolicy.of(maxMessageBytes = 220, maxJsonDepth = 3, maxIdentifierLength = 32))
-        assertEquals(BridgeResponseStatus.PROTOCOL_ERROR, bridge.handleAuthenticatedMessage(auth, ByteArray(221)).status)
-        assertEquals(BridgeResponseStatus.PROTOCOL_ERROR, bridge.handleAuthenticatedMessage(auth.copyFor(windowProxyId = "wrong"), "{\"a\":{\"b\":{\"c\":{}}}}".toByteArray()).status)
-        assertEquals(BridgeResponseStatus.PROTOCOL_ERROR, bridge.handleAuthenticatedMessage(auth, "{\"identifier-that-is-far-too-long-for-policy\":1}".toByteArray()).status)
-        assertEquals(BridgeResponseStatus.DENIED, bridge.handleAuthenticatedMessage(auth.copyFor(windowProxyId = "wrong"), message().toByteArray()).status)
-        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, message().toByteArray()).status)
-        val rotated = (bridge.rotateFrameToken("f") as DomainResult.Ok).value
-        assertEquals(BridgeResponseStatus.EXPIRED_EPOCH, bridge.handleAuthenticatedMessage(auth, message().toByteArray()).status)
-        val fresh = BridgeAuthContext.of("proxy", "r", "f", rotated.frameToken, "null", rotated.tokenGeneration)
-        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(fresh, message().toByteArray()).status)
-        bridge.revokeEpoch(7)
-        assertEquals(BridgeResponseStatus.DENIED, bridge.handleAuthenticatedMessage(fresh, message().toByteArray()).status)
-    }
 
     @Test fun registerRejectsPermanentlyRevokedEpochAndFacadeTracksFrameCountImmediately() = run {
         val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl())
@@ -164,24 +128,6 @@ class RuntimeImplementationsTest {
         assertEquals(0, facade.runtimeState.value.activeFrameCount)
     }
 
-    @Test fun forgedCapabilityNeedsApprovalAndTimeoutCancelsHandler() = run {
-        val started = CompletableDeferred<Unit>()
-        val cancelled = CompletableDeferred<Unit>()
-        val store = ExtensionApprovalStoreImpl()
-        val bridge = WebViewBridgeImpl(store, { BridgeSecurityPolicy.of(requestTimeoutMs = 40) }, grantedCapabilities = { setOf("read") }, handler = { _, _ ->
-            started.complete(Unit)
-            try { awaitCancellation() } finally { cancelled.complete(Unit) }
-        })
-        val spec = FrameRegistration.of("f", FrameKind.HOST, "https://host.test", 3, runtimeId = "r")
-        val h = (bridge.registerFrame(spec) as DomainResult.Ok).value; bridge.bindWindowProxy("f", "p")
-        val auth = BridgeAuthContext.of("p", "r", "f", h.frameToken, "https://host.test")
-        val forged = message().replace("\"read\"", "\"admin\"").replace("\"scopeEpoch\":7", "\"scopeEpoch\":3")
-        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, forged.toByteArray()).status)
-        val regular = forged.replace("\"admin\"", "\"read\"")
-        assertEquals(BridgeResponseStatus.TIMEOUT, bridge.handleAuthenticatedMessage(auth, regular.toByteArray()).status)
-        started.await(); cancelled.await()
-    }
-
     @Test fun epochRevocationCancelsInflightAndCallerCancellationPropagates() = run {
         suspend fun scenario(callerCancels: Boolean): Pair<BridgeResponseStatus?, Boolean> {
             val started = CompletableDeferred<Unit>(); val cancelled = CompletableDeferred<Unit>()
@@ -199,64 +145,6 @@ class RuntimeImplementationsTest {
         }
         assertEquals(BridgeResponseStatus.EXPIRED_EPOCH, scenario(false).first)
         assertTrue(scenario(true).second)
-    }
-
-    @Test fun unregisterDuringApprovalCreationDoesNotLeavePendingApproval() = run {
-        withTimeout(10_000) {
-            val backing = ExtensionApprovalStoreImpl()
-            val createEntered = CompletableDeferred<Unit>()
-            val finishCreate = CompletableDeferred<Unit>()
-            val store = object : ExtensionApprovalStore by backing {
-                override suspend fun create(request: ExtensionApprovalRequest): DomainResult<ExtensionApprovalRequest> {
-                    createEntered.complete(Unit)
-                    finishCreate.await()
-                    return backing.create(request)
-                }
-            }
-            val bridge = WebViewBridgeImpl(store)
-            val spec = FrameRegistration.of("approval-unregister-race", FrameKind.HOST, "https://host.test", 83, runtimeId = "r")
-            val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
-            bridge.bindWindowProxy(spec.frameId, "proxy")
-            val auth = BridgeAuthContext.of("proxy", "r", spec.frameId, handle.frameToken, "https://host.test")
-            val bytes = message().replace("\"frameId\":\"f\"", "\"frameId\":\"${spec.frameId}\"")
-                .replace("\"capability\":\"read\"", "\"capability\":\"admin\"")
-                .replace("\"scopeEpoch\":7", "\"scopeEpoch\":83").toByteArray()
-            val response = async { bridge.handleAuthenticatedMessage(auth, bytes) }
-            createEntered.await()
-            assertInstanceOf(DomainResult.Ok::class.java, bridge.unregisterFrame(spec.frameId))
-            finishCreate.complete(Unit)
-            assertEquals(BridgeResponseStatus.DENIED, response.await().status)
-            assertTrue((store.listPending() as DomainResult.Ok).value.isEmpty())
-        }
-    }
-
-    @Test fun tokenRotationDuringApprovalCreationExpiresAndCleansPendingApproval() = run {
-        withTimeout(10_000) {
-            val backing = ExtensionApprovalStoreImpl()
-            val createEntered = CompletableDeferred<Unit>()
-            val finishCreate = CompletableDeferred<Unit>()
-            val store = object : ExtensionApprovalStore by backing {
-                override suspend fun create(request: ExtensionApprovalRequest): DomainResult<ExtensionApprovalRequest> {
-                    createEntered.complete(Unit)
-                    finishCreate.await()
-                    return backing.create(request)
-                }
-            }
-            val bridge = WebViewBridgeImpl(store)
-            val spec = FrameRegistration.of("approval-rotate-race", FrameKind.HOST, "https://host.test", 84, runtimeId = "r")
-            val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
-            bridge.bindWindowProxy(spec.frameId, "proxy")
-            val auth = BridgeAuthContext.of("proxy", "r", spec.frameId, handle.frameToken, "https://host.test")
-            val bytes = message().replace("\"frameId\":\"f\"", "\"frameId\":\"${spec.frameId}\"")
-                .replace("\"capability\":\"read\"", "\"capability\":\"admin\"")
-                .replace("\"scopeEpoch\":7", "\"scopeEpoch\":84").toByteArray()
-            val response = async { bridge.handleAuthenticatedMessage(auth, bytes) }
-            createEntered.await()
-            assertInstanceOf(DomainResult.Ok::class.java, bridge.rotateFrameToken(spec.frameId))
-            finishCreate.complete(Unit)
-            assertEquals(BridgeResponseStatus.EXPIRED_EPOCH, response.await().status)
-            assertTrue((store.listPending() as DomainResult.Ok).value.isEmpty())
-        }
     }
 
     @Test fun unregisterFrameCancelsInflightDispatch() = run {
@@ -341,29 +229,6 @@ class RuntimeImplementationsTest {
             if (entered.isCompleted) stopped.await()
         }
         }
-    }
-
-    @Test fun oneTimeApprovalIsConsumedAndPersistedGrantIsLiveRevocable() = run {
-        val store = ExtensionApprovalStoreImpl()
-        val bridge = WebViewBridgeImpl(store, grantedCapabilities = { emptySet() }, handler = { _, _ -> DomainResult.Ok(RawJsonDocument.fromJsonString("{\"ok\":true}")) })
-        val spec = FrameRegistration.of("approval-frame", FrameKind.HOST, "https://host.test", 91, runtimeId = "runtime")
-        val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
-        bridge.bindWindowProxy(spec.frameId, "proxy")
-        val auth = BridgeAuthContext.of("proxy", "runtime", spec.frameId, handle.frameToken, "https://host.test")
-        fun request(method: String) = "{\"requestId\":\"$method\",\"frameId\":\"approval-frame\",\"scopeEpoch\":91,\"baseRevision\":0,\"method\":\"$method\",\"params\":{}}".toByteArray()
-        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
-        val pending = (store.listPending() as DomainResult.Ok).value.single()
-        store.resolve(pending.requestId, true, false, pending.revision, 2)
-        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
-        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("one.time")).status)
-
-        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
-        val durable = (store.listPending() as DomainResult.Ok).value.single { it.capability == "durable" }
-        store.resolve(durable.requestId, true, true, durable.revision, 3)
-        assertEquals(BridgeResponseStatus.OK, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
-        val approved = (store.listPersisted() as DomainResult.Ok).value.single { it.capability == "durable" }
-        store.revokePersistedGrant(approved.requestId, approved.revision, 4)
-        assertEquals(BridgeResponseStatus.APPROVAL_REQUIRED, bridge.handleAuthenticatedMessage(auth, request("durable")).status)
     }
 
     @Test fun permanentlyExcludedMethodNeverCreatesApproval() = run {

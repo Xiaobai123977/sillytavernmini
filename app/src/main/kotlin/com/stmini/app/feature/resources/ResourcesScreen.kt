@@ -34,7 +34,6 @@ fun ResourcesScreen(container: StminiAppContainer) {
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) scope.launch { exportAction?.invoke(uri) } }
     val policy by container.extensionFacade.runtimeState.collectAsState()
-    val approvals by container.extensionFacade.pendingApprovals.collectAsState()
     val web by container.webViewHostCoordinator.status.collectAsState()
     val active by container.chatFacade.activeSession.collectAsState()
     val worldbooks by container.resourceFacade.worldbooks.collectAsState()
@@ -43,7 +42,7 @@ fun ResourcesScreen(container: StminiAppContainer) {
     val quick by container.resourceFacade.quickReplySets.collectAsState()
     val personas by container.resourceFacade.personas.collectAsState()
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Row { listOf("资源管理", "BASS 记忆中心", "扩展与沙箱诊断", "STscript 调试台").forEach { TextButton(onClick = { page = it }) { Text(it) } } }
+        Row { listOf("资源管理", "BASS 记忆中心", "扩展运行状态", "STscript 调试台").forEach { TextButton(onClick = { page = it }) { Text(it) } } }
         when (page) {
             "资源管理" -> LazyColumn {
                 item { Text("Worldbook", style = MaterialTheme.typography.titleMedium); Row { Button(onClick = { scope.launch { vm.createWorldbook("新世界书") } }) { Text("新建") }; TextButton(onClick = { importKind = "Worldbook"; importLauncher.launch(arrayOf("application/json", "text/*")) }) { Text("JSON 导入") } } }
@@ -70,13 +69,10 @@ fun ResourcesScreen(container: StminiAppContainer) {
                     Button(enabled = active != null, onClick = { scope.launch { active?.summary?.id?.let { vm.distill(it) } } }) { Text("蒸馏当前会话") }
                 } }
             }
-            "扩展与沙箱诊断" -> Column {
-                Text("运行时活跃帧 ${policy.activeFrameCount} · 待审批 ${approvals.size}")
-                approvals.forEach { Text("${it.capability} · ${it.status} · ${it.summary}") }
+            "扩展运行状态" -> Column {
+                Text("运行时活跃帧 ${policy.activeFrameCount}")
                 Text("Epoch ${web.scopeEpoch} · Runtime ${web.runtimeId} · ${web.state} · generation ${web.generation}")
-                var external by remember(policy.securityPolicy.allowExternalHttps) { mutableStateOf(policy.securityPolicy.allowExternalHttps) }
-                Row { Text("外链（当前进程调试开关）"); Switch(external, { enabled -> external = enabled; scope.launch { vm.toggleExternalHttps(enabled) } }) }
-                Button(onClick = { scope.launch { vm.rebuildSandbox() } }) { Text("撤销 Epoch 并重建沙箱") }
+                Button(onClick = { scope.launch { vm.rebuildSandbox() } }) { Text("撤销 Epoch 并重建卡片宿主") }
             }
             else -> Column {
                 OutlinedTextField(ui.script, vm::setScript, Modifier.fillMaxWidth(), label = { Text("STscript") })

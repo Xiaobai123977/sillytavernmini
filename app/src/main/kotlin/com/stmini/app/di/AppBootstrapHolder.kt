@@ -1,9 +1,10 @@
 package com.stmini.app.di
 
 import android.content.Context
-import com.stmini.app.platform.AndroidKeystoreSecretStore
+import com.stmini.app.platform.PlainFileSecretStore
 import com.stmini.app.platform.PersistentSpeechConfigRepository
 import com.stmini.app.platform.PersistentAiConfigRepository
+import com.stmini.app.platform.AtomicJsonFile
 import com.stmini.core.model.Clock
 import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
@@ -18,13 +19,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 
 data class SafeBootstrapError(val code: String, val summary: String, val recoveryHint: String) {
     companion object {
         fun from(error: Throwable): SafeBootstrapError {
             val domain = when (error) {
-                is com.stmini.app.platform.SecretStoreIntegrityException -> error.domainError
                 is BlobStoreIntegrityException -> error.domainError
                 else -> null
             }
@@ -65,22 +64,16 @@ class AppBootstrapHolder private constructor(
                     val clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() }
                     val blob = RecoverableBlobStore(File(context.filesDir,"storage"),clock)
                     blob.recoverOnStartup()
-                    val hasPersistedData = blob.listKeys().any { it in setOf("ai_config_snapshot", "ai_config_initialized", "speech_config_snapshot", "speech_config_initialized") }
-                    val coordination = Mutex()
-                    val secret = AndroidKeystoreSecretStore(File(context.filesDir,"secrets"), secretTransactionMutex=coordination)
-                    secret.initialize(hasPersistedData = hasPersistedData)
-                    val aiRepo = PersistentAiConfigRepository(secret,secret,blob,coordination)
-                    val speechRepo = PersistentSpeechConfigRepository(secret, secret, blob, coordination)
-                    when (val aiRecovered = aiRepo.recoverOnStartup()) {
-                        is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(aiRecovered.error))
-                        is DomainResult.Ok -> when (val speechRecovered = speechRepo.recoverOnStartup()) {
-                            is DomainResult.Err -> stateMutable.value = AppBootstrapState.Failed(SafeBootstrapError.from(speechRecovered.error))
-                            is DomainResult.Ok -> {
-                                secret.cleanupOldAliases()
-                                stateMutable.value = AppBootstrapState.Ready(StminiAppContainer(context.filesDir, platformContext=context, secretStoreOverride=secret, blobStoreOverride=blob, aiConfigRepositoryOverride=aiRepo, speechConfigRepositoryOverride=speechRepo))
-                            }
-                        }
-                    }
+                    val secret = PlainFileSecretStore(File(context.filesDir, "secrets"))
+                    val aiRepo = PersistentAiConfigRepository(secret, AtomicJsonFile(File(context.filesDir, "ai-config.json")))
+                    val speechRepo = PersistentSpeechConfigRepository(secret, AtomicJsonFile(File(context.filesDir, "speech-config.json")))
+                    val aiRecovered = aiRepo.recoverOnStartup()
+                    val speechRecovered = speechRepo.recoverOnStartup()
+                    if (aiRecovered is DomainResult.Err) android.util.Log.e("AppBootstrap", "AI configuration could not be restored, using defaults: ${aiRecovered.error.code}")
+                    if (speechRecovered is DomainResult.Err) android.util.Log.e("AppBootstrap", "Speech configuration could not be restored, using defaults: ${speechRecovered.error.code}")
+                    val container = StminiAppContainer(context.filesDir, platformContext=context, secretStoreOverride=secret, blobStoreOverride=blob, aiConfigRepositoryOverride=aiRepo, speechConfigRepositoryOverride=speechRepo)
+                    (container.extensionFacade as? com.stmini.core.runtime.ExtensionFacadeImpl)?.recoverSettings()
+                    stateMutable.value = AppBootstrapState.Ready(container)
                 }
             } catch (failure: CancellationException) {
                 throw failure

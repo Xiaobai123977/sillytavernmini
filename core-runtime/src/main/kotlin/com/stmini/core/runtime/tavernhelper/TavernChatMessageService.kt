@@ -29,16 +29,13 @@ data class TavernChatMessageCreate(
     val extra: RawJsonDocument = RawJsonDocument.empty(),
 )
 
-class TavernChatMessageService(
-    private val repository: ChatRepository,
-    private val chatId: ChatId,
-) {
-    suspend fun snapshot(): DomainResult<ChatSessionSnapshot> = repository.get(chatId)
+class TavernChatMessageService(private val repository: ChatRepository) {
+    suspend fun snapshot(chatId: ChatId): DomainResult<ChatSessionSnapshot> = repository.get(chatId)
 
-    suspend fun getChatMessages(range: Int, includeSwipes: Boolean = false): DomainResult<List<TavernChatMessage>> =
-        getChatMessages(range.toString(), includeSwipes)
+    suspend fun getChatMessages(chatId: ChatId, range: Int, includeSwipes: Boolean = false): DomainResult<List<TavernChatMessage>> =
+        getChatMessages(chatId, range.toString(), includeSwipes)
 
-    suspend fun getChatMessages(range: String, includeSwipes: Boolean = false): DomainResult<List<TavernChatMessage>> {
+    suspend fun getChatMessages(chatId: ChatId, range: String, includeSwipes: Boolean = false): DomainResult<List<TavernChatMessage>> {
         val snapshot = when (val result = repository.get(chatId)) {
             is DomainResult.Err -> return result
             is DomainResult.Ok -> result.value
@@ -50,6 +47,7 @@ class TavernChatMessageService(
     }
 
     suspend fun setChatMessages(
+        chatId: ChatId,
         patches: List<ChatMessagePatch>,
         refreshMode: ChatMessageRefreshMode = ChatMessageRefreshMode.AFFECTED,
         expectedRevision: Long? = null,
@@ -77,12 +75,14 @@ class TavernChatMessageService(
     }
 
     suspend fun setChatMessages(
+        chatId: ChatId,
         patches: List<ChatMessagePatch>,
         expectedRevision: Long,
         refreshMode: ChatMessageRefreshMode = ChatMessageRefreshMode.AFFECTED,
-    ): DomainResult<ChatSessionSnapshot> = setChatMessages(patches, refreshMode, expectedRevision)
+    ): DomainResult<ChatSessionSnapshot> = setChatMessages(chatId, patches, refreshMode, expectedRevision)
 
     suspend fun createChatMessages(
+        chatId: ChatId,
         messagesToCreate: List<TavernChatMessageCreate>,
         insertBefore: Int? = null,
         expectedRevision: Long? = null,
@@ -112,6 +112,7 @@ class TavernChatMessageService(
     }
 
     suspend fun deleteChatMessages(
+        chatId: ChatId,
         messageIds: List<Int>,
         expectedRevision: Long? = null,
     ): DomainResult<ChatSessionSnapshot> {
@@ -127,6 +128,7 @@ class TavernChatMessageService(
     }
 
     suspend fun deleteMessagesById(
+        chatId: ChatId,
         messageIds: List<MessageId>,
         expectedRevision: Long? = null,
     ): DomainResult<ChatSessionSnapshot> {
@@ -140,6 +142,7 @@ class TavernChatMessageService(
     }
 
     suspend fun deleteSwipe(
+        chatId: ChatId,
         messageId: MessageId,
         swipeId: Int,
         expectedRevision: Long? = null,

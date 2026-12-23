@@ -205,7 +205,7 @@ class XiaobaiXProtocolTest {
             releaseHandler.await()
             DomainResult.Ok(expected)
         }))
-        val auth = BridgeAuthContext.of("proxy", "runtime", "frame", "token", "null")
+        val auth = BridgeAuthContext.of("proxy", "runtime", "frame", "token", "https://appassets.androidplatform.net")
         fun request(id: String) = BridgeRequestEnvelope.of(id, "frame", "xiaobai.context", 1, 0,
             RawJsonDocument.fromJsonString("{\"eventId\":\"same-event\"}"), runtimeId = "runtime")
         val scope = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext)
@@ -266,7 +266,7 @@ class XiaobaiXProtocolTest {
         assertEquals("true", ((storedRaw["unknown"] as JsonObject)["keep"]).toString())
         assertEquals("2", (((storedRaw[XiaobaiStateService.STATE2_NAMESPACE] as JsonObject)["state"] as JsonObject)["n"]).toString())
 
-        val auth = BridgeAuthContext.of("proxy", "r", "f", "token", "null")
+        val auth = BridgeAuthContext.of("proxy", "r", "f", "token", "https://appassets.androidplatform.net")
         val routerHandlers = mutableMapOf<String, suspend (BridgeRequestEnvelope) -> DomainResult<RawJsonDocument>>()
         listOf("context", "worldbook", "generate", "state", "varevent").forEach { tail ->
             routerHandlers["xiaobai.$tail"] = { DomainResult.Ok(RawJsonDocument.fromJsonString("{\"method\":\"$tail\"}")) }

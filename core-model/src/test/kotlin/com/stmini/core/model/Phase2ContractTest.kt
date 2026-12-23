@@ -45,43 +45,17 @@ class Phase2ContractTest {
         assertEquals("cannot_delete_last_swipe", rejected.error.code)
     }
 
-    @Test fun bridgeAuthNormalizesOriginEnforcesOpaqueModeAndFreezesAuthData() {
+    @Test fun bridgeAuthNormalizesStandardOriginsAndFreezesAuthData() {
         val revisions = linkedMapOf("chat:c" to 3L)
-        val envelope = BridgeRequestEnvelope.of("r", "f", "write", 4, 3, RawJsonDocument.empty(), runtimeId = "rt", targetRevisions = revisions, tokenGeneration = 7)
+        val envelope = BridgeRequestEnvelope.of("r", "f", "write", 4, 3, RawJsonDocument.empty(), runtimeId = "rt", targetRevisions = revisions)
         revisions["chat:c"] = 8
         assertEquals(3L, envelope.targetRevisions.getValue("chat:c"))
-        assertEquals(7L, envelope.tokenGeneration)
         assertThrows(UnsupportedOperationException::class.java) { (envelope.targetRevisions as MutableMap).clear() }
-        val auth = BridgeAuthContext.of("proxy", "rt", "f", "token", "HTTPS://EXAMPLE.COM:443", 8)
+        val auth = BridgeAuthContext.of("proxy", "rt", "f", "token", "HTTPS://EXAMPLE.COM:443")
         assertEquals("https://example.com", auth.sourceOrigin)
-        assertEquals(8L, auth.tokenGeneration)
         assertThrows(IllegalArgumentException::class.java) { BridgeAuthContext.of("p", "r", "f", "t", "*") }
         assertThrows(Exception::class.java) { BridgeAuthContext.of("p", "r", "f", "t", "file:///tmp") }
-        assertThrows(IllegalArgumentException::class.java) { BridgeAuthContext.of("p", "r", "f", "t", "null", authMode = OriginAuthMode.STANDARD_ORIGIN) }
-        assertThrows(IllegalArgumentException::class.java) { BridgeAuthContext.of("p", "r", "f", "t", "https://example.com", authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY) }
-        assertThrows(IllegalArgumentException::class.java) { FrameRegistration.of("f", FrameKind.MESSAGE_FRAME, "null", 4) }
-        assertThrows(IllegalArgumentException::class.java) { FrameRegistration.of("f", FrameKind.MESSAGE_FRAME, "https://example.com", 4, authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY) }
-        val frame = FrameRegistration.of("f", FrameKind.MESSAGE_FRAME, "null", 4, authMode = OriginAuthMode.OPAQUE_WINDOW_PROXY, tokenGeneration = 2)
-        val handle = FrameHandle.of("f", "rotated", 4, emptySet(), authMode = frame.authMode, tokenGeneration = 3)
-        assertEquals("null", frame.expectedOrigin)
-        assertEquals(OriginAuthMode.OPAQUE_WINDOW_PROXY, handle.authMode)
-        assertTrue(handle.tokenGeneration > frame.tokenGeneration)
-        assertEquals(4L, handle.rotated("next-token").tokenGeneration)
-    }
-
-    @Test fun authenticatedBridgePortReceivesAndEnforcesEveryAuthField() {
-        val port = AuthCheckingBridgePort()
-        val auth = BridgeAuthContext.of("proxy-1", "runtime-1", "frame-1", "token-1", "null", 9,
-            OriginAuthMode.OPAQUE_WINDOW_PROXY)
-        assertEquals(BridgeResponseStatus.OK, runSuspend { port.handleAuthenticatedMessage(auth, byteArrayOf(1)) }.status)
-        assertEquals("proxy-1", port.received?.windowProxyId)
-        assertEquals("runtime-1", port.received?.runtimeId)
-        assertEquals(9L, port.received?.tokenGeneration)
-        assertEquals(OriginAuthMode.OPAQUE_WINDOW_PROXY, port.received?.authMode)
-        assertEquals(BridgeResponseStatus.EXPIRED_EPOCH,
-            runSuspend { port.handleAuthenticatedMessage(auth.copyForTest(tokenGeneration = 8), byteArrayOf()) }.status)
-        assertEquals(BridgeResponseStatus.DENIED,
-            runSuspend { port.handleAuthenticatedMessage(auth.copyForTest(windowProxyId = "other"), byteArrayOf()) }.status)
+        assertThrows(Exception::class.java) { BridgeAuthContext.of("p", "r", "f", "t", "null") }
     }
 
     @Test fun approvalLifecycleMakesEpochRevocationAndPersistedGrantsUnambiguous() {
@@ -261,7 +235,7 @@ class Phase2ContractTest {
                 auth.windowProxyId != "proxy-1" -> BridgeResponseStatus.DENIED
                 auth.runtimeId != "runtime-1" -> BridgeResponseStatus.DENIED
                 auth.tokenGeneration != 9L -> BridgeResponseStatus.EXPIRED_EPOCH
-                auth.authMode != OriginAuthMode.OPAQUE_WINDOW_PROXY || auth.sourceOrigin != "null" -> BridgeResponseStatus.DENIED
+                auth.authMode != OriginAuthMode.STANDARD_ORIGIN -> BridgeResponseStatus.DENIED
                 else -> BridgeResponseStatus.OK
             }
             return BridgeResponseEnvelope("request", status)

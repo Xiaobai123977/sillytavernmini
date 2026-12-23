@@ -12,6 +12,13 @@ interface SecretStore {
     suspend fun has(ref: String): Boolean
 }
 
+/** Small runtime-owned persistence boundary. Implementations may use files or another durable store. */
+interface RuntimeStatePersistencePort {
+    suspend fun load(key: String): ByteArray?
+    suspend fun save(key: String, bytes: ByteArray)
+    suspend fun delete(key: String)
+}
+
 interface AssetTransactionRunner {
     suspend fun <T> inTransaction(block: suspend () -> DomainResult<T>): DomainResult<T>
 }

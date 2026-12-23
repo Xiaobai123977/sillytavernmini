@@ -3,13 +3,14 @@ package com.stmini.app.di
 import android.content.Context
 import android.util.Log
 import android.webkit.WebView
-import com.stmini.app.platform.AndroidKeystoreSecretStore
 import com.stmini.app.platform.PersistentSpeechConfigRepository
+import com.stmini.app.platform.AtomicJsonFile
 import com.stmini.app.platform.FileModelCatalogCacheStore
 import com.stmini.app.platform.AndroidImageTranscoder
 import com.stmini.app.platform.AndroidSpeechOutput
 import com.stmini.app.platform.SafAssetTransferCoordinator
 import com.stmini.core.storage.store.RecoverableBlobStore
+import com.stmini.core.storage.store.RecoverableRuntimeStatePersistence
 import com.stmini.app.webview.BlobUrlRegistry
 import com.stmini.app.webview.HeightReportTracker
 import com.stmini.app.webview.NativeFrameSession
@@ -53,6 +54,7 @@ class StminiAppContainer(
     private val clock = SystemClock
     private val ids = UuidIdGenerator
     val blobStore = blobStoreOverride ?: RecoverableBlobStore(File(filesDirectory, "storage"), clock)
+    val runtimeStatePersistence: RuntimeStatePersistencePort = RecoverableRuntimeStatePersistence(blobStore)
     val assetTransactionRunner = JvmAssetTransactionRunner()
     val characterRepository: CharacterRepository = JvmCharacterRepository(blobStore, clock, ids, transactionRunner = assetTransactionRunner)
     val worldbookRepository: WorldbookRepository = JvmWorldbookRepository(blobStore, clock, ids, assetTransactionRunner)
@@ -67,7 +69,6 @@ class StminiAppContainer(
     val aiConfigRepository: AiConfigRepository = aiConfigRepositoryOverride ?: JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
     val privateRequestFilter = privateRequestFilterOverride ?: PrivateRequestFilter()
-    private val fallbackSecretMutex = kotlinx.coroutines.sync.Mutex()
     val catalogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val catalogCacheStore: ModelCatalogCacheStore = FileModelCatalogCacheStore(File(filesDirectory, "ai-catalog-v4.json"))
     val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore, privateRequestFilter = privateRequestFilter)
@@ -77,7 +78,7 @@ class StminiAppContainer(
     val attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)
     val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock, modelCatalogRegistry)
     val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter, mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)
-    val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, secretStore as? com.stmini.app.platform.TransactionalSecretBackupStore ?: InMemoryTransactionalBackupStore(secretStore), blobStore, (secretStore as? AndroidKeystoreSecretStore)?.secretTransactionMutex ?: fallbackSecretMutex)
+    val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, AtomicJsonFile(File(filesDirectory, "speech-config.json")))
     val speechClient: SpeechClient = OkHttpSpeechClient(secretStore, privateRequestFilter = privateRequestFilter)
     val speechOutput: SpeechOutputAdapter = platformContext?.let(::AndroidSpeechOutput) ?: NoOpSpeechOutput
     val speechFacade: SpeechFacade = SpeechFacadeImpl(speechConfigRepository, speechClient, speechOutput)
@@ -108,21 +109,20 @@ class StminiAppContainer(
         mediaAttachmentStore = mediaAttachmentStore)
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
-    val scopedVariableRepository = ScopedVariableRepositoryImpl()
-    val extensionDocumentStore = ExtensionDocumentStoreImpl()
+    val scopedVariableRepository = ScopedVariableRepositoryImpl(runtimeStatePersistence)
+    val extensionDocumentStore = ExtensionDocumentStoreImpl(runtimeStatePersistence)
     val tavernVariableService = TavernVariableService(scopedVariableRepository, chatRepository)
-    private val runtimeChatId: ChatId get() = chatFacade.activeSession.value?.summary?.id ?: ChatId("chat-default")
-    val tavernChatMessageService get() = TavernChatMessageService(chatRepository, runtimeChatId)
+    val tavernChatMessageService = TavernChatMessageService(chatRepository)
     val tavernWorldbookService = TavernWorldbookService(worldbookRepository, settingsRepository)
     val scriptTreeRepository = ScriptTreeRepository(extensionDocumentStore)
-    val mvuService get() = MvuService(tavernChatMessageService)
+    val mvuService = MvuService
     val tavernHelperRouter: TavernHelperRouter by lazy {
         TavernHelperRouter(
         variables = tavernVariableService,
-        messages = TavernChatMessageService(chatRepository, runtimeChatId),
+        messages = tavernChatMessageService,
         worldbook = tavernWorldbookService,
         scripts = scriptTreeRepository,
-        mvu = MvuService(TavernChatMessageService(chatRepository, runtimeChatId)),
+        mvu = MvuService,
         slashCommandPort = stscriptSlashBridge,
         generateDelegate = generateDelegate@{ _, request ->
             val session = chatFacade.activeSession.value?.summary?.id
@@ -245,7 +245,7 @@ class StminiAppContainer(
         },
     ))
     val webViewBridge: WebViewBridgeImpl by lazy {
-        WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities intersect SAFE_READ_ONLY_CAPABILITIES }, handler = { auth, request ->
+        WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities }, handler = { auth, request ->
         val frameRegistration = bridgeForGeneration?.frameRegistration(auth.frameId)
         if (frameRegistration?.chatId != null && chatFacade.activeSession.value?.summary?.id != frameRegistration.chatId) {
             DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
@@ -264,7 +264,7 @@ class StminiAppContainer(
                 stscriptSlashBridge.execute(script, chatId, messageId, swipeIndex, extensionId, scopeEpoch)
         }
     }
-    val extensionFacade: ExtensionFacade by lazy { ExtensionFacadeImpl(webViewBridge, extensionApprovalStore) }
+    val extensionFacade: ExtensionFacade by lazy { ExtensionFacadeImpl(webViewBridge, extensionApprovalStore, runtimeStatePersistence) }
     val appStscriptHostBridge: AppStscriptHostBridge by lazy { AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade) }
     val stscriptExecutor: StscriptExecutor by lazy { StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge) }
     val stscriptSlashBridge: com.stmini.core.engine.stscript.StscriptSlashBridge by lazy { com.stmini.core.engine.stscript.StscriptSlashBridge(stscriptExecutor) }
@@ -276,7 +276,7 @@ class StminiAppContainer(
     fun createWebViewHost(context: Context, generation: Long = webViewHostCoordinator.hostGeneration.value): StminiWebViewHost = StminiWebViewHost(
         WebView(context), extensionFacade, runtimeEpochCoordinator,
         newSession = { revoke -> createWebViewRuntime(revoke) { message, error -> Log.e("StminiWebViewHost", message, error) } },
-        hostCapabilities = SAFE_READ_ONLY_CAPABILITIES,
+        hostCapabilities = emptySet(),
         currentChatId = { chatFacade.activeSession.value?.summary?.id },
         generation = generation,
         onStatus = webViewHostCoordinator::onHostStatus,
@@ -326,9 +326,7 @@ class StminiAppContainer(
         }
     }
 
-    companion object {
-        val SAFE_READ_ONLY_CAPABILITIES = setOf("tavern.variables.get", "tavern.messages.get", "tavern.worldbook.get", "tavern.scripts.get", "xiaobai.context.get", "xiaobai.state.get", "xiaobai.worldbook.get")
-    }
+    companion object
 }
 
 private fun <A, B> DomainResult<A>.mapDocument(transform: (A) -> B): DomainResult<B> = when (this) {

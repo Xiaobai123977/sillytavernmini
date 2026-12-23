@@ -26,7 +26,6 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     val sessions by container.chatFacade.sessions.collectAsState()
     val active by container.chatFacade.activeSession.collectAsState()
     val stream by container.chatFacade.streamState.collectAsState()
-    val approvals by container.extensionFacade.pendingApprovals.collectAsState()
     val speechState by container.speechFacade.playbackState.collectAsState()
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -41,7 +40,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf("") }
-    var sandboxVisible by remember { mutableStateOf(true) }
+    var cardPanelVisible by remember { mutableStateOf(true) }
     DisposableEffect(host, generation) {
         container.webViewHostCoordinator.attach(generation, host)
         onDispose { container.webViewHostCoordinator.detach(generation, host) }
@@ -50,7 +49,13 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
         val chatId = active?.summary?.id
         onDispose { if (chatId != null) container.speechFacade.stopChat(chatId) }
     }
-    LaunchedEffect(active?.summary?.id) { vm.selectChat(active?.summary?.id) }
+    var previousChatId by remember(container) { mutableStateOf<ChatId?>(active?.summary?.id) }
+    LaunchedEffect(active?.summary?.id) {
+        val nextChatId = active?.summary?.id
+        if (previousChatId != null && nextChatId != previousChatId) container.webViewHostCoordinator.requestRebuild("chat_switched")
+        previousChatId = nextChatId
+        vm.selectChat(nextChatId)
+    }
     LaunchedEffect(stream, active?.summary?.id) { vm.onStream(stream) }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -109,10 +114,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                 else error = "请先从角色页创建会话"
             } }) { Text("发送") }
         }
-        approvals.firstOrNull()?.let { request -> AlertDialog(onDismissRequest = {}, title = { Text("扩展权限申请") }, text = { Text("${request.capability}\n${request.summary}") },
-            confirmButton = { TextButton(onClick = { scope.launch { vm.approve(request, true, true) } }) { Text("本会话持续允许（重启后重置）") } },
-            dismissButton = { Row { TextButton(onClick = { scope.launch { vm.approve(request, false, false) } }) { Text("拒绝") }; TextButton(onClick = { scope.launch { vm.approve(request, true, false) } }) { Text("仅本次允许") } } }) }
-        if (sandboxVisible) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("沙箱 · ${hostStatus.state} · generation ${hostStatus.generation}"); TextButton(onClick = { sandboxVisible = false }) { Text("收起") } }; AndroidView(factory = { host.view }, modifier = Modifier.fillMaxWidth().height(240.dp)) }
-        else TextButton(onClick = { sandboxVisible = true }) { Text("展开沙箱") }
+        if (cardPanelVisible) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("交互卡片 · ${hostStatus.state} · generation ${hostStatus.generation}"); TextButton(onClick = { cardPanelVisible = false }) { Text("收起") } }; AndroidView(factory = { host.view }, modifier = Modifier.fillMaxWidth().height(240.dp)) }
+        else TextButton(onClick = { cardPanelVisible = true }) { Text("展开交互卡片") }
     }
 }

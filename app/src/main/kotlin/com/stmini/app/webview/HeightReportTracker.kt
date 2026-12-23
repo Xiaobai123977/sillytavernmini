@@ -5,10 +5,10 @@ class HeightReportTracker(
     private val minHeightPx: Int = 80,
     private val maxHeightPx: Int = 4096,
     private val hysteresisPx: Int = 2,
-    private val minIntervalMs: Long = 50,
+    private val minIntervalMs: Long = 65,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
-    data class Key(val frameId: String, val tokenGeneration: Long, val scopeEpoch: Long)
+    data class Key(val frameId: String, val scopeEpoch: Long)
     data class Report(val key: Key, val height: Int, val sequence: Long, val contentRevision: Long)
     private data class State(var sequence: Long, var revision: Long, var appliedHeight: Int, var appliedAt: Long, var pending: Report? = null)
     private val states = mutableMapOf<Key, State>()
@@ -62,7 +62,7 @@ class HeightReportTracker(
         return pending
     }
 
-    private fun isValid(report: Report) = report.key.frameId.isNotBlank() && report.key.tokenGeneration > 0 && report.key.scopeEpoch >= 0 &&
+    private fun isValid(report: Report) = report.key.frameId.isNotBlank() && report.key.scopeEpoch >= 0 &&
         report.sequence > 0 && report.contentRevision >= 0
 
     @Synchronized fun removeFrame(frameId: String) { states.keys.removeAll { it.frameId == frameId } }

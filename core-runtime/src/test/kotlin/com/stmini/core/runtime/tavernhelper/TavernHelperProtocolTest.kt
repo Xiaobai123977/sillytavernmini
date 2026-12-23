@@ -51,10 +51,10 @@ class TavernHelperProtocolTest {
         withTimeout(10_000) {
             val original = message("m", "assistant", false, listOf("one", "two"), 0)
             val chat = FakeChatRepository(chatSnapshot(listOf(original)))
-            val service = TavernChatMessageService(chat, ChatId("chat"))
-            val read = (service.getChatMessages(0, true) as DomainResult.Ok).value.single()
+            val service = TavernChatMessageService(chat)
+            val read = (service.getChatMessages(ChatId("chat"), 0, true) as DomainResult.Ok).value.single()
             assertEquals(listOf("one", "two"), read.swipes)
-            val saved = service.setChatMessages(listOf(
+            val saved = service.setChatMessages(ChatId("chat"), listOf(
                 ChatMessagePatch.of(MessageId("m"), text = "first"),
                 ChatMessagePatch.of(MessageId("m"), text = "merged", swipeId = 1, swipesData = listOf(doc("{}"), doc("""{"a":1}"""))),
             ), expectedRevision = 3)
@@ -64,9 +64,9 @@ class TavernHelperProtocolTest {
             assertEquals(1, result.activeSwipeIndex)
             assertEquals(2, result.swipesData.size)
             assertTrue(result.swipesData[1].root.toString().contains("a"))
-            val deleted = service.deleteSwipe(MessageId("m"), 0, expectedRevision = 4)
+            val deleted = service.deleteSwipe(ChatId("chat"), MessageId("m"), 0, expectedRevision = 4)
             assertTrue(deleted is DomainResult.Ok)
-            val reject = service.deleteSwipe(MessageId("m"), 0, expectedRevision = 5)
+            val reject = service.deleteSwipe(ChatId("chat"), MessageId("m"), 0, expectedRevision = 5)
             assertTrue(reject is DomainResult.Err)
         }
     }
@@ -75,11 +75,11 @@ class TavernHelperProtocolTest {
     fun `chat duplicate merge uses incoming values and strict save revision`() = runBlocking {
         withTimeout(10_000) {
             val chat = FakeChatRepository(chatSnapshot(listOf(message("m", "assistant", false, listOf("hello")))))
-            val service = TavernChatMessageService(chat, ChatId("chat"))
-            val stale = service.setChatMessages(listOf(ChatMessagePatch.of(MessageId("m"), text = "updated")), expectedRevision = 8)
+            val service = TavernChatMessageService(chat)
+            val stale = service.setChatMessages(ChatId("chat"), listOf(ChatMessagePatch.of(MessageId("m"), text = "updated")), expectedRevision = 8)
             assertTrue(stale is DomainResult.Err)
             assertEquals("hello", chat.value.messages.single().text)
-            val merged = service.setChatMessages(listOf(
+            val merged = service.setChatMessages(ChatId("chat"), listOf(
                 ChatMessagePatch.of(MessageId("m"), text = "old", overrideDuplicates = false),
                 ChatMessagePatch.of(MessageId("m"), text = "new", overrideDuplicates = true),
             ), expectedRevision = 3)
@@ -92,14 +92,14 @@ class TavernHelperProtocolTest {
     fun `hidden messages keep system role independent and visible system is not hidden`() = runBlocking {
         withTimeout(10_000) {
             val chat = FakeChatRepository(chatSnapshot(emptyList()))
-            val service = TavernChatMessageService(chat, ChatId("chat"))
-            val created = service.createChatMessages(listOf(
+            val service = TavernChatMessageService(chat)
+            val created = service.createChatMessages(ChatId("chat"), listOf(
                 TavernChatMessageCreate("assistant", "hidden assistant", isHidden = true),
                 TavernChatMessageCreate("user", "hidden user", isHidden = true),
                 TavernChatMessageCreate("system", "visible system"),
             ))
             assertTrue(created is DomainResult.Ok)
-            val messages = (service.getChatMessages("0-2") as DomainResult.Ok).value
+            val messages = (service.getChatMessages(ChatId("chat"), "0-2") as DomainResult.Ok).value
             assertTrue(messages[0].isHidden && !chat.value.messages[0].isSystem)
             assertTrue(messages[1].isHidden && !chat.value.messages[1].isSystem)
             assertTrue(chat.value.messages[2].isSystem && !messages[2].isHidden)
@@ -114,12 +114,12 @@ class TavernHelperProtocolTest {
                 message("m1", "assistant", false, listOf("one")),
                 message("m2", "assistant", false, listOf("two")),
             )))
-            val service = TavernChatMessageService(chat, ChatId("chat"))
-            assertEquals(listOf("two"), (service.getChatMessages("-1") as DomainResult.Ok).value.map { it.message })
-            assertEquals(listOf("one", "two"), (service.getChatMessages("-2--1") as DomainResult.Ok).value.map { it.message })
-            assertEquals(listOf("one", "two"), (service.getChatMessages("-1--2") as DomainResult.Ok).value.map { it.message })
-            assertEquals(listOf("zero", "one", "two"), (service.getChatMessages("0-2") as DomainResult.Ok).value.map { it.message })
-            assertEquals(listOf("two"), (service.getChatMessages("latest") as DomainResult.Ok).value.map { it.message })
+            val service = TavernChatMessageService(chat)
+            assertEquals(listOf("two"), (service.getChatMessages(ChatId("chat"), "-1") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("one", "two"), (service.getChatMessages(ChatId("chat"), "-2--1") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("one", "two"), (service.getChatMessages(ChatId("chat"), "-1--2") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("zero", "one", "two"), (service.getChatMessages(ChatId("chat"), "0-2") as DomainResult.Ok).value.map { it.message })
+            assertEquals(listOf("two"), (service.getChatMessages(ChatId("chat"), "latest") as DomainResult.Ok).value.map { it.message })
         }
     }
     @Test
@@ -166,7 +166,7 @@ class TavernHelperProtocolTest {
     fun `mvu extracts initvar parses operations and applies message swipe persistence`() = runBlocking {
         withTimeout(10_000) {
             val card = fixture("mvu_sample_card.json")
-            val mvu = MvuService()
+            val mvu = MvuService
             val initContent = (((card.root as JsonObject)["data"] as JsonObject)["character_book"] as JsonObject)["entries"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
             val parsedInit = mvu.parseCommands("[initvar]$initContent")
             assertEquals("initvar", parsedInit.single().operation)
@@ -181,9 +181,9 @@ class TavernHelperProtocolTest {
             val json = ((result as DomainResult.Ok).value.variables.root as JsonObject)
             assertEquals(5, json["角色"]?.jsonObject?.get("信任")?.jsonPrimitive?.int)
             val chatRepository = FakeChatRepository(chatSnapshot(listOf(message("m", "assistant", false, listOf("response")))))
-            val service = TavernChatMessageService(chatRepository, ChatId("chat"))
-            val persistentMvu = MvuService(service)
-            val applied = persistentMvu.applyMessageUpdate(MessageId("m"), "_.set('state.count', 4)", expectedRevision = 3)
+            val service = TavernChatMessageService(chatRepository)
+            val persistentMvu = MvuService
+            val applied = persistentMvu.applyMessageUpdate(ChatId("chat"), service, MessageId("m"), "_.set('state.count', 4)", expectedRevision = 3)
             assertTrue(applied is DomainResult.Ok)
             assertTrue(chatRepository.value.messages.single().swipesData[0].root.toString().contains("4"))
             val repository = ScriptTreeRepository(ExtensionDocumentStoreImpl())
@@ -244,6 +244,39 @@ class TavernHelperProtocolTest {
         }
     }
 
+    @Test fun `stateless chat service and singleton MVU keep chat data isolated`() = runBlocking {
+        val chatA = ChatId("chat-a")
+        val chatB = ChatId("chat-b")
+        val snapshots = linkedMapOf(
+            chatA to chatSnapshot(listOf(message("a", "assistant", false, listOf("A")))).withChatId(chatA),
+            chatB to chatSnapshot(listOf(message("b", "assistant", false, listOf("B")))).withChatId(chatB),
+        )
+        val repository = object : ChatRepository {
+            override val sessions = kotlinx.coroutines.flow.MutableStateFlow(snapshots.values.map { it.summary })
+            override suspend fun listPage(page: PageRequest, characterId: CharacterId?, groupId: GroupId?) = error("unused")
+            override suspend fun get(id: ChatId) = snapshots[id]?.let { DomainResult.Ok(it) }
+                ?: DomainResult.Err(DomainError.NotFound("chat", id.value, "missing"))
+            override suspend fun save(snapshot: ChatSessionSnapshot, expectedRevision: Long?, forceOverwrite: Boolean): DomainResult<ChatSessionSnapshot> {
+                snapshots[snapshot.summary.id] = snapshot
+                return DomainResult.Ok(snapshot)
+            }
+            override suspend fun delete(id: ChatId) = DomainResult.Ok(Unit)
+        }
+        val service = TavernChatMessageService(repository)
+        assertEquals("A", (service.getChatMessages(chatA, 0) as DomainResult.Ok).value.single().message)
+        assertEquals("B", (service.getChatMessages(chatB, 0) as DomainResult.Ok).value.single().message)
+        var events = 0
+        val remove = MvuService.on(MvuLifecycle.COMMAND_PARSED) { events++ }
+        try {
+            assertTrue(MvuService.applyMessageUpdate(chatA, service, MessageId("a"), "_.set('state.chat', 'A')") is DomainResult.Ok)
+            assertEquals("A", snapshots.getValue(chatA).messages.single().swipesData.first().root.jsonObject["state"]?.jsonObject?.get("chat")?.jsonPrimitive?.content)
+            assertEquals("B", snapshots.getValue(chatB).messages.single().text)
+            assertTrue(MvuService.applyToData(RawJsonDocument.empty(), "_.set('value', 1)") is DomainResult.Ok)
+            assertEquals(2, events)
+        } finally { remove() }
+    }
+
+    private fun ChatSessionSnapshot.withChatId(id: ChatId) = ChatSessionSnapshot.of(summary.copy(id = id), messages, activePersonaId, boundWorldbookIds, integritySlug, chatMetadata)
     private fun doc(value: String) = RawJsonDocument.fromJsonString(value)
     private fun fixture(name: String): RawJsonDocument = checkNotNull(javaClass.getResourceAsStream("/test_cards/$name")).bufferedReader().use { doc(it.readText()) }
     private fun message(id: String, role: String, system: Boolean, swipes: List<String>, active: Int = 0) =

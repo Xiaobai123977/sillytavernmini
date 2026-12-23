@@ -3,7 +3,7 @@ package com.stmini.core.model
 enum class FrameKind { HOST, MESSAGE_FRAME, BACKGROUND_SCRIPT }
 enum class BridgeResponseStatus { OK, DENIED, EXPIRED_EPOCH, APPROVAL_REQUIRED, CONFLICT, PROTOCOL_ERROR, TIMEOUT, INTERNAL_ERROR }
 enum class BridgeMessageKind { REQUEST, RESPONSE, EVENT, PORT_CLOSED }
-enum class OriginAuthMode { STANDARD_ORIGIN, OPAQUE_WINDOW_PROXY }
+enum class OriginAuthMode { STANDARD_ORIGIN }
 
 class BridgeSecurityPolicy private constructor(
     val maxMessageBytes: Int,
@@ -28,7 +28,6 @@ class BridgeSecurityPolicy private constructor(
 
 internal fun normalizeOrigin(origin: String): String {
     require(origin != "*") { "Wildcard origins are not valid authenticated origins" }
-    if (origin == "null") return origin
     val uri = java.net.URI(origin)
     val scheme = uri.scheme?.lowercase() ?: error("Invalid origin")
     require(scheme == "http" || scheme == "https")
@@ -52,9 +51,7 @@ class FrameRegistration private constructor(
             require(runtimeId.isNotBlank())
             require(tokenGeneration > 0)
             val normalized = normalizeOrigin(expectedOrigin)
-            require((normalized == "null") == (authMode == OriginAuthMode.OPAQUE_WINDOW_PROXY)) {
-                "Opaque origins require OPAQUE_WINDOW_PROXY and standard origins require STANDARD_ORIGIN"
-            }
+            require(authMode == OriginAuthMode.STANDARD_ORIGIN)
             return FrameRegistration(frameId, kind, normalized, scopeEpoch, chatId, messageId, swipeIndex,
                 extensionId?.takeIf { it.isNotBlank() }, freezeSet(requestedCapabilities), runtimeId, authMode, tokenGeneration)
         }
@@ -101,13 +98,11 @@ class BridgeAuthContext private constructor(
     companion object {
         fun of(windowProxyId: String, runtimeId: String, frameId: String, frameToken: String,
                sourceOrigin: String, tokenGeneration: Long = 1,
-               authMode: OriginAuthMode = if (sourceOrigin == "null") OriginAuthMode.OPAQUE_WINDOW_PROXY else OriginAuthMode.STANDARD_ORIGIN): BridgeAuthContext {
+               authMode: OriginAuthMode = OriginAuthMode.STANDARD_ORIGIN): BridgeAuthContext {
             require(windowProxyId.isNotBlank() && runtimeId.isNotBlank() && frameId.isNotBlank() && frameToken.isNotBlank())
             require(tokenGeneration > 0)
             val normalized = normalizeOrigin(sourceOrigin)
-            require((normalized == "null") == (authMode == OriginAuthMode.OPAQUE_WINDOW_PROXY)) {
-                "Opaque origins require OPAQUE_WINDOW_PROXY and standard origins require STANDARD_ORIGIN"
-            }
+            require(authMode == OriginAuthMode.STANDARD_ORIGIN)
             return BridgeAuthContext(windowProxyId, runtimeId, frameId, frameToken, normalized, tokenGeneration, authMode)
         }
     }
