@@ -54,7 +54,7 @@ class ImageGenFacadeImpl(
     override suspend fun onAssistantReply(chatId: ChatId, message: ChatMessage) {
         val current = config.value
         if (!current.autoPlanOnReply) return
-        val planned = plan(chatId, message.id, message.text, manual = false)
+        val planned = plan(chatId, message.id, message.text, manual = false, swipeIndex = message.activeSwipeIndex)
         if (planned is DomainResult.Ok && current.autoGenerateImages) {
             for (record in planned.value) {
                 scope.launch { generate(record.id) }
@@ -66,7 +66,7 @@ class ImageGenFacadeImpl(
         deleteChat(chatId)
     }
 
-    override suspend fun plan(chatId: ChatId, messageId: MessageId, reply: String, manual: Boolean): DomainResult<List<FloorImageRecord>> {
+    override suspend fun plan(chatId: ChatId, messageId: MessageId, reply: String, manual: Boolean, swipeIndex: Int): DomainResult<List<FloorImageRecord>> {
         val currentConfig = config.value
         if (!manual && !currentConfig.autoPlanOnReply) return DomainResult.Ok(emptyList())
         if (reply.isBlank()) return DomainResult.Ok(emptyList())
@@ -102,7 +102,7 @@ class ImageGenFacadeImpl(
             val recordId = ids.nextId("img")
             comicLayouts[recordId] = comic
             records += FloorImageRecord(
-                id = recordId, chatId = chatId, messageId = messageId,
+                id = recordId, chatId = chatId, messageId = messageId, swipeIndex = swipeIndex,
                 prompt = comic.summary, orientation = ImageOrientation.PORTRAIT,
                 seed = randomSeed(), status = ImageRecordStatus.QUEUED,
                 createdAtEpochMs = clock.nowEpochMs(),
@@ -116,7 +116,7 @@ class ImageGenFacadeImpl(
                 }
                 val orientation = resolveOrientation(currentConfig, item.size)
                 records += FloorImageRecord(
-                    id = ids.nextId("img"), chatId = chatId, messageId = messageId,
+                    id = ids.nextId("img"), chatId = chatId, messageId = messageId, swipeIndex = swipeIndex,
                     prompt = prompt, nl = nl, negative = item.negative, characters = characters,
                     orientation = orientation, seed = randomSeed(),
                     status = ImageRecordStatus.QUEUED, createdAtEpochMs = clock.nowEpochMs(),
@@ -243,6 +243,16 @@ class ImageGenFacadeImpl(
             }
         }
         return DomainResult.Ok(Unit)
+    }
+
+    override suspend fun deleteFloorImage(chatId: ChatId, recordId: String): DomainResult<Unit> = recordMutex.withLock {
+        val list = repository.floorImages.value[chatId].orEmpty()
+        val target = list.firstOrNull { it.id == recordId }
+            ?: return@withLock DomainResult.Err(DomainError.NotFound("floor_image", recordId, "Image record not found"))
+        activeJobs.remove(recordId)?.cancel(CancellationException("Image deleted by user"))
+        comicLayouts.remove(recordId)
+        target.mediaId?.let { mediaId -> runCatching { mediaStore.delete(mediaId) } }
+        repository.saveFloorImages(chatId, list.filterNot { it.id == recordId })
     }
 
     override suspend fun deleteChat(chatId: ChatId): DomainResult<Unit> {

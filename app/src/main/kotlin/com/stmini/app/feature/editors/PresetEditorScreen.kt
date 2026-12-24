@@ -1,0 +1,380 @@
+package com.stmini.app.feature.editors
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.app.ui.*
+import com.stmini.core.model.*
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.*
+
+private data class PresetPromptEntry(
+    val identifier: String,
+    val name: String,
+    val role: String,
+    val content: String,
+    val position: Int,
+    val depth: Int,
+    val order: Int,
+    val marker: Boolean,
+    val systemPrompt: Boolean,
+    val original: JsonObject,
+)
+
+private data class PresetOrderRow(
+    val identifier: String,
+    val enabled: Boolean,
+    val original: JsonObject,
+)
+
+@Composable
+fun PresetEditorScreen(
+    container: StminiAppContainer,
+    presetId: PresetId,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val activePresetId by container.resourceFacade.activePresetId.collectAsState()
+
+    var detail by remember(presetId) { mutableStateOf<PresetDetail?>(null) }
+    var name by remember { mutableStateOf("") }
+    var temperature by remember { mutableStateOf("") }
+    var topP by remember { mutableStateOf("") }
+    var topK by remember { mutableStateOf("") }
+    var maxTokens by remember { mutableStateOf("") }
+    var presencePenalty by remember { mutableStateOf("") }
+    var frequencyPenalty by remember { mutableStateOf("") }
+
+    var allOrderGroups by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var targetGroupIndex by remember { mutableStateOf(0) }
+    val prompts = remember { mutableStateListOf<PresetPromptEntry>() }
+    val orderRows = remember { mutableStateListOf<PresetOrderRow>() }
+    var showUtilities by remember { mutableStateOf(false) }
+    var sysPrompt by remember { mutableStateOf("") }
+    var jbPrompt by remember { mutableStateOf("") }
+    var newChatPrompt by remember { mutableStateOf("") }
+    var impersonationPrompt by remember { mutableStateOf("") }
+    var wiFormat by remember { mutableStateOf("") }
+    var scenarioFormat by remember { mutableStateOf("") }
+    var personalityFormat by remember { mutableStateOf("") }
+
+    var editingPromptId by remember { mutableStateOf<String?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf(false) }
+
+    fun hydrate(d: PresetDetail) {
+        detail = d
+        val root = d.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        fun primStr(k: String) = (root[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        name = primStr("name").ifBlank { d.summary.name }
+        temperature = primStr("temperature")
+        topP = primStr("top_p")
+        topK = primStr("top_k")
+        maxTokens = primStr("openai_max_tokens")
+        presencePenalty = primStr("presence_penalty")
+        frequencyPenalty = primStr("frequency_penalty")
+        sysPrompt = primStr("system_prompt")
+        jbPrompt = primStr("jailbreak_prompt")
+        newChatPrompt = primStr("new_chat_prompt")
+        impersonationPrompt = primStr("impersonation_prompt")
+        wiFormat = primStr("wi_format")
+        scenarioFormat = primStr("scenario_format")
+        personalityFormat = primStr("personality_format")
+
+        prompts.clear()
+        (root["prompts"] as? JsonArray).orEmpty().forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val id = (o["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+            prompts.add(
+                PresetPromptEntry(
+                    identifier = id,
+                    name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: id,
+                    role = (o["role"] as? JsonPrimitive)?.contentOrNull ?: "system",
+                    content = (o["content"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    position = (o["injection_position"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    depth = (o["injection_depth"] as? JsonPrimitive)?.intOrNull ?: 4,
+                    order = (o["injection_order"] as? JsonPrimitive)?.intOrNull ?: 100,
+                    marker = (o["marker"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    systemPrompt = (o["system_prompt"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    original = o,
+                ),
+            )
+        }
+
+        // Follow OpenAiPresetParser selection priority: 100001 -> 100000 -> first -> create 100001
+        val groups = (root["prompt_order"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.toMutableList()
+        if (groups.isEmpty()) {
+            groups += buildJsonObject {
+                put("character_id", JsonPrimitive(100001))
+                put("order", JsonArray(prompts.map { p -> buildJsonObject { put("identifier", p.identifier); put("enabled", true) } }))
+            }
+        }
+        val idx = groups.indexOfFirst { it["character_id"]?.jsonPrimitive?.contentOrNull == "100001" }
+            .takeIf { it >= 0 }
+            ?: groups.indexOfFirst { it["character_id"]?.jsonPrimitive?.contentOrNull == "100000" }.takeIf { it >= 0 }
+            ?: 0
+        allOrderGroups = groups
+        targetGroupIndex = idx
+        orderRows.clear()
+        (groups[idx]["order"] as? JsonArray).orEmpty().forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val id = (o["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+            val en = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+            orderRows.add(PresetOrderRow(id, en, o))
+        }
+    }
+
+    LaunchedEffect(presetId) {
+        when (val r = container.resourceFacade.getPreset(presetId)) {
+            is DomainResult.Ok -> hydrate(r.value)
+            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+        }
+    }
+
+    fun save() {
+        val cur = detail ?: return
+        scope.launch {
+            val nextPrompts = JsonArray(
+                prompts.map { p ->
+                    val map = LinkedHashMap(p.original)
+                    map["identifier"] = JsonPrimitive(p.identifier)
+                    map["name"] = JsonPrimitive(p.name)
+                    map["role"] = JsonPrimitive(p.role)
+                    map["content"] = JsonPrimitive(p.content)
+                    map["injection_position"] = JsonPrimitive(p.position)
+                    map["injection_depth"] = JsonPrimitive(p.depth)
+                    map["injection_order"] = JsonPrimitive(p.order)
+                    map["marker"] = JsonPrimitive(p.marker)
+                    map["system_prompt"] = JsonPrimitive(p.systemPrompt)
+                    JsonObject(map)
+                },
+            )
+            // Preserve all other character_id groups and unknown fields inside the target group
+            val nextGroups = allOrderGroups.toMutableList()
+            val targetMap = LinkedHashMap(nextGroups.getOrElse(targetGroupIndex) { JsonObject(emptyMap()) })
+            targetMap["order"] = JsonArray(
+                orderRows.map { row ->
+                    val rMap = LinkedHashMap(row.original)
+                    rMap["identifier"] = JsonPrimitive(row.identifier)
+                    rMap["enabled"] = JsonPrimitive(row.enabled)
+                    JsonObject(rMap)
+                },
+            )
+            if (targetGroupIndex in nextGroups.indices) nextGroups[targetGroupIndex] = JsonObject(targetMap)
+            else nextGroups.add(JsonObject(targetMap))
+
+            val updates = buildList<Pair<List<String>, JsonElement?>> {
+                add(listOf("name") to JsonPrimitive(name.trim().ifBlank { cur.summary.name }))
+                temperature.toDoubleOrNull()?.let { add(listOf("temperature") to JsonPrimitive(it)) }
+                topP.toDoubleOrNull()?.let { add(listOf("top_p") to JsonPrimitive(it)) }
+                topK.toIntOrNull()?.let { add(listOf("top_k") to JsonPrimitive(it)) }
+                maxTokens.toIntOrNull()?.let { add(listOf("openai_max_tokens") to JsonPrimitive(it)) }
+                presencePenalty.toDoubleOrNull()?.let { add(listOf("presence_penalty") to JsonPrimitive(it)) }
+                frequencyPenalty.toDoubleOrNull()?.let { add(listOf("frequency_penalty") to JsonPrimitive(it)) }
+                add(listOf("system_prompt") to JsonPrimitive(sysPrompt))
+                add(listOf("jailbreak_prompt") to JsonPrimitive(jbPrompt))
+                add(listOf("new_chat_prompt") to JsonPrimitive(newChatPrompt))
+                add(listOf("impersonation_prompt") to JsonPrimitive(impersonationPrompt))
+                add(listOf("wi_format") to JsonPrimitive(wiFormat))
+                add(listOf("scenario_format") to JsonPrimitive(scenarioFormat))
+                add(listOf("personality_format") to JsonPrimitive(personalityFormat))
+                add(listOf("prompts") to nextPrompts)
+                add(listOf("prompt_order") to JsonArray(nextGroups))
+            }
+            val patch = JsonPatchHelper.buildPatch(cur.rawDocument, cur.summary.revision, updates)
+            if (patch == null) { statusText = "无改动"; statusError = false; return@launch }
+            when (val r = container.resourceFacade.patchPreset(presetId, patch)) {
+                is DomainResult.Ok -> { hydrate(r.value); statusText = "预设已无损保存"; statusError = false }
+                is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+            }
+        }
+    }
+
+    val isActive = activePresetId == presetId
+
+    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+        EditorialHeader(
+            title = name.ifBlank { "编辑预设" },
+            kicker = "OpenAI 预设 · ${detail?.summary?.kind?.name.orEmpty()}",
+            onBack = onBack,
+            useDisplayStyle = false,
+            trailing = {
+                SunkenChip(
+                    text = if (isActive) "已激活" else "设为激活",
+                    selected = isActive,
+                    onClick = {
+                        scope.launch {
+                            container.resourceFacade.setActivePreset(if (isActive) null else presetId)
+                        }
+                    },
+                )
+            },
+        )
+        HairlineDivider()
+
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+            EditorialTextField(name, { name = it }, label = "预设名称")
+
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Text("采样参数", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(temperature, { temperature = it }, label = "temperature", placeholder = "1.0", modifier = Modifier.weight(1f))
+                    EditorialTextField(topP, { topP = it }, label = "top_p", placeholder = "1.0", modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(topK, { topK = it }, label = "top_k", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(maxTokens, { maxTokens = it }, label = "openai_max_tokens", placeholder = "2048", modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(presencePenalty, { presencePenalty = it }, label = "presence_penalty", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "frequency_penalty", placeholder = "0", modifier = Modifier.weight(1f))
+                }
+            }
+
+            SettingsGroupCard(
+                title = "Prompt Manager（组 character_id=${allOrderGroups.getOrNull(targetGroupIndex)?.get("character_id")?.jsonPrimitive?.contentOrNull ?: "100001"}）",
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${orderRows.size} 项排序 / ${prompts.size} 个正文块", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    SecondaryOutlineButton("新增 Prompt", onClick = {
+                        val newId = "custom_${System.currentTimeMillis()}"
+                        prompts.add(
+                            PresetPromptEntry(
+                                identifier = newId, name = "新提示块", role = "system", content = "",
+                                position = 0, depth = 4, order = 100, marker = false, systemPrompt = false,
+                                original = JsonObject(emptyMap()),
+                            ),
+                        )
+                        orderRows.add(PresetOrderRow(newId, true, JsonObject(emptyMap())))
+                        editingPromptId = newId
+                    })
+                }
+                HairlineDivider()
+                orderRows.forEachIndexed { idx, row ->
+                    val prompt = prompts.firstOrNull { it.identifier == row.identifier }
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                if (prompt != null) editingPromptId = prompt.identifier
+                            }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(prompt?.name ?: row.identifier, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                                Text(
+                                    "${prompt?.role ?: "-"} · pos=${prompt?.position ?: 0} · ${if (prompt?.marker == true) "marker" else row.identifier}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.tertiary,
+                                )
+                            }
+                            if (idx > 0) {
+                                Text("↑", modifier = Modifier.clickable {
+                                    val t = orderRows[idx - 1]; orderRows[idx - 1] = orderRows[idx]; orderRows[idx] = t
+                                }.padding(6.dp), color = palette.ink)
+                            }
+                            if (idx < orderRows.lastIndex) {
+                                Text("↓", modifier = Modifier.clickable {
+                                    val t = orderRows[idx + 1]; orderRows[idx + 1] = orderRows[idx]; orderRows[idx] = t
+                                }.padding(6.dp), color = palette.ink)
+                            }
+                            Switch(checked = row.enabled, onCheckedChange = { orderRows[idx] = row.copy(enabled = it) })
+                        }
+                        if (idx < orderRows.lastIndex) HairlineDivider(insetStart = 16.dp)
+                    }
+                }
+            }
+
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { showUtilities = !showUtilities },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Utility Prompts（辅助模板）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Text(if (showUtilities) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                }
+                if (showUtilities) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(sysPrompt, { sysPrompt = it }, label = "system_prompt", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(jbPrompt, { jbPrompt = it }, label = "jailbreak_prompt", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(newChatPrompt, { newChatPrompt = it }, label = "new_chat_prompt", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(impersonationPrompt, { impersonationPrompt = it }, label = "impersonation_prompt", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(wiFormat, { wiFormat = it }, label = "wi_format", singleLine = false, minLines = 1, maxLines = 4)
+                        EditorialTextField(scenarioFormat, { scenarioFormat = it }, label = "scenario_format", singleLine = false, minLines = 1, maxLines = 4)
+                        EditorialTextField(personalityFormat, { personalityFormat = it }, label = "personality_format", singleLine = false, minLines = 1, maxLines = 4)
+                    }
+                }
+            }
+
+            PrimaryCtaButton("保存预设", onClick = ::save, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    editingPromptId?.let { id ->
+        val idx = prompts.indexOfFirst { it.identifier == id }
+        if (idx >= 0) {
+            var draft by remember(id) { mutableStateOf(prompts[idx]) }
+            AlertDialog(
+                onDismissRequest = { editingPromptId = null },
+                containerColor = palette.surface,
+                shape = RoundedCornerShape(20.dp),
+                title = { Text("编辑 Prompt 块", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+                text = {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(draft.name, { draft = draft.copy(name = it) }, label = "名称")
+                        SunkenSegmentedBar(
+                            items = listOf("system", "user", "assistant"),
+                            selectedIndex = listOf("system", "user", "assistant").indexOf(draft.role).coerceAtLeast(0),
+                            onSelect = { draft = draft.copy(role = listOf("system", "user", "assistant")[it]) },
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditorialTextField(draft.position.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(position = it) } }, label = "position", modifier = Modifier.weight(1f))
+                            EditorialTextField(draft.depth.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(depth = it) } }, label = "depth", modifier = Modifier.weight(1f))
+                            EditorialTextField(draft.order.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(order = it) } }, label = "order", modifier = Modifier.weight(1f))
+                        }
+                        EditorialTextField(draft.content, { draft = draft.copy(content = it) }, label = "正文 (content)", singleLine = false, minLines = 5, maxLines = 12)
+                        SecondaryOutlineButton("删除此块", onClick = {
+                            prompts.removeAt(idx)
+                            orderRows.removeAll { it.identifier == id }
+                            editingPromptId = null
+                        }, destructive = true)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { prompts[idx] = draft; editingPromptId = null }) {
+                        Text("确定", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingPromptId = null }) { Text("取消", color = palette.secondary) }
+                },
+            )
+        }
+    }
+}

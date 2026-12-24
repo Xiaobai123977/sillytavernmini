@@ -121,6 +121,13 @@ class ScopedVariableRepositoryImpl(private val persistence: RuntimeStatePersiste
         if (alreadyRevoked) 0 else lastEpochByScope.count { it.value == scopeEpoch }
     }
 
+    /** Returns a non-revoked epoch suitable for native host UI reads/writes without mutating revocation state. */
+    suspend fun activeEpochFor(scopeKey: ScopeKey): Long = stateMutex.withLock {
+        val last = lastEpochByScope[scopeKey]
+        if (last != null && last !in revokedEpochs) last
+        else (maxOf(last ?: 0L, revokedEpochs.maxOrNull() ?: 0L)) + 1L
+    }
+
     suspend fun reloadFromStore() = stateMutex.withLock {
         cells.clear()
         loadedScopes.clear()

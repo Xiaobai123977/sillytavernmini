@@ -73,12 +73,13 @@ interface ImageGenFacade {
     val globalAppearances:StateFlow<List<CharAppearanceEntry>>
     val floorImages:StateFlow<Map<ChatId,List<FloorImageRecord>>>
     suspend fun saveConfig(config:ImageGenConfig):DomainResult<Unit>
-    suspend fun plan(chatId:ChatId,messageId:MessageId,reply:String,manual:Boolean=true):DomainResult<List<FloorImageRecord>>
+    suspend fun plan(chatId:ChatId,messageId:MessageId,reply:String,manual:Boolean=true,swipeIndex:Int=0):DomainResult<List<FloorImageRecord>>
     suspend fun generate(recordId:String):DomainResult<FloorImageRecord>
     suspend fun regenerate(recordId:String):DomainResult<FloorImageRecord>
     suspend fun editAndRegenerate(recordId:String,prompt:String,nl:String=""):DomainResult<FloorImageRecord>
     suspend fun rewritePrompt(recordId:String):DomainResult<FloorImageRecord>
     suspend fun cancel(recordId:String):DomainResult<Unit>
+    suspend fun deleteFloorImage(chatId:ChatId,recordId:String):DomainResult<Unit> = DomainResult.Err(DomainError.Validation("unsupported","Floor image deletion is not supported"))
     suspend fun deleteChat(chatId:ChatId):DomainResult<Unit>
     suspend fun rollbackAppearance(chatId:ChatId,entryId:String,historyIndex:Int):DomainResult<CharAppearanceEntry>
 }

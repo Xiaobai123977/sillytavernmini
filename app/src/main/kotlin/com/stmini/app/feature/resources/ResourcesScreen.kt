@@ -2,86 +2,355 @@ package com.stmini.app.feature.resources
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.feature.editors.parseRegexImportJson
+import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.app.ui.*
 import com.stmini.core.model.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 fun BridgeSecurityPolicy.withAllowExternalHttps(enabled: Boolean): BridgeSecurityPolicy = BridgeSecurityPolicy.of(
-    maxMessageBytes = maxMessageBytes, maxJsonDepth = maxJsonDepth, maxIdentifierLength = maxIdentifierLength,
-    maxStringValueLength = maxStringValueLength, requestTimeoutMs = requestTimeoutMs,
-    allowExternalHttps = enabled, allowedExternalHttpsHosts = allowedExternalHttpsHosts,
+    maxMessageBytes = maxMessageBytes,
+    maxJsonDepth = maxJsonDepth,
+    maxIdentifierLength = maxIdentifierLength,
+    maxStringValueLength = maxStringValueLength,
+    requestTimeoutMs = requestTimeoutMs,
+    allowExternalHttps = enabled,
+    allowedExternalHttpsHosts = allowedExternalHttpsHosts,
+    allowExternalHttpsScripts = allowExternalHttpsScripts,
 )
 
 @Composable
-fun ResourcesScreen(container: StminiAppContainer) {
+fun ResourcesScreen(
+    container: StminiAppContainer,
+    onOpenWorldbook: ((WorldbookId) -> Unit)? = null,
+    onOpenPreset: ((PresetId) -> Unit)? = null,
+    onOpenRegex: ((RegexScriptId) -> Unit)? = null,
+    onOpenPersona: ((PersonaId) -> Unit)? = null,
+    onOpenQuickReply: ((QuickReplySetId) -> Unit)? = null,
+) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
     val vm = remember(container) { ResourcesViewModel(container) }
-    val ui by vm.state.collectAsState()
-    var page by remember { mutableStateOf("资源管理") }
-    var regexEdit by remember { mutableStateOf<RegexScriptId?>(null) }; var personaEdit by remember { mutableStateOf<PersonaId?>(null) }
-    var editName by remember { mutableStateOf("") }
-    var importKind by remember { mutableStateOf("") }
-    var exportAction by remember { mutableStateOf<(suspend (android.net.Uri) -> Unit)?>(null) }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { when (importKind) { "Worldbook" -> vm.importWorldbook(uri); "Preset" -> vm.importPreset(uri, PresetKind.OPENAI); "QuickReply" -> vm.importQuickReply(uri) } }
-    }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) scope.launch { exportAction?.invoke(uri) } }
-    val policy by container.extensionFacade.runtimeState.collectAsState()
-    val web by container.webViewHostCoordinator.status.collectAsState()
-    val active by container.chatFacade.activeSession.collectAsState()
+
     val worldbooks by container.resourceFacade.worldbooks.collectAsState()
+    val activeWbState by container.resourceFacade.activeWorldbookState.collectAsState()
     val presets by container.resourceFacade.presets.collectAsState()
-    val regex by container.resourceFacade.globalRegexScripts.collectAsState()
-    val quick by container.resourceFacade.quickReplySets.collectAsState()
+    val activePresetId by container.resourceFacade.activePresetId.collectAsState()
+    val regexes by container.resourceFacade.globalRegexScripts.collectAsState()
     val personas by container.resourceFacade.personas.collectAsState()
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Row { listOf("资源管理", "BASS 记忆中心", "扩展运行状态", "STscript 调试台").forEach { TextButton(onClick = { page = it }) { Text(it) } } }
-        when (page) {
-            "资源管理" -> LazyColumn {
-                item { Text("Worldbook", style = MaterialTheme.typography.titleMedium); Row { Button(onClick = { scope.launch { vm.createWorldbook("新世界书") } }) { Text("新建") }; TextButton(onClick = { importKind = "Worldbook"; importLauncher.launch(arrayOf("application/json", "text/*")) }) { Text("JSON 导入") } } }
-                items(worldbooks, key = { "w${it.id.value}" }) { item -> Row { Text(item.name, Modifier.weight(1f)); TextButton(onClick = { scope.launch { vm.setWorldbookEnabled(item.id, item.id !in container.resourceFacade.activeWorldbookState.value.globalEnabledIds) } }) { Text(if (item.id in container.resourceFacade.activeWorldbookState.value.globalEnabledIds) "关闭" else "启用") }; TextButton(onClick = { exportAction = { uri -> vm.exportWorldbook(item.id, uri) }; exportLauncher.launch("${item.name}.json") }) { Text("导出") }; TextButton(onClick = { scope.launch { vm.deleteWorldbook(item.id) } }) { Text("删除") } } }
-                item { Text("Preset", style = MaterialTheme.typography.titleMedium); Row { Button(onClick = { scope.launch { vm.createPreset("新预设") } }) { Text("新建") }; TextButton(onClick = { importKind = "Preset"; importLauncher.launch(arrayOf("application/json", "text/*")) }) { Text("JSON 导入") } } }
-                items(presets, key = { "p${it.id.value}" }) { item -> Row { Text(item.name, Modifier.weight(1f)); TextButton(onClick = { scope.launch { vm.activatePreset(item.id) } }) { Text(if (item.isActive) "已激活" else "激活") }; TextButton(onClick = { exportAction = { uri -> vm.exportPreset(item.id, uri) }; exportLauncher.launch("${item.name}.json") }) { Text("导出") }; TextButton(onClick = { scope.launch { vm.deletePreset(item.id) } }) { Text("删除") } } }
-                item { Text("Quick Reply", style = MaterialTheme.typography.titleMedium); Row { Button(onClick = { scope.launch { vm.createQuickReply("新快捷回复") } }) { Text("新建") }; TextButton(onClick = { importKind = "QuickReply"; importLauncher.launch(arrayOf("application/json", "text/*")) }) { Text("JSON 导入") } } }
-                items(quick, key = { "q${it.id.value}" }) { item -> Row { Text(item.name, Modifier.weight(1f)); TextButton(onClick = { exportAction = { uri -> vm.exportQuickReply(item.id, uri) }; exportLauncher.launch("${item.name}.json") }) { Text("导出") }; TextButton(onClick = { scope.launch { vm.deleteQuickReply(item.id) } }) { Text("删除") } } }
-                item { Text("Regex（仅原生编辑）"); TextButton(onClick = { scope.launch { vm.createRegex("新正则") } }) { Text("新建") } }
-                items(regex, key = { "r${it.id.value}" }) { item -> Row { Text(item.name, Modifier.weight(1f)); TextButton(onClick = { scope.launch { vm.setRegexDisabled(item.id, !item.disabled) } }) { Text(if (item.disabled) "启用" else "关闭") }; TextButton(onClick = { regexEdit = item.id; editName = item.name }) { Text("编辑") }; TextButton(onClick = { scope.launch { vm.deleteRegex(item.id) } }) { Text("删除") } } }
-                item { Text("Persona（仅原生编辑）"); TextButton(onClick = { scope.launch { vm.createPersona("新人设") } }) { Text("新建") } }
-                items(personas, key = { "a${it.id.value}" }) { item -> Row { Text(item.name, Modifier.weight(1f)); TextButton(onClick = { scope.launch { vm.setPersonaDefault(item.id, !item.isDefault) } }) { Text(if (item.isDefault) "默认" else "设为默认") }; TextButton(onClick = { personaEdit = item.id; editName = item.name }) { Text("编辑") }; TextButton(onClick = { scope.launch { vm.deletePersona(item.id) } }) { Text("删除") } } }
-            }
-            "BASS 记忆中心" -> {
-                val memory by container.memoryFacade.summary.collectAsState()
-                var atoms by remember { mutableStateOf("") }; var profile by remember { mutableStateOf("") }; var checkpoint by remember { mutableStateOf("") }; var hits by remember { mutableStateOf("") }
-                LazyColumn { item { Text("记忆 ${memory.totalEntries} 条 · 向量 ${if (memory.embeddingEnabled) "可用" else "未配置"}"); Text(memory.config.root.toString())
-                    Button(onClick = { scope.launch { atoms = vm.loadAtoms().toString() } }) { Text("查看 Recall Atoms") }; Text(atoms)
-                    Button(onClick = { scope.launch { profile = vm.loadProfile().toString() } }) { Text("读取召回配置") }; Text(profile)
-                    Button(onClick = { scope.launch { checkpoint = active?.summary?.id?.let { vm.loadCheckpoint(it).toString() } ?: "当前没有会话" } }) { Text("读取会话 Checkpoint") }; Text(checkpoint)
-                    OutlinedTextField(ui.query, vm::setQuery, label = { Text("召回查询") })
-                    Button(onClick = { scope.launch { hits = vm.recall(ui.query).toString() } }) { Text("预览召回") }; Text(hits)
-                    Button(onClick = { scope.launch { vm.compact() } }) { Text("压缩记忆") }
-                    Button(enabled = active != null, onClick = { scope.launch { active?.summary?.id?.let { vm.distill(it) } } }) { Text("蒸馏当前会话") }
-                } }
-            }
-            "扩展运行状态" -> Column {
-                Text("运行时活跃帧 ${policy.activeFrameCount}")
-                Text("Epoch ${web.scopeEpoch} · Runtime ${web.runtimeId} · ${web.state} · generation ${web.generation}")
-                Button(onClick = { scope.launch { vm.rebuildSandbox() } }) { Text("重置卡片宿主") }
-            }
-            else -> Column {
-                OutlinedTextField(ui.script, vm::setScript, Modifier.fillMaxWidth(), label = { Text("STscript") })
-                Button(onClick = { scope.launch { vm.executeScript(ui.script) } }) { Text("执行") }
-                Text(ui.output); ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    val quickReplies by container.resourceFacade.quickReplySets.collectAsState()
+
+    val sections = listOf("世界书", "预设", "正则", "人设", "快捷回复", "记忆", "柏宝绘", "扩展")
+    var selectedSection by remember { mutableStateOf(0) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf(false) }
+
+    fun notify(msg: String, isErr: Boolean) { statusText = msg; statusError = isErr }
+
+    var createKind by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
+    var exportAction by remember { mutableStateOf<(suspend (android.net.Uri) -> DomainResult<Unit>)?>(null) }
+    var regexExportId by remember { mutableStateOf<RegexScriptId?>(null) }
+
+    val wbImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { scope.launch { when (val r = vm.importWorldbook(it)) { is DomainResult.Ok -> notify("已导入世界书", false); is DomainResult.Err -> notify(r.error.message, true) } } }
+    }
+    val presetImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { scope.launch { when (val r = vm.importPreset(it, PresetKind.OPENAI)) { is DomainResult.Ok -> notify("已导入预设", false); is DomainResult.Err -> notify(r.error.message, true) } } }
+    }
+    val qrImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { scope.launch { when (val r = vm.importQuickReply(it)) { is DomainResult.Ok -> notify("已导入快捷回复", false); is DomainResult.Err -> notify(r.error.message, true) } } }
+    }
+    val regexImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(it)?.bufferedReader()?.use { r -> r.readText() } }.getOrNull()
+                }
+                if (raw.isNullOrBlank()) { notify("无法读取 JSON", true); return@launch }
+                val objs = runCatching { parseRegexImportJson(raw) }.getOrNull().orEmpty()
+                if (objs.isEmpty()) { notify("未找到有效正则脚本", true); return@launch }
+                var count = 0
+                for (obj in objs) {
+                    val name = ((obj["scriptName"] ?: obj["name"]) as? JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: "导入正则 ${count + 1}"
+                    val created = (vm.createRegex(name) as? DomainResult.Ok)?.value ?: continue
+                    val updates = obj.entries.map { (k, v) -> listOf(k) to v } + listOf(
+                        listOf("name") to JsonPrimitive(name),
+                        listOf("regex") to JsonArray(listOf(obj)),
+                    )
+                    val patch = JsonPatchHelper.buildPatch(created.rawDocument, created.summary.revision, updates.distinctBy { u -> u.first })
+                    if (patch != null) vm.patchRegex(created.summary.id, patch)
+                    count++
+                }
+                notify("已导入 $count 条全局正则", false)
             }
         }
     }
-    val editingRegex = regexEdit
-    val editingPersona = personaEdit
-    if (editingRegex != null || editingPersona != null) AlertDialog(onDismissRequest = { regexEdit = null; personaEdit = null }, title = { Text("编辑名称") }, text = { OutlinedTextField(editName, { editName = it }) }, confirmButton = { TextButton(onClick = { scope.launch { if (editingRegex != null) vm.renameRegex(editingRegex, editName) else editingPersona?.let { vm.renamePersona(it, editName) }; regexEdit = null; personaEdit = null } }) { Text("保存") } }, dismissButton = { TextButton(onClick = { regexEdit = null; personaEdit = null }) { Text("取消") } })
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val action = exportAction
+        val rId = regexExportId
+        exportAction = null
+        regexExportId = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            when {
+                action != null -> when (val r = action(uri)) {
+                    is DomainResult.Ok -> notify("导出成功", false)
+                    is DomainResult.Err -> notify(r.error.message, true)
+                }
+                rId != null -> {
+                    val detail = (container.resourceFacade.getGlobalRegex(rId) as? DomainResult.Ok)?.value ?: return@launch
+                    val json = detail.rawDocument.root.toString()
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { context.contentResolver.openOutputStream(uri, "w")?.use { it.write(json.toByteArray()) } }.isSuccess
+                    }
+                    notify(if (ok) "已导出正则 JSON" else "导出失败", !ok)
+                }
+            }
+        }
+    }
+
+    // Track QR set enabled states
+    var qrEnabledMap by remember { mutableStateOf<Map<QuickReplySetId, Boolean>>(emptyMap()) }
+    LaunchedEffect(quickReplies, selectedSection) {
+        if (selectedSection == 4) {
+            val map = linkedMapOf<QuickReplySetId, Boolean>()
+            quickReplies.forEach { s ->
+                val doc = (container.resourceFacade.getQuickReplySet(s.id) as? DomainResult.Ok)?.value?.rawDocument?.root as? JsonObject
+                map[s.id] = (doc?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true
+            }
+            qrEnabledMap = map
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+        EditorialHeader(title = "资源", kicker = "世界书 · 预设 · 扩展")
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SunkenSegmentedBar(sections, selectedSection, { selectedSection = it })
+            statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+        }
+        Spacer(Modifier.height(6.dp))
+        HairlineDivider()
+
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            when (selectedSection) {
+                0 -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryCtaButton("新建世界书", onClick = { createKind = "wb" })
+                        SecondaryOutlineButton("导入 JSON", onClick = { wbImport.launch(arrayOf("application/json", "*/*")) })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    worldbooks.forEach { wb ->
+                        val globalOn = wb.id in activeWbState.globalEnabledIds
+                        HairlineListRow(
+                            title = wb.name,
+                            subtitle = "${wb.entryCount} 条目 · ${if (globalOn) "全局已启用" else "未全局启用"}",
+                            onClick = { onOpenWorldbook?.invoke(wb.id) },
+                        ) {
+                            Switch(checked = globalOn, onCheckedChange = {
+                                scope.launch {
+                                    when (val r = vm.setWorldbookEnabled(wb.id, it)) {
+                                        is DomainResult.Ok -> notify(if (it) "已全局启用" else "已取消全局启用", false)
+                                        is DomainResult.Err -> notify(r.error.message, true)
+                                    }
+                                }
+                            })
+                            TextButton(onClick = {
+                                exportAction = { uri -> vm.exportWorldbook(wb.id, uri) }
+                                exportLauncher.launch("${wb.name}.json")
+                            }) { Text("导出", color = palette.secondary) }
+                            IconButton(onClick = { confirmDelete = "世界书「${wb.name}」" to { vm.deleteWorldbook(wb.id) } }, modifier = Modifier.size(32.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                1 -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryCtaButton("新建预设", onClick = { createKind = "preset" })
+                        SecondaryOutlineButton("导入 JSON", onClick = { presetImport.launch(arrayOf("application/json", "*/*")) })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    presets.forEach { p ->
+                        val active = p.id == activePresetId
+                        HairlineListRow(
+                            title = p.name,
+                            subtitle = "${p.kind.name}${if (active) " · 当前激活" else ""}",
+                            onClick = { onOpenPreset?.invoke(p.id) },
+                        ) {
+                            SunkenChip(if (active) "激活中" else "激活", selected = active, onClick = {
+                                scope.launch { vm.activatePreset(p.id); notify("已切换激活预设", false) }
+                            })
+                            TextButton(onClick = {
+                                exportAction = { uri -> vm.exportPreset(p.id, uri) }
+                                exportLauncher.launch("${p.name}.json")
+                            }) { Text("导出", color = palette.secondary) }
+                            IconButton(onClick = { confirmDelete = "预设「${p.name}」" to { vm.deletePreset(p.id) } }, modifier = Modifier.size(32.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                2 -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryCtaButton("新建正则", onClick = { createKind = "regex" })
+                        SecondaryOutlineButton("导入 JSON", onClick = { regexImport.launch(arrayOf("application/json", "*/*")) })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    regexes.forEach { rx ->
+                        HairlineListRow(
+                            title = rx.name,
+                            subtitle = if (rx.disabled) "已禁用" else "已启用",
+                            onClick = { onOpenRegex?.invoke(rx.id) },
+                        ) {
+                            Switch(checked = !rx.disabled, onCheckedChange = { scope.launch { vm.setRegexDisabled(rx.id, !it) } })
+                            TextButton(onClick = { regexExportId = rx.id; exportLauncher.launch("${rx.name}.json") }) {
+                                Text("导出", color = palette.secondary)
+                            }
+                            IconButton(onClick = { confirmDelete = "正则「${rx.name}」" to { vm.deleteRegex(rx.id) } }, modifier = Modifier.size(32.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                3 -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    PrimaryCtaButton("新建人设", onClick = { createKind = "persona" })
+                    Spacer(Modifier.height(10.dp))
+                    personas.forEach { ps ->
+                        HairlineListRow(
+                            title = ps.name,
+                            subtitle = if (ps.isDefault) "默认人设" else "点击编辑",
+                            onClick = { onOpenPersona?.invoke(ps.id) },
+                        ) {
+                            SunkenChip(if (ps.isDefault) "默认" else "设为默认", selected = ps.isDefault, onClick = {
+                                scope.launch {
+                                    when (val r = vm.setPersonaDefault(ps.id, !ps.isDefault)) {
+                                        is DomainResult.Ok -> notify("已更新默认人设", false)
+                                        is DomainResult.Err -> notify(r.error.message, true)
+                                    }
+                                }
+                            })
+                            IconButton(onClick = { confirmDelete = "人设「${ps.name}」" to { vm.deletePersona(ps.id) } }, modifier = Modifier.size(32.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                4 -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryCtaButton("新建快捷回复", onClick = { createKind = "qr" })
+                        SecondaryOutlineButton("导入 JSON", onClick = { qrImport.launch(arrayOf("application/json", "*/*")) })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    quickReplies.forEach { qr ->
+                        val enabled = qrEnabledMap[qr.id] ?: true
+                        HairlineListRow(
+                            title = qr.name,
+                            subtitle = "${qr.itemCount} 个按钮 · ${if (enabled) "聊天栏已启用" else "已隐藏"}",
+                            onClick = { onOpenQuickReply?.invoke(qr.id) },
+                        ) {
+                            Switch(checked = enabled, onCheckedChange = { next ->
+                                scope.launch {
+                                    val detail = (container.resourceFacade.getQuickReplySet(qr.id) as? DomainResult.Ok)?.value ?: return@launch
+                                    val patch = JsonPatchHelper.buildPatch(detail.rawDocument, detail.summary.revision, listOf(listOf("enabled") to JsonPrimitive(next)))
+                                    if (patch != null) {
+                                        container.resourceFacade.patchQuickReplySet(qr.id, patch)
+                                        qrEnabledMap = qrEnabledMap + (qr.id to next)
+                                    }
+                                }
+                            })
+                            TextButton(onClick = {
+                                exportAction = { uri -> vm.exportQuickReply(qr.id, uri) }
+                                exportLauncher.launch("${qr.name}.json")
+                            }) { Text("导出", color = palette.secondary) }
+                            IconButton(onClick = { confirmDelete = "快捷回复「${qr.name}」" to { vm.deleteQuickReply(qr.id) } }, modifier = Modifier.size(32.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                5 -> MemoryCenterSection(container, ::notify)
+                6 -> BaiBaiCenterSection(container, ::notify)
+                7 -> ExtensionsCenterSection(container, ::notify)
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    createKind?.let { kind ->
+        var name by remember(kind) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { createKind = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    when (kind) {
+                        "wb" -> "新建世界书"
+                        "preset" -> "新建预设"
+                        "regex" -> "新建全局正则"
+                        "persona" -> "新建人设"
+                        else -> "新建快捷回复集"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.ink,
+                )
+            },
+            text = { EditorialTextField(name, { name = it }, label = "名称") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isBlank()) return@TextButton
+                    val clean = name.trim()
+                    createKind = null
+                    scope.launch {
+                        when (kind) {
+                            "wb" -> (vm.createWorldbook(clean) as? DomainResult.Ok)?.let { onOpenWorldbook?.invoke(it.value.summary.id) }
+                            "preset" -> (vm.createPreset(clean) as? DomainResult.Ok)?.let { onOpenPreset?.invoke(it.value.summary.id) }
+                            "regex" -> (vm.createRegex(clean) as? DomainResult.Ok)?.let { onOpenRegex?.invoke(it.value.summary.id) }
+                            "persona" -> (vm.createPersona(clean) as? DomainResult.Ok)?.let { onOpenPersona?.invoke(it.value.summary.id) }
+                            else -> (vm.createQuickReply(clean) as? DomainResult.Ok)?.let { onOpenQuickReply?.invoke(it.value.summary.id) }
+                        }
+                    }
+                }) { Text("创建", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { createKind = null }) { Text("取消", color = palette.secondary) } },
+        )
+    }
+
+    confirmDelete?.let { (label, action) ->
+        ConfirmDeleteDialog(
+            title = "删除$label？",
+            message = "删除后无法恢复。",
+            onConfirm = {
+                confirmDelete = null
+                scope.launch { action(); notify("已删除", false) }
+            },
+            onDismiss = { confirmDelete = null },
+        )
+    }
 }

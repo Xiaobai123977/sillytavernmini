@@ -157,6 +157,8 @@ interface ChatFacade {
     suspend fun sendUserMessage(chatId: ChatId, text: String, clientMessageId: String, attachments: List<PendingUserAttachment>): DomainResult<MessageId> = sendUserMessage(chatId, text, clientMessageId)
     suspend fun regenerate(chatId: ChatId, messageId: MessageId? = null): DomainResult<Unit>
     suspend fun swipeMessage(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit>
+    suspend fun deleteSwipe(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> =
+        DomainResult.Err(DomainError.Validation("unsupported", "Swipe deletion is not supported"))
     suspend fun editMessage(chatId: ChatId, messageId: MessageId, baseRevision: Long, newText: String): DomainResult<Unit>
     suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit>
     suspend fun forkBranch(chatId: ChatId, fromMessageId: MessageId, title: String? = null): DomainResult<ChatSessionSnapshot>

@@ -1,0 +1,393 @@
+package com.stmini.app.feature.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.app.ui.*
+import com.stmini.core.model.*
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+
+private val prettyJson = Json { prettyPrint = true }
+
+@Composable
+internal fun SessionSwitcherDialog(
+    sessions: List<ChatSessionSummary>,
+    activeChatId: ChatId?,
+    onSelect: (ChatId) -> Unit,
+    onDelete: (ChatId) -> Unit,
+    onNewChat: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    var pendingDelete by remember { mutableStateOf<ChatSessionSummary?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("切换会话", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (sessions.isEmpty()) {
+                    Text("还没有会话，前往角色页新建一个吧。", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                }
+                sessions.forEach { session ->
+                    val selected = session.id == activeChatId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.surfaceSunk else palette.surface)
+                            .clickable { onSelect(session.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                session.title.ifBlank { session.id.value },
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                color = palette.ink,
+                                maxLines = 1,
+                            )
+                            Text(
+                                "${if (session.groupId != null) "群聊" else "单聊"} · ${session.messageCount} 条消息",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                            )
+                        }
+                        IconButton(onClick = { pendingDelete = session }, modifier = Modifier.size(32.dp)) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除会话", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDismiss(); onNewChat() }) {
+                Text("新建会话", color = palette.ink, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = palette.secondary) }
+        },
+    )
+
+    pendingDelete?.let { target ->
+        ConfirmDeleteDialog(
+            title = "删除会话？",
+            message = "将删除「${target.title.ifBlank { target.id.value }}」及其消息与记忆检查点，无法撤销。",
+            onConfirm = {
+                val id = target.id
+                pendingDelete = null
+                onDelete(id)
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+}
+
+@Composable
+internal fun SessionResourcesDialog(
+    container: StminiAppContainer,
+    session: ChatSessionSnapshot,
+    onSaved: (String) -> Unit,
+    onError: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val scope = rememberCoroutineScope()
+    val personas by container.resourceFacade.personas.collectAsState()
+    val worldbooks by container.resourceFacade.worldbooks.collectAsState()
+    var selectedPersona by remember(session.summary.id) { mutableStateOf(session.activePersonaId) }
+    val selectedBooks = remember(session.summary.id) { mutableStateListOf<WorldbookId>().apply { addAll(session.boundWorldbookIds) } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("会话资源绑定", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("当前会话人设（Persona）", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (selectedPersona == null) palette.surfaceSunk else palette.surface)
+                            .clickable { selectedPersona = null }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = selectedPersona == null, onClick = { selectedPersona = null })
+                        Text("跟随默认人设", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                    }
+                    personas.forEach { persona ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (selectedPersona == persona.id) palette.surfaceSunk else palette.surface)
+                                .clickable { selectedPersona = persona.id }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selectedPersona == persona.id, onClick = { selectedPersona = persona.id })
+                            Text(
+                                persona.name + if (persona.isDefault) "（默认）" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.ink,
+                            )
+                        }
+                    }
+                }
+                HairlineDivider()
+                Text("绑定世界书（仅本会话生效）", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                if (worldbooks.isEmpty()) {
+                    Text("暂无可用世界书", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                }
+                worldbooks.forEach { wb ->
+                    val checked = wb.id in selectedBooks
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            if (checked) selectedBooks.remove(wb.id) else selectedBooks.add(wb.id)
+                        }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = { if (it) selectedBooks.add(wb.id) else selectedBooks.remove(wb.id) })
+                        Column(Modifier.weight(1f)) {
+                            Text(wb.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                            Text("${wb.entryCount} 条目", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    val result = container.chatFacade.bindSessionResources(
+                        chatId = session.summary.id,
+                        baseRevision = session.summary.revision,
+                        personaId = OptionalField.Explicit.ofNullablePersonaId(selectedPersona),
+                        worldbookIds = OptionalField.Explicit.ofWorldbookIdList(selectedBooks.toList()),
+                    )
+                    when (result) {
+                        is DomainResult.Ok -> { onSaved("已更新会话资源绑定"); onDismiss() }
+                        is DomainResult.Err -> onError(result.error.message)
+                    }
+                }
+            }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = palette.secondary) }
+        },
+    )
+}
+
+@Composable
+internal fun PromptPreviewDialog(
+    snapshot: PromptPreviewSnapshot,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Prompt 预览", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "估算 Token：${snapshot.estimatedTokens} · 生效世界书：${snapshot.activeWorldbookIds.size} 本",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.secondary,
+                )
+                Text("System 段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                snapshot.systemMessages.forEach { msg ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
+                    ) {
+                        Text(msg.content.ifBlank { "（空）" }, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.ink)
+                    }
+                }
+                Text("Conversation 段（${snapshot.conversationMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                snapshot.conversationMessages.forEach { msg ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${msg.role}${msg.name?.let { " · $it" }.orEmpty()}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                            Text(msg.content.ifBlank { "（空）" }, style = MaterialTheme.typography.bodySmall, color = palette.ink)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+    )
+}
+
+@Composable
+internal fun ScopedVariablesDialog(
+    container: StminiAppContainer,
+    session: ChatSessionSnapshot?,
+    initialScopeKind: VariableScopeKind = VariableScopeKind.CHAT,
+    initialMessage: ChatMessage? = null,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val scope = rememberCoroutineScope()
+    val availableKinds = remember(session?.summary?.id, initialMessage?.id) {
+        buildList {
+            add(VariableScopeKind.GLOBAL)
+            if (session?.summary?.characterId != null) add(VariableScopeKind.CHARACTER)
+            if (session != null) add(VariableScopeKind.CHAT)
+            if (session != null && initialMessage != null) add(VariableScopeKind.MESSAGE)
+            if (container.resourceFacade.activePresetId.value != null) add(VariableScopeKind.PRESET)
+        }
+    }
+    var selectedKind by remember(initialScopeKind, initialMessage?.id) {
+        mutableStateOf(if (initialScopeKind in availableKinds) initialScopeKind else availableKinds.first())
+    }
+    var editorText by remember { mutableStateOf("{}") }
+    var loadedEpoch by remember { mutableStateOf(0L) }
+    var loadedRevision by remember { mutableStateOf(0L) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    fun buildScopeKey(kind: VariableScopeKind): ScopeKey? = when (kind) {
+        VariableScopeKind.GLOBAL -> ScopeKey.of(VariableScopeKind.GLOBAL, scopeId = "global")
+        VariableScopeKind.CHARACTER -> session?.summary?.characterId?.let { ScopeKey.of(VariableScopeKind.CHARACTER, characterId = it) }
+        VariableScopeKind.CHAT -> session?.summary?.id?.let { ScopeKey.of(VariableScopeKind.CHAT, chatId = it) }
+        VariableScopeKind.MESSAGE -> if (session != null && initialMessage != null) {
+            ScopeKey.of(VariableScopeKind.MESSAGE, chatId = session.summary.id, messageId = initialMessage.id, swipeId = initialMessage.activeSwipeIndex.toString())
+        } else null
+        VariableScopeKind.PRESET -> container.resourceFacade.activePresetId.value?.let { ScopeKey.of(VariableScopeKind.PRESET, presetId = it) }
+        else -> null
+    }
+
+    LaunchedEffect(selectedKind, session?.summary?.id, initialMessage?.id, initialMessage?.activeSwipeIndex) {
+        val key = buildScopeKey(selectedKind) ?: return@LaunchedEffect
+        val epoch = container.scopedVariableRepository.activeEpochFor(key)
+        loadedEpoch = epoch
+        when (val read = container.scopedVariableRepository.read(key, epoch)) {
+            is DomainResult.Ok -> {
+                loadedRevision = read.value.revision
+                loadedEpoch = read.value.scopeEpoch
+                editorText = runCatching { prettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), read.value.data.root) }
+                    .getOrDefault(read.value.data.root.toString())
+                statusMessage = "rev $loadedRevision · epoch $loadedEpoch"
+                isError = false
+            }
+            is DomainResult.Err -> {
+                statusMessage = read.error.message
+                isError = true
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                if (selectedKind == VariableScopeKind.MESSAGE && initialMessage != null)
+                    "楼层变量 · Swipe #${initialMessage.activeSwipeIndex + 1}"
+                else "快捷变量",
+                style = MaterialTheme.typography.headlineSmall,
+                color = palette.ink,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SunkenSegmentedBar(
+                    items = availableKinds.map {
+                        when (it) {
+                            VariableScopeKind.GLOBAL -> "全局"
+                            VariableScopeKind.CHARACTER -> "角色"
+                            VariableScopeKind.CHAT -> "聊天"
+                            VariableScopeKind.MESSAGE -> "楼层"
+                            VariableScopeKind.PRESET -> "预设"
+                            else -> it.name
+                        }
+                    },
+                    selectedIndex = availableKinds.indexOf(selectedKind).coerceAtLeast(0),
+                    onSelect = { idx -> selectedKind = availableKinds[idx] },
+                )
+                EditorialTextField(
+                    value = editorText,
+                    onValueChange = { editorText = it },
+                    label = "JSON 文档",
+                    singleLine = false,
+                    minLines = 6,
+                    maxLines = 14,
+                )
+                statusMessage?.let { StatusBanner(it, isError = isError) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    val key = buildScopeKey(selectedKind) ?: return@launch
+                    val parsed = runCatching { RawJsonDocument.fromJsonString(editorText) }.getOrElse {
+                        statusMessage = "JSON 格式无效：${it.message}"
+                        isError = true
+                        return@launch
+                    }
+                    when (val write = container.scopedVariableRepository.write(key, loadedEpoch, loadedRevision, parsed)) {
+                        is DomainResult.Err -> {
+                            statusMessage = write.error.message
+                            isError = true
+                        }
+                        is DomainResult.Ok -> when (val commit = write.value) {
+                            is VariableCommitResult.Committed -> {
+                                loadedRevision = commit.snapshot.revision
+                                loadedEpoch = commit.snapshot.scopeEpoch
+                                statusMessage = "已保存（rev $loadedRevision）"
+                                isError = false
+                            }
+                            is VariableCommitResult.Conflict -> {
+                                loadedRevision = commit.current.revision
+                                statusMessage = "并发冲突：远端已更新到 rev ${commit.current.revision}，请刷新后重试"
+                                isError = true
+                            }
+                            is VariableCommitResult.ExpiredEpoch -> {
+                                statusMessage = "作用域 Epoch 已过期（当前 ${commit.currentEpoch}），请重新打开弹窗"
+                                isError = true
+                            }
+                        }
+                    }
+                }
+            }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = palette.secondary) }
+        },
+    )
+}

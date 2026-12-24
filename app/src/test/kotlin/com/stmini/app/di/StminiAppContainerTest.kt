@@ -579,4 +579,54 @@ js_execute: "alert(1)"
             assertTrue(container.chatMemoryAtomicCoordinator.deleteChatAndClearMemory(ChatId("missing")) is DomainResult.Ok)
         } finally { directory.deleteRecursively() }
     } }
+
+    @Test
+    fun `phase7 slice1 deleteSwipe persona worldbook scan params and embedding selection persist`() = runBlocking { withTimeout(10_000) {
+        val directory = Files.createTempDirectory("stmini-p7-s1-").toFile()
+        try {
+            val container = StminiAppContainer(directory)
+            val ch = (container.characterFacade.createCharacter("Aria") as DomainResult.Ok).value
+            val wb = (container.resourceFacade.createWorldbook("Lore") as DomainResult.Ok).value
+            val wbDoc = RawJsonDocument.fromJsonString("""{"name":"Lore","scan_depth":6,"token_budget":512,"recursive_scanning":true,"case_sensitive":true,"entries":{"0":{"uid":"0","key":["AncientKey"],"content":"LORE_SECRET","constant":false,"position":0}}}""")
+            val wbPatch = FieldPatch.of(wb.summary.revision, listOf(
+                FieldPatchOp.of(listOf("scan_depth"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(6))),
+                FieldPatchOp.of(listOf("token_budget"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(512))),
+                FieldPatchOp.of(listOf("recursive_scanning"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(true))),
+                FieldPatchOp.of(listOf("case_sensitive"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(true))),
+                FieldPatchOp.of(listOf("entries"), PatchExpected.Present.of((wb.rawDocument.root as JsonObject)["entries"]!!), PatchValue.Set.of((wbDoc.root as JsonObject)["entries"]!!)),
+            ))
+            assertTrue(container.resourceFacade.patchWorldbook(wb.summary.id, wbPatch) is DomainResult.Ok)
+
+            val persona = (container.resourceFacade.createPersona("Traveler") as DomainResult.Ok).value
+            val pPatch = FieldPatch.of(persona.summary.revision, listOf(
+                FieldPatchOp.of(listOf("isDefault"), (persona.rawDocument.root as JsonObject)["isDefault"]?.let(PatchExpected.Present::of) ?: PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(true))),
+                FieldPatchOp.of(listOf("worldbookId"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(wb.summary.id.value))),
+            ))
+            assertTrue(container.resourceFacade.patchPersona(persona.summary.id, pPatch) is DomainResult.Ok)
+
+            val chat = (container.chatFacade.createSession(ch.summary.id) as DomainResult.Ok).value
+            val msgs = listOf(
+                ChatMessage.of(MessageId("m1"), "user", "You", null, "AncientKey", listOf("AncientKey"), 0, false, 1L, RawJsonDocument.empty()),
+                ChatMessage.of(MessageId("m2"), "assistant", "Aria", ch.summary.id, "v1", listOf("v1", "v2"), 0, false, 2L, RawJsonDocument.empty()),
+                ChatMessage.of(MessageId("m3"), "user", "You", null, "filler1", listOf("filler1"), 0, false, 3L, RawJsonDocument.empty()),
+                ChatMessage.of(MessageId("m4"), "user", "You", null, "filler2", listOf("filler2"), 0, false, 4L, RawJsonDocument.empty()),
+                ChatMessage.of(MessageId("m5"), "user", "You", null, "filler3", listOf("filler3"), 0, false, 5L, RawJsonDocument.empty()),
+            )
+            assertTrue(container.chatRepository.save(ChatSessionSnapshot.of(chat.summary.copy(messageCount = msgs.size), msgs, null, emptyList()), chat.summary.revision) is DomainResult.Ok)
+            val preview = (container.chatFacade.previewPrompt(chat.summary.id) as DomainResult.Ok).value
+            assertTrue(wb.summary.id in preview.activeWorldbookIds, "Persona bound worldbook should activate")
+            assertTrue(preview.systemMessages.any { it.content.contains("LORE_SECRET") }, "Worldbook scan_depth=6 should match older message")
+
+            assertTrue(container.chatFacade.deleteSwipe(chat.summary.id, MessageId("m2"), 0) is DomainResult.Ok)
+            val afterDelete = (container.chatFacade.openSession(chat.summary.id) as DomainResult.Ok).value
+            val m2 = afterDelete.messages.first { it.id.value == "m2" }
+            assertEquals(listOf("v2"), m2.swipes)
+            assertEquals(0, m2.activeSwipeIndex)
+
+            container.saveEmbeddingSelection("prov-x", "embed-custom")
+            val reloaded = StminiAppContainer(directory)
+            assertEquals("prov-x", reloaded.embeddingSelection.value.providerId)
+            assertEquals("embed-custom", reloaded.embeddingSelection.value.modelId)
+        } finally { directory.deleteRecursively() }
+    } }
 }

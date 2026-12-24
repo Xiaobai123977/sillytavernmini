@@ -139,4 +139,34 @@ class ImageGenFacadeTest {
         assertTrue(repo.chatAppearances(chatId).isEmpty())
         assertNull(repo.floorImages.value[chatId])
     }
+
+    @Test fun `plan records swipeIndex and deleteFloorImage removes only targeted record`() = runBlocking {
+        val repo = InMemoryImageRepo()
+        val media = InMemoryMedia()
+        val client = object : ImageGenClient {
+            override suspend fun generate(request: ImageGenRequest) = DomainResult.Ok(GeneratedImage(byteArrayOf(9, 8, 7), "image/png", 11L))
+            override suspend fun encodeVibe(endpoint: NaiEndpoint, model: String, image: ByteArray) = DomainResult.Ok("v")
+            override suspend fun comfyObjectInfo(server: ComfyServer) = DomainResult.Ok("{}")
+        }
+        val llm = StubLlm(ArrayDeque(listOf(
+            """{"images":[{"tag":"sunset beach"}]}""",
+            """{"images":[{"tag":"rainy street"}]}""",
+        )))
+        val facade = ImageGenFacadeImpl(repo, client, StubResolver(), llm, media, StubClock, StubIds(), randomSeed = { 7L })
+        val chatId = ChatId("c-swipe")
+        val r0 = (facade.plan(chatId, MessageId("m1"), "beach", manual = true, swipeIndex = 0) as DomainResult.Ok).value.single()
+        val r1 = (facade.plan(chatId, MessageId("m1"), "street", manual = true, swipeIndex = 2) as DomainResult.Ok).value.single()
+        assertEquals(0, r0.swipeIndex)
+        assertEquals(2, r1.swipeIndex)
+        val gen0 = (facade.generate(r0.id) as DomainResult.Ok).value
+        val gen1 = (facade.generate(r1.id) as DomainResult.Ok).value
+        assertEquals(2, media.data.size)
+
+        assertTrue(facade.deleteFloorImage(chatId, gen0.id) is DomainResult.Ok)
+        val remaining = repo.floorImages.value[chatId].orEmpty()
+        assertEquals(1, remaining.size)
+        assertEquals(gen1.id, remaining.single().id)
+        assertFalse(media.data.containsKey(gen0.mediaId))
+        assertTrue(media.data.containsKey(gen1.mediaId))
+    }
 }

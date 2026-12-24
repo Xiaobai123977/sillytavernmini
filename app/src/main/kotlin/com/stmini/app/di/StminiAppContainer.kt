@@ -38,7 +38,12 @@ import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+data class EmbeddingSelection(val providerId: String = "", val modelId: String = "")
 
 /** Explicit application composition root. */
 class StminiAppContainer(
@@ -71,6 +76,9 @@ class StminiAppContainer(
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
     val catalogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val catalogCacheStore: ModelCatalogCacheStore = FileModelCatalogCacheStore(File(filesDirectory, "ai-catalog-v4.json"))
+    private val embeddingSelectionFile = AtomicJsonFile(File(filesDirectory, "embedding-selection.json"))
+    private val _embeddingSelection = MutableStateFlow(loadEmbeddingSelection())
+    val embeddingSelection: StateFlow<EmbeddingSelection> = _embeddingSelection.asStateFlow()
     val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore)
     val mediaAttachmentStore: MediaAttachmentStore = JvmMediaAttachmentStore(blobStore)
     val imageSanitizer: ImageSanitizerPort = JvmImageSanitizer(AndroidImageTranscoder())
@@ -305,6 +313,7 @@ class StminiAppContainer(
         configFiles = mapOf(
             "ai-config.json" to File(filesDirectory, "ai-config.json"),
             "speech-config.json" to File(filesDirectory, "speech-config.json"),
+            "embedding-selection.json" to File(filesDirectory, "embedding-selection.json"),
         ),
         exportSecrets = { (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.exportAll().orEmpty() },
         importSecrets = { entries, overwrite -> (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.importAll(entries, overwrite) },
@@ -325,6 +334,7 @@ class StminiAppContainer(
             (aiConfigRepository as? com.stmini.app.platform.PersistentAiConfigRepository)?.recoverOnStartup()
             (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
+            _embeddingSelection.value = loadEmbeddingSelection()
             chatFacade.activeSession.value?.summary?.id?.let { activeId -> chatFacade.openSession(activeId) }
         },
         clock = clock,
@@ -350,18 +360,48 @@ class StminiAppContainer(
 
     fun close() { catalogScope.cancel(); speechOutput.release() }
 
+    fun saveEmbeddingSelection(providerId: String?, modelId: String?) {
+        val next = EmbeddingSelection(providerId?.trim().orEmpty(), modelId?.trim().orEmpty())
+        _embeddingSelection.value = next
+        runCatching {
+            embeddingSelectionFile.write(buildJsonObject {
+                put("providerId", JsonPrimitive(next.providerId))
+                put("modelId", JsonPrimitive(next.modelId))
+            }.toString())
+        }
+    }
+
+    private fun loadEmbeddingSelection(): EmbeddingSelection = runCatching {
+        val raw = embeddingSelectionFile.read() ?: return@runCatching EmbeddingSelection()
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        EmbeddingSelection(
+            providerId = obj["providerId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            modelId = obj["modelId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        )
+    }.getOrDefault(EmbeddingSelection())
+
     private fun embeddingIdentity(): EmbeddingModelIdentity? {
-        val provider = aiConfigRepository.providers.value.firstOrNull { it.enabled } ?: return null
-        if (provider.kind == ProviderKind.ANTHROPIC) return null
-        val model = aiConfigRepository.poolEntries.value.firstOrNull { it.enabled && it.providerId == provider.id }?.modelId
+        val selected = _embeddingSelection.value
+        val provider = if (selected.providerId.isNotBlank() && selected.modelId.isNotBlank()) {
+            aiConfigRepository.providers.value.firstOrNull {
+                it.id.value == selected.providerId && it.enabled && it.kind != ProviderKind.ANTHROPIC
+            }
+        } else null
+        val activeProvider = provider ?: aiConfigRepository.providers.value.firstOrNull { it.enabled && it.kind != ProviderKind.ANTHROPIC }
             ?: return null
+        val model = if (provider != null) {
+            selected.modelId
+        } else {
+            aiConfigRepository.poolEntries.value.firstOrNull { it.enabled && it.providerId == activeProvider.id }?.modelId
+                ?: return null
+        }
         val dimensions = when {
-            provider.kind == ProviderKind.GEMINI -> 768
+            activeProvider.kind == ProviderKind.GEMINI -> 768
             model.contains("text-embedding-3-large", ignoreCase = true) -> 3072
             model.contains("text-embedding-3-small", ignoreCase = true) -> 1536
             else -> 1
         }
-        return EmbeddingModelIdentity("${provider.id.value}:$model", provider.updatedAtEpochMs.coerceAtLeast(0), dimensions)
+        return EmbeddingModelIdentity("${activeProvider.id.value}:$model", activeProvider.updatedAtEpochMs.coerceAtLeast(0), dimensions)
     }
 
     private object NoOpSpeechOutput : SpeechOutputAdapter {

@@ -28,6 +28,7 @@ import com.stmini.core.engine.worldinfo.WorldInfoActivationRequest
 import com.stmini.core.engine.worldinfo.WorldInfoEngine
 import com.stmini.core.engine.worldinfo.WorldInfoEntry
 import com.stmini.core.engine.worldinfo.WorldInfoParser
+import com.stmini.core.engine.worldinfo.WorldInfoSettings
 import com.stmini.core.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -312,6 +313,18 @@ class ChatFacadeImpl(
         saveSnapshot(current, messages).mapUnit { updateActiveSession(chatId, it) }
     }
 
+    override suspend fun deleteSwipe(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        val index = current.messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+        val updated = when (val removed = current.messages[index].withoutSwipe(swipeIndex)) {
+            is DomainResult.Err -> return@withLock removed
+            is DomainResult.Ok -> removed.value
+        }
+        val messages = current.messages.toMutableList().also { it[index] = updated }
+        saveSnapshot(current, messages).mapUnit { updateActiveSession(chatId, it) }
+    }
+
     override suspend fun editMessage(chatId: ChatId, messageId: MessageId, baseRevision: Long, newText: String): DomainResult<Unit> = chatMutex(chatId).withLock {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         if (current.summary.revision != baseRevision) return@withLock generationConflict(chatId, setOf("revision"))
@@ -542,7 +555,8 @@ class ChatFacadeImpl(
         val characterId = speakerId ?: snapshot.summary.characterId
         val character = characterId?.let { when (val result = characters.get(it)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
         val speaker = speakerId?.let { when (val result = characters.get(it)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
-        val persona = snapshot.activePersonaId?.let { when (val result = personas.get(it)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
+        val resolvedPersonaId = snapshot.activePersonaId ?: personas.personas.value.firstOrNull { it.isDefault }?.id
+        val persona = resolvedPersonaId?.let { (personas.get(it) as? DomainResult.Ok)?.value }
         val cardData = character?.cardData() ?: JsonObject(emptyMap())
         val macroContext = MacroContext(
             char = speaker?.summary?.name ?: character?.summary?.name.orEmpty(), user = "You", original = draftInput.orEmpty(),
@@ -555,14 +569,43 @@ class ChatFacadeImpl(
         activeIds += settings.activeWorldbookState.value.globalEnabledIds
         characterId?.let { activeIds += settings.activeWorldbookState.value.characterBindings[it].orEmpty() }
         activeIds += snapshot.boundWorldbookIds
+        val personaWorldbookId = (persona?.rawDocument?.root as? JsonObject)?.get("worldbookId")
+            ?.let { it as? JsonPrimitive }?.contentOrNull?.takeIf(String::isNotBlank)?.let(::WorldbookId)
+        if (personaWorldbookId != null && worldbooks.worldbooks.value.any { it.id == personaWorldbookId }) {
+            activeIds += personaWorldbookId
+        }
         val entries = mutableListOf<WorldInfoEntry>()
         character?.let { entries += WorldInfoParser.parse(it.rawDocument, "character:${it.summary.id.value}") }
+        var scanDepthOpt: Int? = null
+        var tokenBudgetOpt: Int? = null
+        var recursiveOpt = false
+        var caseSensitiveOpt = false
+        var matchWholeWordsOpt = false
         for (id in activeIds) {
             when (val result = worldbooks.get(id)) {
                 is DomainResult.Err -> return result
-                is DomainResult.Ok -> entries += WorldInfoParser.parse(result.value.rawDocument, "worldbook:${id.value}")
+                is DomainResult.Ok -> {
+                    val doc = result.value.rawDocument
+                    entries += WorldInfoParser.parse(doc, "worldbook:${id.value}")
+                    val wbRoot = doc.root as? JsonObject
+                    if (wbRoot != null) {
+                        val sd = (wbRoot["scan_depth"] ?: wbRoot["scanDepth"])?.let { it as? JsonPrimitive }?.intOrNull
+                        if (sd != null && sd >= 0) scanDepthOpt = if (scanDepthOpt == null) sd else maxOf(scanDepthOpt, sd)
+                        val tb = (wbRoot["token_budget"] ?: wbRoot["tokenBudget"])?.let { it as? JsonPrimitive }?.intOrNull
+                        if (tb != null && tb > 0) tokenBudgetOpt = if (tokenBudgetOpt == null) tb else minOf(tokenBudgetOpt, tb)
+                        if ((wbRoot["recursive_scanning"] ?: wbRoot["recursiveScanning"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) recursiveOpt = true
+                        if ((wbRoot["case_sensitive"] ?: wbRoot["caseSensitive"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) caseSensitiveOpt = true
+                        if ((wbRoot["match_whole_words"] ?: wbRoot["matchWholeWords"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) matchWholeWordsOpt = true
+                    }
+                }
             }
         }
+        val wiSettings = WorldInfoSettings(
+            recursive = recursiveOpt,
+            budget = tokenBudgetOpt ?: Int.MAX_VALUE,
+            caseSensitive = caseSensitiveOpt,
+            matchWholeWords = matchWholeWordsOpt,
+        )
         val scanChat = (snapshot.messages.map { message ->
             val visible = visibleTextWithoutReasoning(message.text)
             applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro)
@@ -570,6 +613,7 @@ class ChatFacadeImpl(
         val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro)) }
         val wi = worldInfoEngine.activate(WorldInfoActivationRequest(
             entries = scanEntries, chat = scanChat, turn = snapshot.messages.count { it.role.equals("user", true) },
+            settings = wiSettings, scanDepth = scanDepthOpt ?: 2,
             personaDescription = persona?.description.orEmpty(), characterDescription = character?.description.orEmpty(), characterPersonality = character?.personality.orEmpty(),
             scenario = character?.scenario.orEmpty(), creatorNotes = character?.creatorNotes.orEmpty(),
         ))

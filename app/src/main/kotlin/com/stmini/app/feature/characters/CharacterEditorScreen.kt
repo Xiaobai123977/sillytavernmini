@@ -1,0 +1,297 @@
+package com.stmini.app.feature.characters
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.app.ui.*
+import com.stmini.core.model.*
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.*
+
+@Composable
+fun CharacterEditorScreen(
+    container: StminiAppContainer,
+    characterId: CharacterId,
+    onBack: () -> Unit,
+    onOpenEmbeddedWorldbook: (CharacterId) -> Unit,
+    onOpenEmbeddedRegex: (CharacterId) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val allWorldbooks by container.resourceFacade.worldbooks.collectAsState()
+    val activeWbState by container.resourceFacade.activeWorldbookState.collectAsState()
+
+    var detail by remember(characterId) { mutableStateOf<CharacterDetail?>(null) }
+    var isV2V3 by remember(characterId) { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var creator by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var personality by remember { mutableStateOf("") }
+    var scenario by remember { mutableStateOf("") }
+    var firstMes by remember { mutableStateOf("") }
+    var mesExample by remember { mutableStateOf("") }
+    var systemPrompt by remember { mutableStateOf("") }
+    var postHistory by remember { mutableStateOf("") }
+    var creatorNotes by remember { mutableStateOf("") }
+    var tagsText by remember { mutableStateOf("") }
+    val alternateGreetings = remember { mutableStateListOf<String>() }
+    val boundWorldbookIds = remember { mutableStateListOf<WorldbookId>() }
+
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf(false) }
+    var exportMenu by remember { mutableStateOf(false) }
+    var exportFormat by remember { mutableStateOf<CardContainerFormat?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val fmt = exportFormat
+        exportFormat = null
+        if (uri != null && fmt != null) {
+            scope.launch {
+                when (val r = container.safAssetTransferCoordinator.exportCard(characterId, fmt, uri)) {
+                    is DomainResult.Ok -> { statusText = "已导出 ${fmt.name}"; statusError = false }
+                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                }
+            }
+        }
+    }
+
+    fun applyLoaded(d: CharacterDetail) {
+        detail = d
+        val root = d.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val dataObj = root["data"] as? JsonObject
+        val v2 = dataObj != null
+        isV2V3 = v2
+        val target = dataObj ?: root
+        fun str(key: String) = (target[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        name = str("name").ifBlank { d.summary.name }
+        creator = str("creator")
+        description = str("description")
+        personality = str("personality")
+        scenario = str("scenario")
+        firstMes = str("first_mes")
+        mesExample = str("mes_example")
+        systemPrompt = str("system_prompt")
+        postHistory = str("post_history_instructions")
+        creatorNotes = str("creator_notes")
+        val rawTags = (target["tags"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        tagsText = rawTags.joinToString(", ")
+        alternateGreetings.clear()
+        val rawAlts = (target["alternate_greetings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        alternateGreetings.addAll(rawAlts)
+    }
+
+    LaunchedEffect(characterId) {
+        when (val r = container.characterFacade.getCharacter(characterId)) {
+            is DomainResult.Ok -> applyLoaded(r.value)
+            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+        }
+    }
+    LaunchedEffect(activeWbState, characterId) {
+        boundWorldbookIds.clear()
+        boundWorldbookIds.addAll(activeWbState.characterBindings[characterId].orEmpty())
+    }
+
+    fun saveAll() {
+        val current = detail ?: return
+        scope.launch {
+            val prefix = if (isV2V3) listOf("data") else emptyList()
+            val tagsArray = JsonArray(tagsText.split(',').map(String::trim).filter(String::isNotEmpty).map(::JsonPrimitive))
+            val altArray = JsonArray(alternateGreetings.map { JsonPrimitive(it) })
+            val updates = buildList<Pair<List<String>, JsonElement?>> {
+                add((prefix + "name") to JsonPrimitive(name.trim()))
+                add((prefix + "creator") to JsonPrimitive(creator))
+                add((prefix + "description") to JsonPrimitive(description))
+                add((prefix + "personality") to JsonPrimitive(personality))
+                add((prefix + "scenario") to JsonPrimitive(scenario))
+                add((prefix + "first_mes") to JsonPrimitive(firstMes))
+                add((prefix + "mes_example") to JsonPrimitive(mesExample))
+                add((prefix + "system_prompt") to JsonPrimitive(systemPrompt))
+                add((prefix + "post_history_instructions") to JsonPrimitive(postHistory))
+                add((prefix + "creator_notes") to JsonPrimitive(creatorNotes))
+                add((prefix + "tags") to tagsArray)
+                add((prefix + "alternate_greetings") to altArray)
+                // Keep V2/V3 root name mirrored if already present
+                if (isV2V3 && (current.rawDocument.root as? JsonObject)?.containsKey("name") == true) {
+                    add(listOf("name") to JsonPrimitive(name.trim()))
+                }
+            }
+            val patch = JsonPatchHelper.buildPatch(current.rawDocument, current.summary.revision, updates)
+            var ok = true
+            if (patch != null) {
+                when (val res = container.characterFacade.patchCharacter(characterId, patch)) {
+                    is DomainResult.Ok -> applyLoaded(res.value)
+                    is DomainResult.Err -> {
+                        ok = false
+                        statusText = res.error.message
+                        statusError = true
+                    }
+                }
+            }
+            if (ok) {
+                when (val b = container.resourceFacade.setCharacterWorldbookBindings(
+                    characterId,
+                    boundWorldbookIds.toList(),
+                    activeWbState.revision,
+                )) {
+                    is DomainResult.Ok -> { statusText = "角色卡与世界书绑定已保存"; statusError = false }
+                    is DomainResult.Err -> { statusText = b.error.message; statusError = true }
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+        EditorialHeader(
+            title = name.ifBlank { "编辑角色" },
+            kicker = if (isV2V3) "V2/V3 无损编辑" else "V1 无损编辑",
+            onBack = onBack,
+            useDisplayStyle = false,
+            trailing = {
+                Box {
+                    SecondaryOutlineButton("导出", onClick = { exportMenu = true })
+                    DropdownMenu(exportMenu, { exportMenu = false }) {
+                        listOf(CardContainerFormat.PNG, CardContainerFormat.CHARX, CardContainerFormat.BYAF, CardContainerFormat.JSON).forEach { fmt ->
+                            DropdownMenuItem(
+                                text = { Text(fmt.name) },
+                                onClick = {
+                                    exportMenu = false
+                                    exportFormat = fmt
+                                    val ext = when (fmt) {
+                                        CardContainerFormat.PNG -> "png"
+                                        CardContainerFormat.CHARX -> "charx"
+                                        CardContainerFormat.BYAF -> "byaf"
+                                        CardContainerFormat.JSON -> "json"
+                                    }
+                                    exportLauncher.launch("${name.ifBlank { "character" }}.$ext")
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        HairlineDivider()
+
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+
+            SettingsGroupCard(title = "内置扩展资产（随卡无损导出）") {
+                SettingsGroupRow(
+                    title = "编辑内置世界书（character_book）",
+                    subtitle = if (detail?.summary?.hasEmbeddedWorldbook == true) "已包含内置世界书，点击编辑条目" else "点击初始化并添加条目",
+                    leadingIcon = StminiIcons.Resources,
+                    onClick = { onOpenEmbeddedWorldbook(characterId) },
+                )
+                SettingsGroupRow(
+                    title = "编辑内置正则（extensions.regex_scripts）",
+                    subtitle = "管理卡片自带正则与 JSON 导入导出",
+                    leadingIcon = StminiIcons.Edit,
+                    showDivider = false,
+                    onClick = { onOpenEmbeddedRegex(characterId) },
+                )
+            }
+
+            EditorialTextField(name, { name = it }, label = "角色名称 (name)")
+            EditorialTextField(creator, { creator = it }, label = "作者 (creator)")
+            EditorialTextField(tagsText, { tagsText = it }, label = "标签（逗号分隔）", placeholder = "奇幻, 治愈, 原创")
+            EditorialTextField(description, { description = it }, label = "角色设定 (description)", singleLine = false, minLines = 4, maxLines = 12)
+            EditorialTextField(personality, { personality = it }, label = "性格 (personality)", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(scenario, { scenario = it }, label = "场景 (scenario)", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(firstMes, { firstMes = it }, label = "开场白 (first_mes)", singleLine = false, minLines = 3, maxLines = 12)
+            EditorialTextField(mesExample, { mesExample = it }, label = "对话示例 (mes_example)", singleLine = false, minLines = 3, maxLines = 12)
+            EditorialTextField(systemPrompt, { systemPrompt = it }, label = "系统提示 (system_prompt)", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(postHistory, { postHistory = it }, label = "后置指令 (post_history_instructions)", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(creatorNotes, { creatorNotes = it }, label = "作者备注 (creator_notes)", singleLine = false, minLines = 2, maxLines = 8)
+
+            // Alternate greetings
+            EditorialCard(verticalArrangementSafePadding = 14.dp) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("备用开场白 (${alternateGreetings.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    SecondaryOutlineButton("新增一条", onClick = { alternateGreetings.add("") })
+                }
+                Spacer(Modifier.height(8.dp))
+                alternateGreetings.forEachIndexed { idx, value ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        EditorialTextField(
+                            value = value,
+                            onValueChange = { alternateGreetings[idx] = it },
+                            label = "开场白 #${idx + 1}",
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 6,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { alternateGreetings.removeAt(idx) }) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            // Standalone worldbook bindings
+            SettingsGroupCard(title = "绑定独立世界书") {
+                if (allWorldbooks.isEmpty()) {
+                    SettingsGroupRow("暂无独立世界书", subtitle = "前往资源中心创建", showDivider = false)
+                } else {
+                    allWorldbooks.forEachIndexed { index, wb ->
+                        val checked = wb.id in boundWorldbookIds
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { if (checked) boundWorldbookIds.remove(wb.id) else boundWorldbookIds.add(wb.id) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = { if (it) boundWorldbookIds.add(wb.id) else boundWorldbookIds.remove(wb.id) })
+                            Column(Modifier.weight(1f)) {
+                                Text(wb.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                                Text("${wb.entryCount} 条目", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                            }
+                        }
+                        if (index < allWorldbooks.lastIndex) HairlineDivider(insetStart = 16.dp)
+                    }
+                }
+            }
+
+            PrimaryCtaButton(
+                text = "保存全部更改",
+                onClick = ::saveAll,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun EditorialCard(
+    verticalArrangementSafePadding: androidx.compose.ui.unit.Dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    com.stmini.app.ui.EditorialCard(
+        contentPadding = PaddingValues(verticalArrangementSafePadding),
+        content = content,
+    )
+}

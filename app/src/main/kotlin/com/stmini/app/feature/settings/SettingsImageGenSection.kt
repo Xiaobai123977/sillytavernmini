@@ -1,0 +1,535 @@
+package com.stmini.app.feature.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.app.ui.*
+import com.stmini.core.model.*
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsImageGenSection(
+    container: StminiAppContainer,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val config by container.imageGenFacade.config.collectAsState()
+    val poolEntries by container.aiGatewayFacade.poolEntries.collectAsState()
+
+    var editingEndpoint by remember { mutableStateOf<NaiEndpoint?>(null) }
+    var creatingEndpoint by remember { mutableStateOf(false) }
+    var editingPlan by remember { mutableStateOf<NaiPlan?>(null) }
+    var creatingPlan by remember { mutableStateOf(false) }
+    var editingServer by remember { mutableStateOf<ComfyServer?>(null) }
+    var creatingServer by remember { mutableStateOf(false) }
+    var editingPreset by remember { mutableStateOf<ComfyPreset?>(null) }
+    var creatingPreset by remember { mutableStateOf(false) }
+    var objectInfoText by remember { mutableStateOf<String?>(null) }
+    var maxTurnsText by remember(config.maxImagesPerTurn) { mutableStateOf(config.maxImagesPerTurn.toString()) }
+    var customPlannerPrompt by remember(config.customPlannerPrompt) { mutableStateOf(config.customPlannerPrompt.orEmpty()) }
+    var showPlannerMenu by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("柏宝绘出图渠道", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+            Spacer(Modifier.height(8.dp))
+            SunkenSegmentedBar(
+                items = listOf("NovelAI", "ComfyUI"),
+                selectedIndex = if (config.backend == ImageBackendKind.NAI) 0 else 1,
+                onSelect = { idx ->
+                    scope.launch {
+                        container.imageGenFacade.saveConfig(config.copy(backend = if (idx == 0) ImageBackendKind.NAI else ImageBackendKind.COMFYUI))
+                    }
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            EditorialSwitchRow("回复后自动规划画面", config.autoPlanOnReply, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoPlanOnReply = v)) } })
+            EditorialSwitchRow("规划后自动出图", config.autoGenerateImages, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoGenerateImages = v)) } })
+            EditorialSwitchRow("转存 JPG 省空间", config.convertToJpg, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(convertToJpg = v)) } })
+            EditorialSwitchRow("沉浸式大图展示", config.immersiveDisplay, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(immersiveDisplay = v)) } })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                EditorialTextField(maxTurnsText, { maxTurnsText = it }, label = "单轮最大图数", modifier = Modifier.weight(1f))
+                SecondaryOutlineButton("保存", onClick = {
+                    val n = maxTurnsText.toIntOrNull()?.coerceIn(1, 8) ?: 2
+                    scope.launch { container.imageGenFacade.saveConfig(config.copy(maxImagesPerTurn = n)); onMessage("已保存出图数量", false) }
+                })
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("展示尺寸 (displaySize)", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            SunkenSegmentedBar(
+                items = listOf("small", "medium", "large"),
+                selectedIndex = listOf("small", "medium", "large").indexOf(config.displaySize.lowercase()).coerceAtLeast(1),
+                onSelect = { idx ->
+                    val size = listOf("small", "medium", "large")[idx]
+                    scope.launch { container.imageGenFacade.saveConfig(config.copy(displaySize = size)) }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            // Planner sub-channel selector writing entry.id.value (matches ImageGenFacadeImpl PoolEntryId)
+            val currentPlannerLabel = poolEntries.firstOrNull { it.id.value == config.plannerModelId }
+                ?.let { "${it.displayName.ifBlank { it.modelId }} (${it.modelId})" }
+                ?: "跟随主路由默认模型"
+            Box {
+                SettingsGroupRow(
+                    title = "剧情规划副渠道",
+                    subtitle = currentPlannerLabel,
+                    showDivider = false,
+                    onClick = { showPlannerMenu = true },
+                )
+                DropdownMenu(showPlannerMenu, { showPlannerMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("跟随主路由默认模型") },
+                        onClick = {
+                            showPlannerMenu = false
+                            scope.launch { container.imageGenFacade.saveConfig(config.copy(plannerModelId = null, plannerChannelProviderId = null)) }
+                        },
+                    )
+                    poolEntries.forEach { entry ->
+                        DropdownMenuItem(
+                            text = { Text("${entry.displayName.ifBlank { entry.modelId }} · ${entry.modelId}") },
+                            onClick = {
+                                showPlannerMenu = false
+                                scope.launch {
+                                    container.imageGenFacade.saveConfig(
+                                        config.copy(plannerModelId = entry.id.value, plannerChannelProviderId = entry.providerId),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            EditorialTextField(customPlannerPrompt, { customPlannerPrompt = it }, label = "自定义规划提示词（留空用默认）", singleLine = false, minLines = 2, maxLines = 5)
+            Spacer(Modifier.height(6.dp))
+            SecondaryOutlineButton("保存提示词", onClick = {
+                scope.launch {
+                    container.imageGenFacade.saveConfig(config.copy(customPlannerPrompt = customPlannerPrompt.takeIf(String::isNotBlank)))
+                    onMessage("已保存规划提示词", false)
+                }
+            })
+        }
+
+        if (config.backend == ImageBackendKind.NAI) {
+            // NovelAI Endpoints
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("NovelAI 接入点 (${config.naiEndpoints.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    SecondaryOutlineButton("新增", onClick = { creatingEndpoint = true })
+                }
+                config.naiEndpoints.forEach { ep ->
+                    HairlineListRow(
+                        title = ep.name,
+                        subtitle = ep.baseUrl,
+                        meta = if (ep.secretRef.isNullOrBlank()) "未设置 Key" else "已绑定 Key (${ep.secretRef})",
+                        onClick = { editingEndpoint = ep },
+                    ) {
+                        if (config.naiEndpoints.size > 1) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    container.imageGenFacade.saveConfig(config.copy(naiEndpoints = config.naiEndpoints.filterNot { it.id == ep.id }))
+                                }
+                            }, modifier = Modifier.size(30.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // NovelAI Plans (index 0 = active plan read by OkHttpImageGenClient)
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("NovelAI 方案 (${config.naiPlans.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    SecondaryOutlineButton("新增方案", onClick = { creatingPlan = true })
+                }
+                if (config.naiPlans.isEmpty()) {
+                    Text("尚未创建 NAI 方案", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                }
+                config.naiPlans.forEachIndexed { idx, plan ->
+                    val isActive = idx == 0
+                    HairlineListRow(
+                        title = plan.name + if (isActive) " · 当前生效" else "",
+                        subtitle = "${plan.model} · ${plan.sampler} · ${plan.steps}步 · scale=${plan.scale}",
+                        meta = "竖 ${plan.portraitSize} / 横 ${plan.landscapeSize} · Vibes=${plan.activeVibes.size} · Refs=${plan.activePreciseRefs.size}",
+                        onClick = { editingPlan = plan },
+                    ) {
+                        if (!isActive) {
+                            SunkenChip("设为生效", selected = false, onClick = {
+                                scope.launch {
+                                    val reordered = listOf(plan) + config.naiPlans.filterNot { it.id == plan.id }
+                                    container.imageGenFacade.saveConfig(config.copy(naiPlans = reordered))
+                                    onMessage("已切换生效方案：${plan.name}", false)
+                                }
+                            })
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                container.imageGenFacade.saveConfig(config.copy(naiPlans = config.naiPlans.filterNot { it.id == plan.id }))
+                            }
+                        }, modifier = Modifier.size(30.dp)) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            // ComfyUI Servers
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ComfyUI 服务器 (${config.comfyServers.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    SecondaryOutlineButton("新增服务器", onClick = { creatingServer = true })
+                }
+                config.comfyServers.forEachIndexed { idx, srv ->
+                    HairlineListRow(
+                        title = srv.name + if (idx == 0) " · 默认" else "",
+                        subtitle = srv.baseUrl,
+                        onClick = { editingServer = srv },
+                    ) {
+                        SecondaryOutlineButton("模型", onClick = {
+                            scope.launch {
+                                when (val r = container.imageGenClient.comfyObjectInfo(srv)) {
+                                    is DomainResult.Ok -> objectInfoText = r.value.take(1500)
+                                    is DomainResult.Err -> onMessage(r.error.message, true)
+                                }
+                            }
+                        })
+                        IconButton(onClick = {
+                            scope.launch {
+                                container.imageGenFacade.saveConfig(config.copy(comfyServers = config.comfyServers.filterNot { it.id == srv.id }))
+                            }
+                        }, modifier = Modifier.size(30.dp)) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+                objectInfoText?.let { info ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(info, style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 6)
+                }
+            }
+
+            // ComfyUI Presets (index 0 = active preset & moves its server to index 0)
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ComfyUI 预设 (${config.comfyPresets.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    SecondaryOutlineButton("新增预设", onClick = { creatingPreset = true })
+                }
+                config.comfyPresets.forEachIndexed { idx, preset ->
+                    val isActive = idx == 0
+                    HairlineListRow(
+                        title = preset.name + if (isActive) " · 当前生效" else "",
+                        subtitle = "${preset.kind.name} · ${preset.mode.name} · ${preset.simpleConfig.checkpoint.ifBlank { "工作流" }}",
+                        onClick = { editingPreset = preset },
+                    ) {
+                        if (!isActive) {
+                            SunkenChip("设为生效", selected = false, onClick = {
+                                scope.launch {
+                                    val reorderedPresets = listOf(preset) + config.comfyPresets.filterNot { it.id == preset.id }
+                                    val targetSrv = config.comfyServers.firstOrNull { it.id == preset.serverId }
+                                    val reorderedServers = if (targetSrv != null) {
+                                        listOf(targetSrv) + config.comfyServers.filterNot { it.id == targetSrv.id }
+                                    } else config.comfyServers
+                                    container.imageGenFacade.saveConfig(config.copy(comfyPresets = reorderedPresets, comfyServers = reorderedServers))
+                                    onMessage("已切换生效 ComfyUI 预设：${preset.name}", false)
+                                }
+                            })
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                container.imageGenFacade.saveConfig(config.copy(comfyPresets = config.comfyPresets.filterNot { it.id == preset.id }))
+                            }
+                        }, modifier = Modifier.size(30.dp)) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // NAI Endpoint Dialog (writes secretRef = "nai_ep:${id}" when saving API key)
+    if (creatingEndpoint || editingEndpoint != null) {
+        val existing = editingEndpoint
+        var name by remember(existing) { mutableStateOf(existing?.name ?: "NovelAI") }
+        var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "https://image.novelai.net") }
+        var apiKey by remember(existing) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { creatingEndpoint = false; editingEndpoint = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(if (existing == null) "新增 NovelAI 接入点" else "编辑接入点", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(name, { name = it }, label = "名称")
+                    EditorialTextField(baseUrl, { baseUrl = it }, label = "Base URL")
+                    EditorialTextField(apiKey, { apiKey = it }, label = "API Token（留空保持不变）", placeholder = "pst-...")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = existing?.id ?: "ep-${UUID.randomUUID().toString().take(8)}"
+                    scope.launch {
+                        val secretRef = if (apiKey.isNotBlank()) {
+                            val ref = "nai_ep:$id"
+                            container.secretStore.put(ref, SecretMaterial.of(apiKey.trim()))
+                            ref
+                        } else existing?.secretRef
+                        val next = NaiEndpoint(id, name.trim().ifBlank { "NovelAI" }, baseUrl.trim(), secretRef, existing?.maxConcurrency ?: 1)
+                        val list = if (existing == null) config.naiEndpoints + next else config.naiEndpoints.map { if (it.id == existing.id) next else it }
+                        container.imageGenFacade.saveConfig(config.copy(naiEndpoints = list))
+                        creatingEndpoint = false; editingEndpoint = null
+                        onMessage("接入点已保存", false)
+                    }
+                }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { creatingEndpoint = false; editingEndpoint = null }) { Text("取消", color = palette.secondary) } },
+        )
+    }
+
+    // NAI Plan Dialog
+    if (creatingPlan || editingPlan != null) {
+        val existing = editingPlan
+        var name by remember(existing) { mutableStateOf(existing?.name ?: "默认方案") }
+        var endpointId by remember(existing) { mutableStateOf(existing?.endpointId ?: config.naiEndpoints.firstOrNull()?.id ?: "official") }
+        var model by remember(existing) { mutableStateOf(existing?.model ?: "nai-diffusion-4-5-full") }
+        var sampler by remember(existing) { mutableStateOf(existing?.sampler ?: "k_euler_ancestral") }
+        var noise by remember(existing) { mutableStateOf(existing?.noiseSchedule ?: "karras") }
+        var steps by remember(existing) { mutableStateOf((existing?.steps ?: 28).toString()) }
+        var scale by remember(existing) { mutableStateOf((existing?.scale ?: 5.0).toString()) }
+        var rescale by remember(existing) { mutableStateOf((existing?.cfgRescale ?: 0.0).toString()) }
+        var portrait by remember(existing) { mutableStateOf(existing?.portraitSize ?: "832x1216") }
+        var landscape by remember(existing) { mutableStateOf(existing?.landscapeSize ?: "1216x832") }
+        var lockOrient by remember(existing) { mutableStateOf(existing?.orientationLock ?: false) }
+        var enableNl by remember(existing) { mutableStateOf(existing?.enableNaturalLanguage ?: false) }
+        var artistId by remember(existing) { mutableStateOf(existing?.artistPresetId) }
+        var qualOverride by remember(existing) { mutableStateOf(existing?.qualityTagsOverride.orEmpty()) }
+        var negOverride by remember(existing) { mutableStateOf(existing?.negativeOverride.orEmpty()) }
+        val activeVibeIds = remember(existing) { mutableStateListOf<String>().apply { addAll(existing?.activeVibes?.map { it.vibeId }.orEmpty()) } }
+        val activeRefIds = remember(existing) { mutableStateListOf<String>().apply { addAll(existing?.activePreciseRefs?.map { it.referenceId }.orEmpty()) } }
+
+        AlertDialog(
+            onDismissRequest = { creatingPlan = false; editingPlan = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(if (existing == null) "新增 NovelAI 方案" else "编辑方案", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+            text = {
+                Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(name, { name = it }, label = "方案名称")
+                    EditorialTextField(model, { model = it }, label = "模型", placeholder = "nai-diffusion-4-5-full")
+                    if (config.naiEndpoints.isNotEmpty()) {
+                        Text("接入点", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        SunkenSegmentedBar(
+                            items = config.naiEndpoints.map { it.name },
+                            selectedIndex = config.naiEndpoints.indexOfFirst { it.id == endpointId }.coerceAtLeast(0),
+                            onSelect = { endpointId = config.naiEndpoints[it].id },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(sampler, { sampler = it }, label = "采样器", modifier = Modifier.weight(1f))
+                        EditorialTextField(noise, { noise = it }, label = "噪声调度", modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(steps, { steps = it }, label = "步数", modifier = Modifier.weight(1f))
+                        EditorialTextField(scale, { scale = it }, label = "Scale", modifier = Modifier.weight(1f))
+                        EditorialTextField(rescale, { rescale = it }, label = "Rescale", modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(portrait, { portrait = it }, label = "竖版尺寸", modifier = Modifier.weight(1f))
+                        EditorialTextField(landscape, { landscape = it }, label = "横版尺寸", modifier = Modifier.weight(1f))
+                    }
+                    EditorialSwitchRow("锁定竖版画幅", lockOrient, { lockOrient = it })
+                    EditorialSwitchRow("启用自然语言 (NL)", enableNl, { enableNl = it })
+                    if (config.artistPresets.isNotEmpty()) {
+                        Text("画师串", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        val artistItems = listOf("无") + config.artistPresets.map { it.name }
+                        val sel = if (artistId == null) 0 else (config.artistPresets.indexOfFirst { it.id == artistId } + 1).coerceAtLeast(0)
+                        SunkenSegmentedBar(artistItems, sel, { idx -> artistId = if (idx == 0) null else config.artistPresets[idx - 1].id })
+                    }
+                    EditorialTextField(qualOverride, { qualOverride = it }, label = "质量词覆盖（可选）")
+                    EditorialTextField(negOverride, { negOverride = it }, label = "负面词覆盖（可选）", singleLine = false, minLines = 2, maxLines = 4)
+                    if (config.vibes.isNotEmpty()) {
+                        Text("启用 Vibes", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            config.vibes.forEach { v ->
+                                val sel = v.id in activeVibeIds
+                                SunkenChip(v.name, sel, { if (sel) activeVibeIds.remove(v.id) else activeVibeIds.add(v.id) })
+                            }
+                        }
+                    }
+                    if (config.preciseReferences.isNotEmpty()) {
+                        Text("启用精准参考图", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            config.preciseReferences.forEach { r ->
+                                val sel = r.id in activeRefIds
+                                SunkenChip(r.name, sel, { if (sel) activeRefIds.remove(r.id) else activeRefIds.add(r.id) })
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = NaiPlan(
+                        id = existing?.id ?: "plan-${UUID.randomUUID().toString().take(8)}",
+                        name = name.trim().ifBlank { "方案" },
+                        endpointId = endpointId,
+                        model = model.trim(),
+                        sampler = sampler.trim(),
+                        noiseSchedule = noise.trim(),
+                        steps = steps.toIntOrNull() ?: 28,
+                        scale = scale.toDoubleOrNull() ?: 5.0,
+                        cfgRescale = rescale.toDoubleOrNull() ?: 0.0,
+                        portraitSize = portrait.trim(),
+                        landscapeSize = landscape.trim(),
+                        orientationLock = lockOrient,
+                        enableNaturalLanguage = enableNl,
+                        artistPresetId = artistId,
+                        qualityTagsOverride = qualOverride.takeIf(String::isNotBlank),
+                        negativeOverride = negOverride.takeIf(String::isNotBlank),
+                        activeVibes = activeVibeIds.map { id -> existing?.activeVibes?.firstOrNull { it.vibeId == id } ?: NaiVibeRef(id) },
+                        activePreciseRefs = activeRefIds.map { id -> existing?.activePreciseRefs?.firstOrNull { it.referenceId == id } ?: NaiPreciseRefConfig(id) },
+                    )
+                    scope.launch {
+                        val list = if (existing == null) config.naiPlans + next else config.naiPlans.map { if (it.id == existing.id) next else it }
+                        container.imageGenFacade.saveConfig(config.copy(naiPlans = list))
+                        creatingPlan = false; editingPlan = null
+                        onMessage("NAI 方案已保存", false)
+                    }
+                }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { creatingPlan = false; editingPlan = null }) { Text("取消", color = palette.secondary) } },
+        )
+    }
+
+    // ComfyUI Server Dialog (supports plain http://)
+    if (creatingServer || editingServer != null) {
+        val existing = editingServer
+        var name by remember(existing) { mutableStateOf(existing?.name ?: "本地 ComfyUI") }
+        var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "http://127.0.0.1:8188") }
+        AlertDialog(
+            onDismissRequest = { creatingServer = false; editingServer = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(if (existing == null) "新增 ComfyUI 服务器" else "编辑服务器", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(name, { name = it }, label = "名称")
+                    EditorialTextField(baseUrl, { baseUrl = it }, label = "地址（支持明文 http://）")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = ComfyServer(existing?.id ?: "srv-${UUID.randomUUID().toString().take(8)}", name.trim().ifBlank { "ComfyUI" }, baseUrl.trim(), existing?.maxConcurrency ?: 1)
+                    scope.launch {
+                        val list = if (existing == null) config.comfyServers + next else config.comfyServers.map { if (it.id == existing.id) next else it }
+                        container.imageGenFacade.saveConfig(config.copy(comfyServers = list))
+                        creatingServer = false; editingServer = null
+                        onMessage("服务器已保存", false)
+                    }
+                }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { creatingServer = false; editingServer = null }) { Text("取消", color = palette.secondary) } },
+        )
+    }
+
+    // ComfyUI Preset Dialog
+    if (creatingPreset || editingPreset != null) {
+        val existing = editingPreset
+        var name by remember(existing) { mutableStateOf(existing?.name ?: "插画预设") }
+        var serverId by remember(existing) { mutableStateOf(existing?.serverId ?: config.comfyServers.firstOrNull()?.id.orEmpty()) }
+        var kind by remember(existing) { mutableStateOf(existing?.kind ?: ComfyPresetKind.ILLUSTRATION) }
+        var mode by remember(existing) { mutableStateOf(existing?.mode ?: ComfyPresetMode.SIMPLE) }
+        var ckpt by remember(existing) { mutableStateOf(existing?.simpleConfig?.checkpoint.orEmpty()) }
+        var vae by remember(existing) { mutableStateOf(existing?.simpleConfig?.vae.orEmpty()) }
+        var lora by remember(existing) { mutableStateOf(existing?.simpleConfig?.lora.orEmpty()) }
+        var steps by remember(existing) { mutableStateOf((existing?.simpleConfig?.steps ?: 20).toString()) }
+        var cfg by remember(existing) { mutableStateOf((existing?.simpleConfig?.cfg ?: 7.0).toString()) }
+        var sampler by remember(existing) { mutableStateOf(existing?.simpleConfig?.sampler ?: "euler") }
+        var scheduler by remember(existing) { mutableStateOf(existing?.simpleConfig?.scheduler ?: "normal") }
+        var workflowJson by remember(existing) { mutableStateOf(existing?.workflowJson ?: "{}") }
+        var portrait by remember(existing) { mutableStateOf(existing?.portraitSize ?: "832x1216") }
+        var landscape by remember(existing) { mutableStateOf(existing?.landscapeSize ?: "1216x832") }
+        var enableNl by remember(existing) { mutableStateOf(existing?.enableNaturalLanguage ?: false) }
+
+        AlertDialog(
+            onDismissRequest = { creatingPreset = false; editingPreset = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(if (existing == null) "新增 ComfyUI 预设" else "编辑预设", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+            text = {
+                Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(name, { name = it }, label = "预设名称")
+                    if (config.comfyServers.isNotEmpty()) {
+                        SunkenSegmentedBar(
+                            items = config.comfyServers.map { it.name },
+                            selectedIndex = config.comfyServers.indexOfFirst { it.id == serverId }.coerceAtLeast(0),
+                            onSelect = { serverId = config.comfyServers[it].id },
+                        )
+                    }
+                    SunkenSegmentedBar(ComfyPresetKind.entries.map { it.name }, kind.ordinal, { kind = ComfyPresetKind.entries[it] })
+                    SunkenSegmentedBar(ComfyPresetMode.entries.map { it.name }, mode.ordinal, { mode = ComfyPresetMode.entries[it] })
+                    if (mode == ComfyPresetMode.SIMPLE) {
+                        EditorialTextField(ckpt, { ckpt = it }, label = "Checkpoint")
+                        EditorialTextField(vae, { vae = it }, label = "VAE（可选）")
+                        EditorialTextField(lora, { lora = it }, label = "LoRA（可选）")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditorialTextField(steps, { steps = it }, label = "steps", modifier = Modifier.weight(1f))
+                            EditorialTextField(cfg, { cfg = it }, label = "cfg", modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditorialTextField(sampler, { sampler = it }, label = "sampler", modifier = Modifier.weight(1f))
+                            EditorialTextField(scheduler, { scheduler = it }, label = "scheduler", modifier = Modifier.weight(1f))
+                        }
+                    } else {
+                        EditorialTextField(workflowJson, { workflowJson = it }, label = "工作流 JSON", singleLine = false, minLines = 6, maxLines = 14)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(portrait, { portrait = it }, label = "竖版尺寸", modifier = Modifier.weight(1f))
+                        EditorialTextField(landscape, { landscape = it }, label = "横版尺寸", modifier = Modifier.weight(1f))
+                    }
+                    EditorialSwitchRow("启用自然语言 (NL)", enableNl, { enableNl = it })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = ComfyPreset(
+                        id = existing?.id ?: "cp-${UUID.randomUUID().toString().take(8)}",
+                        name = name.trim().ifBlank { "ComfyUI 预设" },
+                        serverId = serverId,
+                        kind = kind,
+                        mode = mode,
+                        simpleConfig = ComfySimpleConfig(
+                            checkpoint = ckpt.trim(), vae = vae.trim(), lora = lora.trim(),
+                            steps = steps.toIntOrNull() ?: 20, cfg = cfg.toDoubleOrNull() ?: 7.0,
+                            sampler = sampler.trim(), scheduler = scheduler.trim(),
+                        ),
+                        workflowJson = workflowJson,
+                        portraitSize = portrait.trim(),
+                        landscapeSize = landscape.trim(),
+                        enableNaturalLanguage = enableNl,
+                    )
+                    scope.launch {
+                        val list = if (existing == null) config.comfyPresets + next else config.comfyPresets.map { if (it.id == existing.id) next else it }
+                        container.imageGenFacade.saveConfig(config.copy(comfyPresets = list))
+                        creatingPreset = false; editingPreset = null
+                        onMessage("ComfyUI 预设已保存", false)
+                    }
+                }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { creatingPreset = false; editingPreset = null }) { Text("取消", color = palette.secondary) } },
+        )
+    }
+}
