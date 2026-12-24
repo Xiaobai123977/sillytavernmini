@@ -8,7 +8,10 @@ import com.stmini.core.model.Clock
 import com.stmini.core.model.DomainError
 import com.stmini.core.model.RecoverySummary
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
@@ -86,6 +89,51 @@ class RecoverableBlobStore(private val directory: File, private val clock: Clock
 
     fun listKeys(): Set<String> = synchronized(lock) { loadIndex().keys.toSet() }
 
+    fun openInputStream(key: String): InputStream? = synchronized(lock) {
+        val pointer = loadIndex()[key] ?: return@synchronized null
+        val blob = File(directory, pointer.first)
+        if (!blob.isFile) integrity("Missing blob for $key")
+        FileInputStream(blob)
+    }
+
+    fun blobSize(key: String): Long? = synchronized(lock) {
+        val pointer = loadIndex()[key] ?: return@synchronized null
+        val blob = File(directory, pointer.first)
+        if (!blob.isFile) integrity("Missing blob for $key")
+        blob.length()
+    }
+
+    /** Atomically commits staged files and deletes in one single index replacement without loading payloads into RAM. */
+    fun commitStreamingBatch(puts: List<Pair<String, File>>, deletes: Set<String>): Unit = synchronized(lock) {
+        if (puts.isEmpty() && deletes.isEmpty()) return@synchronized
+        val current = loadIndex()
+        val updated = LinkedHashMap(current)
+        val created = mutableListOf<String>()
+        try {
+            for (key in deletes) {
+                require(key.isNotBlank())
+                updated.remove(key)
+            }
+            for ((key, sourceFile) in puts) {
+                require(key.isNotBlank())
+                val version = (current[key]?.second ?: 0L) + 1L
+                val name = "${UUID.randomUUID()}.blob"
+                copyAtomic(sourceFile, File(directory, name))
+                created += name
+                updated[key] = name to version
+            }
+            writeIndex(updated)
+        } catch (failure: Throwable) {
+            created.forEach { runCatching { Files.deleteIfExists(File(directory, it).toPath()) } }
+            throw failure
+        }
+        state.pointers = LinkedHashMap(updated)
+        current.values.map { it.first }
+            .filter { it.isNotEmpty() && updated.values.none { value -> value.first == it } }
+            .distinct()
+            .forEach { old -> runCatching { Files.deleteIfExists(File(directory, old).toPath()) } }
+    }
+
     suspend fun write(key: String, source: ByteSource): BlobOperationRecord = put(key, source.readAll())
     suspend fun read(key: String, sink: ByteSink): Boolean {
         val bytes = read(key) ?: return false
@@ -152,6 +200,31 @@ class RecoverableBlobStore(private val directory: File, private val clock: Clock
             "${encode(key)}|${encode(value.first)}|${value.second}\n"
         }
         writeAtomic(indexFile, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun copyAtomic(source: File, target: File) {
+        val temp = File(directory, ".tmp.${UUID.randomUUID()}")
+        try {
+            FileInputStream(source).use { input ->
+                FileOutputStream(temp).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            try {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            syncDirectory()
+        } finally {
+            Files.deleteIfExists(temp.toPath())
+        }
     }
 
     private fun writeAtomic(target: File, bytes: ByteArray) {

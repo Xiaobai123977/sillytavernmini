@@ -35,6 +35,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -50,6 +51,7 @@ class StminiAppContainer(
     platformContext: Context? = null,
     speechConfigRepositoryOverride: SpeechConfigRepository? = null,
 ) {
+    private val appContext = platformContext?.applicationContext
     private val clock = SystemClock
     private val ids = UuidIdGenerator
     val blobStore = blobStoreOverride ?: RecoverableBlobStore(File(filesDirectory, "storage"), clock)
@@ -296,6 +298,41 @@ class StminiAppContainer(
     }
 
     fun recoverOnStartup() = blobStore.recoverOnStartup()
+
+    val backupService: com.stmini.core.storage.backup.ZipBackupService = com.stmini.core.storage.backup.ZipBackupService(
+        blobStore = blobStore,
+        stagingRoot = File(filesDirectory, "backup_staging"),
+        configFiles = mapOf(
+            "ai-config.json" to File(filesDirectory, "ai-config.json"),
+            "speech-config.json" to File(filesDirectory, "speech-config.json"),
+        ),
+        exportSecrets = { (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.exportAll().orEmpty() },
+        importSecrets = { entries, overwrite -> (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.importAll(entries, overwrite) },
+        onRestored = {
+            (aiConfigRepository as? com.stmini.app.platform.PersistentAiConfigRepository)?.recoverOnStartup()
+            (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
+            (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
+        },
+        clock = clock,
+    )
+
+    suspend fun exportBackupToUri(uri: android.net.Uri, options: BackupExportOptions = BackupExportOptions()): DomainResult<BackupReport> {
+        val ctx = appContext ?: return DomainResult.Err(DomainError.Validation("context_unavailable", "Android Context is required for SAF backup"))
+        return try {
+            ctx.contentResolver.openOutputStream(uri, "w")?.use { backupService.export(it, options) }
+                ?: DomainResult.Err(DomainError.IntegrityFailed("saf_open_failed", "Could not open backup output stream"))
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_export_failed", failure.message ?: "Backup export failed")) }
+    }
+
+    suspend fun restoreBackupFromUri(uri: android.net.Uri, mode: BackupRestoreMode): DomainResult<BackupReport> {
+        val ctx = appContext ?: return DomainResult.Err(DomainError.Validation("context_unavailable", "Android Context is required for SAF restore"))
+        return try {
+            ctx.contentResolver.openInputStream(uri)?.use { backupService.restore(it, mode) }
+                ?: DomainResult.Err(DomainError.IntegrityFailed("saf_open_failed", "Could not open backup input stream"))
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_restore_failed", failure.message ?: "Backup restore failed")) }
+    }
 
     fun close() { catalogScope.cancel(); speechOutput.release() }
 
