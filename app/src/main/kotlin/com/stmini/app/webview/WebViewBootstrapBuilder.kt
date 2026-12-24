@@ -74,7 +74,7 @@ object WebViewBootstrapBuilder {
             const frame = document.createElement('iframe');
             frame.referrerPolicy = 'no-referrer';
             frame.style.cssText = 'display:block;width:100%;height:80px;border:0';
-            const entry = {frame, documentId:options.documentId, sourceOrigin:HOST_ORIGIN, eventIds:new Set(), eventOrder:[]};
+            const entry = {frame, documentId:options.documentId, initContext:options.initContext || {}, sourceOrigin:HOST_ORIGIN, eventIds:new Set(), eventOrder:[]};
             frame.addEventListener('load', () => {
               if (!live(frameId, entry) || entry.loaded) return;
               entry.loaded = true;
@@ -125,6 +125,7 @@ object WebViewBootstrapBuilder {
                   if (!entry || !live(frameId, entry) || !entry.channel || entry.binding || entry.documentId !== message.documentId) break;
                       entry.binding = message.auth;
                   entry.channel.postMessage({kind:'binding', auth:entry.binding});
+                  entry.channel.postMessage({kind:'init', context:entry.initContext});
                   break;
                 case 'height':
                   if (entry && live(frameId, entry) && entry.documentId === message.documentId) {
@@ -168,7 +169,7 @@ object WebViewBootstrapBuilder {
         })();
     """.trimIndent()
 
-    internal fun cardHtml(frameId: String, documentId: String, html: String): String = """
+    internal fun cardHtml(frameId: String, documentId: String, html: String, scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())): String = """
         <!doctype html><meta charset="utf-8"><script>
         (() => {
           'use strict';
@@ -176,6 +177,7 @@ object WebViewBootstrapBuilder {
           const HOST_ORIGIN = '$HOST_ORIGIN';
           const frameId = ${scriptString(frameId)};
           const documentId = ${scriptString(documentId)};
+          window.__STMINI_INIT__ = JSON.parse(${scriptString(initContext.toString())});
           let port = null;
           let binding = null;
           let sequence = 0;
@@ -183,6 +185,7 @@ object WebViewBootstrapBuilder {
           let heightTimer;
           let heightDirty = false;
           let settleTimer;
+          const queuedRequests = [];
           // Capture the DOM methods before card code runs. The public API never exposes the port.
           const call = Function.prototype.call.bind(Function.prototype.call);
           const listen = EventTarget.prototype.addEventListener;
@@ -196,8 +199,14 @@ object WebViewBootstrapBuilder {
           const eventData = readEvent('data');
           const eventPorts = readEvent('ports');
           const parentWindow = window.parent;
+          const nativeReplaceChild = Node.prototype.replaceChild;
+          Node.prototype.replaceChild = function(next, previous) {
+            if (next && previous && next.tagName === 'SCRIPT' && previous.tagName === 'SCRIPT' &&
+                next.type === 'module' && !next.textContent && previous.src) next.src = previous.src;
+            return nativeReplaceChild.call(this, next, previous);
+          };
           const client = createClient(request => {
-            if (!binding) throw new Error('Card bridge is unavailable');
+            if (!binding) { if (queuedRequests.length < 64) queuedRequests.push(request); else throw new Error('Bridge queue is full'); return; }
             call(postPort, port, {kind:'request', request});
           }, event => window.dispatchEvent(new CustomEvent('xiaobai:event', {detail:event})));
           const emitHeight = () => {
@@ -255,7 +264,11 @@ object WebViewBootstrapBuilder {
               if (!binding && message?.kind === 'binding' && message.auth?.frameId === frameId) {
                 binding = message.auth;
                 report();
+                while (queuedRequests.length) call(postPort, port, {kind:'request', request:queuedRequests.shift()});
                 window.dispatchEvent(new Event('stmini:ready'));
+              } else if (message?.kind === 'init') {
+                window.__STMINI_INIT__ = message.context || {};
+                window.dispatchEvent(new CustomEvent('stmini:init', {detail:window.__STMINI_INIT__}));
               } else if (binding) client.receive(message);
             });
             call(startPort, port);
@@ -278,7 +291,14 @@ object WebViewBootstrapBuilder {
           $clientApi
         })();
         </script>
+        <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/zod@3.22.4/lib/index.umd.min.js"></script>
+        <script>if (window.Zod && window.Zod.z) window.z = window.Zod.z; window.zod = window.z; if (window.z && window.z.object) { const _zo = window.z.object.bind(window.z); window.z.object = (...a) => { const o = _zo(...a); if (!o.loose) o.loose = () => o; return o; }; }</script>
         $html
+        ${scripts.filter(String::isNotBlank).joinToString("\n") { script ->
+            val type = if (script.trimStart().startsWith("import ") || script.contains("\nimport ")) " type=\"module\"" else ""
+            "<script$type>\n$script\n</script>"
+        }}
     """.trimIndent()
 
     private fun scriptString(value: String) = JsonPrimitive(value).toString().replace("<", "\\u003c")
@@ -377,31 +397,71 @@ object WebViewBootstrapBuilder {
                 throw err;
               });
             };
+            const scopeValues = new Map();
+            const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+            const scopeKey = scope => varRevKey(scope);
+            const initialScope = scope => {
+              const scopes = window.__STMINI_INIT__?.variables?.scopes || {};
+              return scopes[scopeKey(scope)] || scopes[scope.type] || {};
+            };
             const getVariables = option => {
               const scope = normalizeVarScope(option);
-              return request('tavern.variables.get', scope).then(res => {
+              if (scope.type === 'message' && Number(scope.message_id) < 0) {
+                const count = Number(window.__STMINI_INIT__?.messages?.length || 0);
+                scope.message_id = Math.max(0, count + Number(scope.message_id));
+              }
+              const key = scopeKey(scope);
+              if (!scopeValues.has(key)) scopeValues.set(key, clone(initialScope(scope)) || {});
+              request('tavern.variables.get', scope).then(res => {
                 if (res && typeof res === 'object') {
-                  if (typeof res.revision === 'number') scopeRevs.set(varRevKey(scope), res.revision);
-                  if ('variables' in res) return res.variables;
+                  if (typeof res.revision === 'number') scopeRevs.set(key, res.revision);
+                  if ('variables' in res) scopeValues.set(key, clone(res.variables) || {});
                 }
-                return res;
-              });
+              }).catch(() => {});
+              return clone(scopeValues.get(key));
             };
             const replaceVariables = (vars, option) => {
               const scope = normalizeVarScope(option);
-              const payload = vars && typeof vars === 'object' ? vars : {};
+              const payload = vars && typeof vars === 'object' ? clone(vars) : {};
+              scopeValues.set(scopeKey(scope), payload);
               return withScopeRev(scope, rev => request('tavern.variables.replace', {...scope, variables:payload}, rev));
             };
             const insertOrAssignVariables = (vars, option) => {
               const scope = normalizeVarScope(option);
-              const payload = vars && typeof vars === 'object' ? vars : {};
+              const payload = vars && typeof vars === 'object' ? clone(vars) : {};
+              const current = getVariables(scope) || {};
+              const merged = Object.assign({}, current, payload);
+              scopeValues.set(scopeKey(scope), merged);
               return withScopeRev(scope, rev => request('tavern.variables.insertOrAssign', {...scope, variables:payload}, rev));
+            };
+            const updateVariablesWith = (updater, option) => {
+              const scope = normalizeVarScope(option);
+              const current = clone(getVariables(scope) || {});
+              const next = typeof updater === 'function' ? updater(current) : updater;
+              const payload = next && typeof next === 'object' ? clone(next) : current;
+              scopeValues.set(scopeKey(scope), payload);
+              return withScopeRev(scope, rev => request('tavern.variables.replace', {...scope, variables:payload}, rev));
             };
             const triggerSlash = script => {
               const raw = String(script ?? '').trim();
               const normalized = !raw ? '' : (raw.startsWith('/') ? raw : '/' + raw);
               return request('tavern.triggerSlash', {script:normalized});
             };
+            const getCurrentMessageId = () => Number(window.__STMINI_INIT__?.currentMessageId ?? -1);
+            const getLastMessageId = () => Number(window.__STMINI_INIT__?.lastMessageId ?? -1);
+            const generateRaw = options => generate(options);
+            const substitudeMacros = text => String(text ?? '')
+              .replace(/\{\{char\}\}/gi, String(window.__STMINI_INIT__?.characterName ?? ''))
+              .replace(/\{\{user\}\}/gi, String(window.__STMINI_INIT__?.userName ?? 'You'));
+            const substituteMacros = substitudeMacros;
+            const formatAsTavernRegexedString = text => String(text ?? '');
+            const eventListeners = new Map();
+            const eventOn = (name, fn) => { if (typeof fn !== 'function') return () => {}; const set = eventListeners.get(name) || new Set(); set.add(fn); eventListeners.set(name, set); return () => set.delete(fn); };
+            const eventOnce = (name, fn) => { const off = eventOn(name, (...args) => { off(); fn(...args); }); return off; };
+            const eventEmit = (name, payload) => { (eventListeners.get(name) || []).forEach(fn => { try { fn(payload); } catch (e) { console.error(e); } }); window.dispatchEvent(new CustomEvent(name, {detail:payload})); };
+            const eventRemoveListener = (name, fn) => eventListeners.get(name)?.delete(fn);
+            window.addEventListener('xiaobai:event', e => { const d = e.detail || {}; eventEmit(d.name, d.payload); });
+
             const generate = options => {
               const opts = typeof options === 'string' ? {prompt:options} : (options && typeof options === 'object' ? options : {});
               const prompt = opts.prompt ?? opts.user_input ?? '';
@@ -436,6 +496,7 @@ object WebViewBootstrapBuilder {
               getContext:() => request('xiaobai.context.get'),
               variables:overlay,
               generate,
+              generateRaw,
               createChatMessages,
               getChatMessages,
               setChatMessages,
@@ -444,14 +505,67 @@ object WebViewBootstrapBuilder {
               getVariables,
               replaceVariables,
               insertOrAssignVariables,
+              updateVariablesWith,
+              getCurrentMessageId,
+              getLastMessageId,
               getWorldbook,
               getCharWorldbookNames,
             };
             window.triggerSlash = triggerSlash;
+            window.getCurrentMessageId = getCurrentMessageId;
+            window.getLastMessageId = getLastMessageId;
             window.getVariables = getVariables;
             window.insertOrAssignVariables = insertOrAssignVariables;
             window.replaceVariables = replaceVariables;
+            window.updateVariablesWith = updateVariablesWith;
+            window.generate = generate;
+            window.generateRaw = generateRaw;
+            window.substitudeMacros = substitudeMacros;
+            window.substituteMacros = substituteMacros;
+            window.formatAsTavernRegexedString = formatAsTavernRegexedString;
+            window.eventOn = eventOn;
+            window.eventOnce = eventOnce;
+            window.eventEmit = eventEmit;
+            window.eventRemoveListener = eventRemoveListener;
+            window.tavern_events = {on:eventOn, once:eventOnce, emit:eventEmit, removeListener:eventRemoveListener};
+            window.iframe_events = window.tavern_events;
             window.Mvu = {emit:(method, params) => request('tavern.mvu.' + method, params)};
+            const jq = selector => {
+              const nodes = typeof selector === 'string' ? Array.from(document.querySelectorAll(selector)) : [selector].filter(Boolean);
+              return {length:nodes.length, 0:nodes[0], load(url, cb) {
+                return fetch(url).then(r => r.text()).then(async text => {
+                  for (const node of nodes) {
+                    node.innerHTML = text;
+                    if (!window.Vue) {
+                      try { const vueCode = await fetch('https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js').then(r => r.text()); (0,eval)(vueCode); }
+                      catch (e) { console.error('Vue preload failed', e); }
+                    }
+                    for (const s of Array.from(node.querySelectorAll('script'))) {
+                      if (s.src) { const code = await fetch(s.src).then(r => r.text()); (0,eval)(code); }
+                      else if (s.type === 'module') { await import(URL.createObjectURL(new Blob([s.textContent], {type:'text/javascript'}))); }
+                      else { try { (0,eval)(s.textContent); } catch (e) { console.error(e); } }
+                    }
+                    if (cb) cb.call(node, text, 'success', null);
+                  }
+                  return text;
+                });
+              }, html(value) { if (value === undefined) return nodes[0]?.innerHTML; nodes.forEach(n => n.innerHTML = value); return this; },
+              text(value) { if (value === undefined) return nodes[0]?.textContent; nodes.forEach(n => n.textContent = value); return this; },
+              on(name, fn) { nodes.forEach(n => n.addEventListener(name, fn)); return this; },
+              append(value) { nodes.forEach(n => n.insertAdjacentHTML('beforeend', String(value))); return this; }};
+            };
+            jq.get = url => fetch(url).then(r => r.text());
+            window.$ = window.jQuery = jq;
+            window._ = window._ || {get:(o,p,d) => String(p).split('.').reduce((v,k) => v == null ? undefined : v[k], o) ?? d,
+              set:(o,p,v) => { const a=String(p).split('.'); let x=o; a.slice(0,-1).forEach(k => x=x[k] ||= {}); x[a[a.length-1]]=v; return o; },
+              assign:Object.assign, merge:(a,...bs)=>Object.assign(a,...bs), cloneDeep:o=>clone(o), isEmpty:o=>!o || (Array.isArray(o) ? !o.length : !Object.keys(o).length),
+              each:(o,fn)=>Object.entries(o||{}).forEach(([k,v])=>fn(v,k)), map:(o,fn)=>Object.entries(o||{}).map(([k,v])=>fn(v,k)), find:(a,fn)=>Array.from(a||[]).find(fn)};
+            window.toastr = window.toastr || {success:console.log, info:console.info, warning:console.warn, error:console.error};
+            if (!window.z) {
+              const zSchema = () => { const s = {parse:v=>v, safeParse:v=>({success:true,data:v})};
+                ['optional','nullable','default','describe','array','extend','merge','passthrough','strict','readonly','refine','transform','loose'].forEach(k => s[k] = (...args) => k === 'transform' ? s : s); return s; };
+              window.z = {any:zSchema, unknown:zSchema, string:zSchema, number:zSchema, boolean:zSchema, object:zSchema, array:zSchema, record:zSchema, enum:zSchema, union:zSchema, literal:zSchema};
+            }
             window.SillyTavern = {getContext:window.TavernHelper.getContext};
             window.XiaobaiX = {call:(method, params, eventId) => request(method, {...params, eventId})};
           }

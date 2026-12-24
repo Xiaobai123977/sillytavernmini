@@ -16,7 +16,14 @@ data class PromptInputs(
     val authorNotePosition: Int = 1,
     val authorNoteDepth: Int = 4,
     val authorNoteRole: String = "system",
+    /** Activated World Info entries placed at an exact chat depth (D=0 is after the last message). */
+    val worldInfoDepth: List<PromptDepthInjection> = emptyList(),
+    val worldInfoAnBefore: List<String> = emptyList(),
+    val worldInfoAnAfter: List<String> = emptyList(),
+    val worldInfoEmBefore: List<String> = emptyList(),
+    val worldInfoEmAfter: List<String> = emptyList(),
 )
+data class PromptDepthInjection(val depth: Int, val role: String, val content: String)
 data class AssembledPrompt(val messages: List<PromptMessage>, val systemPrompt: String, val tokenCount: Int, val trimmedHistoryMessages: Int) {
     fun toLlmMessages(): List<LlmMessage> = messages.map { message ->
         LlmMessage(message.role, if (message.content is JsonPrimitive && message.content.isString) message.content.content else message.content.toString(), message.name, message.attachments)
@@ -48,6 +55,8 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         fun addMessage(message: PromptMessage) {
             (if (afterChatHistory) afterMessages else beforeMessages) += message
         }
+        inputs.worldInfoAnBefore.forEach(::addSystem)
+        inputs.worldInfoEmBefore.forEach(::addSystem)
         for (prompt in ordered) {
             if (prompt.injectionPosition == 1) {
                 if (!prompt.marker && prompt.content.isNotEmpty()) injections += prompt
@@ -82,6 +91,9 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         if (inputs.authorNote.isNotEmpty() && inputs.authorNotePosition == 1) {
             injections += OpenAiPrompt("authorsNote", "Author's Note", inputs.authorNoteRole, inputs.authorNote, true, false, 1, inputs.authorNoteDepth, 100, false, true, kotlinx.serialization.json.JsonObject(emptyMap()))
         }
+        inputs.worldInfoDepth.forEachIndexed { index, injection ->
+            injections += OpenAiPrompt("worldInfoDepth:$index", "World Info", injection.role, injection.content, true, false, 1, injection.depth, 100, false, true, kotlinx.serialization.json.JsonObject(emptyMap()))
+        }
         injections.sortWith(compareBy<OpenAiPrompt> { it.injectionDepth }.thenBy { it.injectionOrder })
         val history = inputs.chatHistory.toMutableList()
         val grouped = injections.groupBy { it.injectionDepth.coerceAtLeast(0) }
@@ -108,6 +120,8 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         val messages = mutableListOf<PromptMessage>()
         if (beforeSystem.isNotEmpty()) messages += beforeSystem
         messages += beforeMessages
+        messages += inputs.worldInfoAnAfter.map { PromptMessage("system", JsonPrimitive(it)) }
+        messages += inputs.worldInfoEmAfter.map { PromptMessage("system", JsonPrimitive(it)) }
         if (chatMarkerPresent) messages += keptHistory
         if (afterSystem.isNotEmpty()) messages += afterSystem
         messages += afterMessages

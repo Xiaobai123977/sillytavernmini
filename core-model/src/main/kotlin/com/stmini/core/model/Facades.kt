@@ -170,6 +170,8 @@ interface ChatFacade {
     suspend fun bindSessionResources(chatId: ChatId, baseRevision: Long, personaId: OptionalField<PersonaId?> = OptionalField.Unset, worldbookIds: OptionalField<List<WorldbookId>> = OptionalField.Unset): DomainResult<ChatSessionSnapshot>
     suspend fun cancelGeneration(chatId: ChatId): DomainResult<Unit>
     suspend fun previewPrompt(chatId: ChatId, draftInput: String? = null): DomainResult<PromptPreviewSnapshot>
+    /** Applies SillyTavern's markdown/display regex pipeline without mutating persisted chat text. */
+    suspend fun renderMessagesForDisplay(chatId: ChatId): DomainResult<Map<MessageId, String>>
 }
 
 class ExtensionApprovalRequest private constructor(

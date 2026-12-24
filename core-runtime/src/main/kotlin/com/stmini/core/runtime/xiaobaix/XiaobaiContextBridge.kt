@@ -158,6 +158,12 @@ class XiaobaiContextBridge(
         }
     }
 
+    suspend fun publishAll(name: String, payload: Map<String, String> = emptyMap(), eventId: String? = null): Int {
+        val targets = synchronized(lock) { frames.keys.toList() }
+        var delivered = 0
+        targets.forEach { if (publish(it.frameId, it.epoch, name, payload, eventId)) delivered++ }
+        return delivered
+    }
     fun revokeEpoch(scopeEpoch: Long): Int {
         val removed = synchronized(lock) {
             frames.keys.filter { it.epoch == scopeEpoch }.mapNotNull { key -> frames.remove(key)?.also { it.active = false } }
@@ -177,6 +183,6 @@ class XiaobaiContextBridge(
     fun pendingCount(frameId: String, scopeEpoch: Long): Int = synchronized(lock) { frames[Key(frameId, scopeEpoch)]?.pending?.size ?: 0 }
 
     companion object {
-        val EVENT_NAMES = setOf("chat_created", "chat_branched", "chat_deleted", "chat_changed", "message_swiped", "message_updated", "variables_updated")
+        val EVENT_NAMES = setOf("chat_created", "chat_branched", "chat_deleted", "chat_changed", "message_sent", "message_received", "message_deleted", "message_updated", "message_swiped", "variables_updated")
     }
 }

@@ -71,6 +71,11 @@ private data class QuickReplyChipItem(
 
 private fun floorIdForMessage(messageId: MessageId): String = "message_${messageId.value}"
 
+private fun displayMessage(message: ChatMessage, text: String): ChatMessage = ChatMessage.of(
+    message.id, message.role, message.speakerName, message.speakerCharacterId, text, message.swipes,
+    message.activeSwipeIndex, message.isSystem, message.createdAtEpochMs, message.extra, message.swipesData, message.swipesInfo, message.isHidden,
+)
+
 private fun extractMessageHtml(message: ChatMessage): ExtractedHtmlContent {
     val parsed = extractThinkingAndBody(message)
     return extractHtmlCardBlocks(parsed.body)
@@ -168,6 +173,7 @@ fun ChatRoomScreen(
     LaunchedEffect(chatId, input) { ChatDraftStore.set(chatId, input) }
 
     var cardPanelExpanded by remember(chatId) { mutableStateOf(false) }
+    var fullScreenCard by remember(chatId) { mutableStateOf(false) }
     var activeCardMessageId by remember(chatId) { mutableStateOf<MessageId?>(null) }
     var showCardSource by remember(chatId) { mutableStateOf(false) }
     var hasAutoSubmittedCard by remember(chatId) { mutableStateOf<Pair<ChatId, String>?>(null) }
@@ -185,6 +191,8 @@ fun ChatRoomScreen(
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteSwipeTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var quickReplies by remember { mutableStateOf<List<QuickReplyChipItem>>(emptyList()) }
+    var displayTexts by remember(chatId) { mutableStateOf<Map<MessageId, String>>(emptyMap()) }
+    var cardScripts by remember(chatId) { mutableStateOf<List<String>>(emptyList()) }
     var expandedActionMsgId by remember(chatId) { mutableStateOf<MessageId?>(null) }
 
     var searchOpen by remember(chatId) { mutableStateOf(false) }
@@ -197,6 +205,13 @@ fun ChatRoomScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     val routeChat = if (active?.summary?.id == chatId) active else null
+    LaunchedEffect(chatId, routeChat?.summary?.revision, routeChat?.messages?.map { it.id to it.text }) {
+        val current = routeChat ?: return@LaunchedEffect
+        when (val rendered = container.chatFacade.renderMessagesForDisplay(chatId)) {
+            is DomainResult.Ok -> displayTexts = rendered.value
+            is DomainResult.Err -> displayTexts = current.messages.associate { it.id to it.text }
+        }
+    }
     val isStreaming = stream is GenerationStreamState.Streaming &&
         (stream as GenerationStreamState.Streaming).chatId == chatId
 
@@ -245,6 +260,20 @@ fun ChatRoomScreen(
         }
     }
     LaunchedEffect(stream, chatId) { vm.onStream(stream) }
+    LaunchedEffect(activeCharacter?.id) {
+        val id = activeCharacter?.id ?: run { cardScripts = emptyList(); return@LaunchedEffect }
+        cardScripts = when (val detail = container.characterFacade.getCharacter(id)) {
+            is DomainResult.Err -> emptyList()
+            is DomainResult.Ok -> ((detail.value.rawDocument.root as? JsonObject)?.let { root ->
+                val ext = (root["data"] as? JsonObject)?.get("extensions") as? JsonObject
+                    ?: (root["extensions"] as? JsonObject)
+                ((ext?.get("tavern_helper") as? JsonObject)?.get("scripts") as? JsonArray).orEmpty()
+                    .mapNotNull { it as? JsonObject }
+                    .filter { (it["enabled"] as? JsonPrimitive)?.booleanOrNull ?: false }
+                    .mapNotNull { (it["content"] as? JsonPrimitive)?.contentOrNull }
+            } ?: emptyList())
+        }
+    }
     LaunchedEffect(vmState.error) {
         vmState.error?.let { bannerText = it; bannerError = true }
     }
@@ -349,6 +378,19 @@ fun ChatRoomScreen(
         activeCardMessageId = message.id
         showCardSource = false
         cardPanelExpanded = true
+        val currentMessages = routeChat?.messages.orEmpty()
+        val currentIndex = currentMessages.indexOfFirst { it.id == message.id }.coerceAtLeast(0)
+        val initContext = buildJsonObject {
+            put("currentMessageId", currentIndex)
+            put("lastMessageId", (currentMessages.size - 1).coerceAtLeast(-1))
+            put("chatId", chatId.value)
+            put("characterName", activeCharacter?.name.orEmpty())
+            put("userName", "You")
+            put("messages", JsonArray(currentMessages.mapIndexed { index, item -> buildJsonObject {
+                put("message_id", index); put("id", item.id.value); put("role", item.role); put("name", item.speakerName); put("message", displayTexts[item.id] ?: item.text)
+            } }))
+            put("variables", buildJsonObject { put("scopes", buildJsonObject { }) })
+        }
         vm.render(
             WebViewRenderRequest(
                 floorId = floorId,
@@ -357,6 +399,8 @@ fun ChatRoomScreen(
                 chatId = chatId,
                 messageId = message.id,
                 swipeIndex = message.activeSwipeIndex,
+                scripts = cardScripts,
+                initContext = initContext,
             ),
         )
     }
@@ -370,15 +414,16 @@ fun ChatRoomScreen(
             slice.mapTo(mutableSetOf()) { it.id }
         }
     }
-    val latestHtmlEntry = remember(routeChat?.messages, renderersActive, eligibleAutoMountIds) {
+    val latestHtmlEntry = remember(routeChat?.messages, displayTexts, renderersActive, eligibleAutoMountIds) {
         if (!renderersActive) null
         else routeChat?.messages?.asReversed()?.firstNotNullOfOrNull { msg ->
             if (msg.id !in eligibleAutoMountIds) return@firstNotNullOfOrNull null
-            val extracted = extractMessageHtml(msg)
+            val rendered = displayTexts[msg.id] ?: msg.text
+            val extracted = extractMessageHtml(displayMessage(msg, rendered))
             if (extracted.htmlBlocks.isNotEmpty()) msg to extracted else null
         }
     }
-    LaunchedEffect(routeChat?.summary?.id, latestHtmlEntry?.first?.id, latestHtmlEntry?.first?.activeSwipeIndex, latestHtmlEntry?.first?.text, renderersActive) {
+    LaunchedEffect(routeChat?.summary?.id, latestHtmlEntry?.first?.id, latestHtmlEntry?.first?.activeSwipeIndex, latestHtmlEntry?.first?.text, renderersActive, cardScripts) {
         val current = routeChat ?: return@LaunchedEffect
         if (!renderersActive) { cardPanelExpanded = false; return@LaunchedEffect }
         val (msg, extracted) = latestHtmlEntry ?: return@LaunchedEffect
@@ -504,7 +549,7 @@ fun ChatRoomScreen(
                         val target = routeChat?.messages?.firstOrNull { it.id == activeCardMessageId }
                             ?: latestHtmlEntry?.first
                         if (target != null) {
-                            mountHtmlCard(target, extractMessageHtml(target).htmlBlocks.joinToString("\n"), showWarningIfEmpty = true)
+                            mountHtmlCard(target, extractMessageHtml(displayMessage(target, displayTexts[target.id] ?: target.text)).htmlBlocks.joinToString("\n"), showWarningIfEmpty = true)
                         } else {
                             bannerText = "当前对话没有可展开的交互卡片"
                             bannerError = false
@@ -569,7 +614,10 @@ fun ChatRoomScreen(
                 hostStatus = hostStatus,
                 cardHeightsDp = cardHeightsDp,
                 cardPanelExpanded = cardPanelExpanded,
+                fullScreenCard = fullScreenCard,
+                onToggleFullScreen = { fullScreenCard = !fullScreenCard },
                 activeCardMessageId = activeCardMessageId,
+                renderedTexts = displayTexts,
                 showCardSource = showCardSource,
                 characters = characters,
                 sessionCharacter = activeCharacter,
@@ -688,6 +736,30 @@ fun ChatRoomScreen(
                 onSend = { sendCurrentText() },
                 onStop = { scope.launch { vm.cancel(chatId) } },
                 onContinue = { triggerContinue() },
+            )
+        }
+    }
+
+    if (fullScreenCard && activeCardMessageId != null) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = {
+                    (host.view.parent as? ViewGroup)?.removeView(host.view)
+                    host.view
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            Text(
+                "退出",
+                color = Color.White.copy(alpha = 0.82f),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(10.dp)
+                    .background(Color.Black.copy(alpha = 0.32f), CircleShape)
+                    .clickable { fullScreenCard = false }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             )
         }
     }
@@ -1048,7 +1120,10 @@ private fun ChatMessageList(
     hostStatus: WebViewHostStatus,
     cardHeightsDp: Map<String, Int>,
     cardPanelExpanded: Boolean,
+    fullScreenCard: Boolean = false,
+    onToggleFullScreen: () -> Unit = {},
     activeCardMessageId: MessageId?,
+    renderedTexts: Map<MessageId, String> = emptyMap(),
     showCardSource: Boolean,
     characters: List<CharacterSummary> = emptyList(),
     sessionCharacter: CharacterSummary? = null,
@@ -1103,7 +1178,8 @@ private fun ChatMessageList(
                     val isLast = index == routeChat.messages.lastIndex
                     val isHighlighted = index == highlightedIndex
                     val showActions = isLast || expandedActionMsgId == message.id
-                    val parsed = remember(message.text, message.extra) { extractThinkingAndBody(message) }
+                    val renderedChatMessage = displayMessage(message, renderedTexts[message.id] ?: message.text)
+                    val parsed = remember(renderedChatMessage.text, renderedChatMessage.extra) { extractThinkingAndBody(renderedChatMessage) }
                     val extracted = remember(parsed.body, renderersActive) {
                         if (renderersActive) extractHtmlCardBlocks(parsed.body)
                         else ExtractedHtmlContent(visibleMarkdown = parsed.body, htmlBlocks = emptyList())
@@ -1127,7 +1203,7 @@ private fun ChatMessageList(
                         if (isUser) {
                             UserMessageBubble(
                                 message = message,
-                                visibleText = if (extracted.htmlBlocks.isNotEmpty()) extracted.visibleMarkdown else message.text,
+                                visibleText = if (extracted.htmlBlocks.isNotEmpty()) extracted.visibleMarkdown else renderedChatMessage.text,
                                 showActions = showActions,
                                 onToggleActions = { onToggleActions(message.id) },
                                 onCopy = { onCopy(message.text) },
@@ -1186,6 +1262,8 @@ private fun ChatMessageList(
                                 onRefresh = { onRenderCard(message, joinedHtml) },
                                 onRebuild = onRebuildHost,
                                 onCollapse = onCollapseCard,
+                                fullScreen = fullScreenCard,
+                                onToggleFullScreen = onToggleFullScreen,
                             )
                         } else if (renderersActive && extracted.htmlBlocks.isNotEmpty()) {
                             Box(
@@ -1264,6 +1342,8 @@ private fun ChatInlineCardBox(
     onRefresh: () -> Unit,
     onRebuild: () -> Unit,
     onCollapse: () -> Unit,
+    fullScreen: Boolean = false,
+    onToggleFullScreen: () -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
     val systemDensity = LocalSystemDensity.current
@@ -1325,6 +1405,12 @@ private fun ChatInlineCardBox(
                 )
             }
             Text(
+                if (fullScreen) "退出全屏" else "全屏",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.secondary,
+                modifier = Modifier.clickable(onClick = onToggleFullScreen),
+            )
+            Text(
                 "收起",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.tertiary,
@@ -1332,15 +1418,17 @@ private fun ChatInlineCardBox(
             )
         }
         HairlineDivider()
-        key(hostGeneration, messageId) {
-            AndroidView(
-                factory = {
-                    (host.view.parent as? ViewGroup)?.removeView(host.view)
-                    host.view
-                },
-                modifier = Modifier.fillMaxWidth().height(cardHeightDp),
-            )
-        }
+            if (!fullScreen) {
+                key(hostGeneration, messageId) {
+                    AndroidView(
+                        factory = {
+                            (host.view.parent as? ViewGroup)?.removeView(host.view)
+                            host.view
+                        },
+                        modifier = Modifier.fillMaxWidth().height(cardHeightDp),
+                    )
+                }
+            }
         if (showSource) {
             HairlineDivider()
             Box(

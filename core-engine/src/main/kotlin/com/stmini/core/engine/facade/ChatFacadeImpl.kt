@@ -17,6 +17,7 @@ import com.stmini.core.engine.prompt.OpenAiPrompt
 import com.stmini.core.engine.prompt.OpenAiPromptOrderEntry
 import com.stmini.core.engine.prompt.PromptInputs
 import com.stmini.core.engine.prompt.PromptManager
+import com.stmini.core.engine.prompt.PromptDepthInjection
 import com.stmini.core.engine.prompt.PromptMessage
 import com.stmini.core.engine.prompt.PromptConverters
 import com.stmini.core.engine.reasoning.ReasoningParser
@@ -422,6 +423,35 @@ class ChatFacadeImpl(
         }
     }
 
+    override suspend fun renderMessagesForDisplay(chatId: ChatId): DomainResult<Map<MessageId, String>> {
+        val snapshot = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        val character = snapshot.summary.characterId?.let { id ->
+            when (val result = characters.get(id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+        }
+        val cardData = character?.cardData() ?: JsonObject(emptyMap())
+        val persona = snapshot.activePersonaId?.let { (personas.get(it) as? DomainResult.Ok)?.value }
+        val macroContext = MacroContext(
+            char = character?.summary?.name.orEmpty(), user = "You", original = "",
+            description = cardData.string("description"), personality = cardData.string("personality"),
+            scenario = cardData.string("scenario"), persona = persona?.description.orEmpty(),
+            messages = snapshot.messages.map { MacroMessage(it.text, it.role.equals("user", true), it.isSystem) },
+            chatSeed = snapshot.summary.id.value,
+        )
+        val macro: (String) -> String = { value -> macroEngine.evaluate(value, macroContext).text }
+        val rendered = linkedMapOf<MessageId, String>()
+        snapshot.messages.forEachIndexed { index, message ->
+            val depth = snapshot.messages.size - index - 1
+            rendered[message.id] = applyRegex(
+                macro(visibleTextWithoutReasoning(message.text)), character, RegexPlacement.AI_OUTPUT, macro,
+                isMarkdown = true, depth = depth,
+            )
+        }
+        return DomainResult.Ok(rendered)
+    }
+
     override suspend fun previewPrompt(chatId: ChatId, draftInput: String?): DomainResult<PromptPreviewSnapshot> {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         return when (val built = buildPrompt(current, draftInput, current.summary.characterId)) {
@@ -647,11 +677,11 @@ class ChatFacadeImpl(
         )
         val chatForScan = snapshot.messages.map { message ->
             val visible = visibleTextWithoutReasoning(message.text)
-            applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro)
+            applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true)
         }
-        val scannedDraft = if (draft.isNotEmpty()) applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro) else ""
+        val scannedDraft = if (draft.isNotEmpty()) applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true) else ""
         val scanChat = (if (scannedDraft.isNotEmpty()) chatForScan + scannedDraft else chatForScan).reversed()
-        val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro)) }
+        val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true)) }
         val wi = worldInfoEngine.activate(WorldInfoActivationRequest(
             entries = scanEntries, chat = scanChat, turn = snapshot.messages.count { it.role.equals("user", true) },
             settings = wiSettings, scanDepth = effectiveScanDepth,
@@ -668,14 +698,22 @@ class ChatFacadeImpl(
             "personality" to macro(character?.personality.orEmpty()), "scenario" to macro(character?.scenario.orEmpty()), "persona" to macro(persona?.description.orEmpty()),
             "char" to (speaker?.summary?.name ?: character?.summary?.name.orEmpty()), "user" to "You",
         )
-        val history = snapshot.messages.map { message ->
-            val body = applyRegex(macro(visibleTextWithoutReasoning(message.text)), character, if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT, macro)
+        val history = snapshot.messages.mapIndexed { index, message ->
+            val depth = snapshot.messages.size - index - 1
+            val body = applyRegex(macro(visibleTextWithoutReasoning(message.text)), character,
+                if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
+                macro, isPrompt = true, depth = depth)
             PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = message.attachmentRefs().map { ref ->
                 LlmAttachmentPart.ofReference(ref.attachmentId, ref.kind, ref.mimeType, ref.fileName, ref.sizeBytes, ref.fallbackText)
             })
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
-        val inputs = PromptInputs(values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "")
+        val inputs = PromptInputs(
+            values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "",
+            worldInfoDepth = wi.buckets.atDepth.flatMap { bucket -> bucket.contents.map { PromptDepthInjection(bucket.depth, bucket.role, macro(it)) } },
+            worldInfoAnBefore = wi.buckets.beforeAn.map(macro), worldInfoAnAfter = wi.buckets.afterAn.map(macro),
+            worldInfoEmBefore = wi.buckets.beforeEm.map(macro), worldInfoEmAfter = wi.buckets.afterEm.map(macro),
+        )
         val assembled = promptManager.assemble(preset, inputs, maxContext = prefs.maxContextTokens.coerceAtLeast(1), maxResponse = effectiveMaxResponse)
         return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true, presetSampling, prefs))
     }
@@ -726,10 +764,19 @@ class ChatFacadeImpl(
         return OpenAiPreset(prompts, prompts.map { OpenAiPromptOrderEntry(it.identifier, true) }, JsonObject(emptyMap()), JsonObject(emptyMap()))
     }
 
-    private suspend fun applyRegex(text: String, character: CharacterDetail?, placement: RegexPlacement, macro: (String) -> String = { it }): String {
+    private suspend fun applyRegex(
+        text: String,
+        character: CharacterDetail?,
+        placement: RegexPlacement,
+        macro: (String) -> String = { it },
+        isMarkdown: Boolean = false,
+        isPrompt: Boolean = false,
+        isEdit: Boolean = false,
+        depth: Int? = null,
+    ): String {
         val scripts = regex.globalScripts.value.mapNotNull { (regex.get(it.id) as? DomainResult.Ok)?.value }.flatMap { RegexScriptParser.parseGlobal(it.rawDocument) }
         val card = character?.let { RegexScriptParser.parseCard(it.rawDocument) }.orEmpty()
-        return RegexEngine.apply(scripts + card, text, RegexApplyOptions(placement), macro)
+        return RegexEngine.apply(scripts + card, text, RegexApplyOptions(placement, isMarkdown, isPrompt, isEdit, depth), macro)
     }
 
     private suspend fun cleanupUnreferencedAttachments(attachmentIds: Set<String>): Unit = mediaReferenceMutex.withLock {

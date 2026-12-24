@@ -3,6 +3,7 @@ package com.stmini.app.webview
 import com.stmini.app.di.RuntimeEpochCoordinator
 import com.stmini.core.model.ChatId
 import com.stmini.core.model.MessageId
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,10 @@ data class WebViewRenderRequest(
     val messageId: MessageId? = null,
     val swipeIndex: Int? = null,
     val extensionId: String? = null,
+    /** Enabled tavern_helper card scripts; executed in the same frame after the card document. */
+    val scripts: List<String> = emptyList(),
+    /** Lossless initial context snapshot exposed as window.__STMINI_INIT__. */
+    val initContext: JsonObject = JsonObject(emptyMap()),
 )
 
 /** Tracks the currently composed host without retaining a host after its screen detaches. */
@@ -152,6 +157,8 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
             messageId = request.messageId,
             swipeIndex = request.swipeIndex,
             extensionId = request.extensionId,
+            scripts = request.scripts,
+            initContext = request.initContext,
         )
     }
 }

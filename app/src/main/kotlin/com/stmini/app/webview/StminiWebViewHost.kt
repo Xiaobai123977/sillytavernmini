@@ -49,7 +49,8 @@ class StminiWebViewHost internal constructor(
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
-                            val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?) {
+                            val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?,
+                            val scripts: List<String>, val initContext: kotlinx.serialization.json.JsonObject) {
         val path get() = "/card/$documentId"
         var frame: NativeFrameSession.Frame? = null
     }
@@ -126,6 +127,10 @@ class StminiWebViewHost internal constructor(
             }
         }
         view.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage): Boolean {
+                Log.d(TAG, "JS ${consoleMessage.messageLevel()}: ${consoleMessage.message()} @${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}")
+                return true
+            }
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean =
                 WebViewNavigationPolicy.allowsPopup()
         }
@@ -139,7 +144,8 @@ class StminiWebViewHost internal constructor(
     }
 
     fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet(),
-                chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null) {
+                chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null,
+                scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())) {
         checkMain()
         check(!closing)
         require(floorId.isNotBlank() && floorId != "host")
@@ -157,9 +163,9 @@ class StminiWebViewHost internal constructor(
             val documentId = UUID.randomUUID().toString()
             cards.remove(id)?.let { old -> resources.remove(old.path); old.frame?.let { session.remove(it.id) } }
             session[id]?.let { session.installDocument(it, documentId) }
-            val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId)
+            val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId, scripts, initContext)
             resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
-                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html))
+                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext))
             cards[id] = card
             if (hostFrame != null) mount(card)
         }
@@ -296,7 +302,7 @@ class StminiWebViewHost internal constructor(
         }, 90L)
     }
     private fun cardFor(message: JsonObject): Card? = cards[message.string("frameId")]?.takeIf { it.documentId == message.string("documentId") }
-    private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$HOST_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId) }) })
+    private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$HOST_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId); put("initContext", card.initContext) }) })
     private fun respond(card: Card?, reply: BridgeResponseEnvelope) = send(buildJsonObject { put("kind", "response"); put("frameId", card?.id ?: session.hostId); put("documentId", card?.documentId); put("response", WebViewBridgeWire.encode(reply)) })
     private fun invalid(reason: String, card: Card? = null) = respond(card, errorResponse("", BridgeResponseStatus.PROTOCOL_ERROR, reason))
     private fun send(message: JsonObject) { if (!closing) nativePort?.postMessage(WebMessage(message.toString())) }

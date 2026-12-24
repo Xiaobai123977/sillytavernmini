@@ -38,7 +38,11 @@ class ChatViewModel(private val container: StminiAppContainer) {
         val current = mutableState.value
         when (event) {
             is GenerationStreamState.Streaming -> if (event.chatId == current.activeChatId) mutableState.value = current.copy(streamingDraftText = event.accumulatedText, streamingDraftThinking = event.accumulatedThinking)
-            is GenerationStreamState.Completed -> if (event.chatId == current.activeChatId) { mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = ""); container.chatFacade.openSession(event.chatId) }
+            is GenerationStreamState.Completed -> if (event.chatId == current.activeChatId) {
+                mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "")
+                container.chatFacade.openSession(event.chatId)
+                container.xiaobaiContextBridge.publishAll("message_received", mapOf("chatId" to event.chatId.value, "messageId" to event.messageId.value))
+            }
             is GenerationStreamState.Failed -> if (event.chatId == current.activeChatId) mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "", error = event.error.message)
             is GenerationStreamState.Cancelled -> if (event.chatId == current.activeChatId) mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "")
             GenerationStreamState.Idle -> Unit
@@ -52,12 +56,18 @@ class ChatViewModel(private val container: StminiAppContainer) {
     }
     suspend fun editMessage(chatId: ChatId, messageId: MessageId, baseRevision: Long, newText: String): DomainResult<Unit> {
         val result = container.chatFacade.editMessage(chatId, messageId, baseRevision, newText)
+        if (result is DomainResult.Ok) container.xiaobaiContextBridge.publishAll("message_updated", mapOf("chatId" to chatId.value, "messageId" to messageId.value))
         if (result is DomainResult.Err && result.error is DomainError.Conflict) container.chatFacade.openSession(chatId)
         return result
     }
     suspend fun send(chatId: ChatId, text: String, requestId: String): DomainResult<MessageId> {
         val attachments = mutableState.value.pendingAttachments
-        return container.chatFacade.sendUserMessage(chatId, text, requestId, attachments).also { if (it is DomainResult.Ok) mutableState.value = mutableState.value.copy(pendingAttachments = emptyList()) }
+        val result = container.chatFacade.sendUserMessage(chatId, text, requestId, attachments)
+        if (result is DomainResult.Ok) {
+            mutableState.value = mutableState.value.copy(pendingAttachments = emptyList())
+            container.xiaobaiContextBridge.publishAll("message_sent", mapOf("chatId" to chatId.value, "messageId" to result.value.value))
+        }
+        return result
     }
     fun render(request: WebViewRenderRequest) = container.webViewHostCoordinator.submitRenderRequest(request)
     suspend fun preview(chatId: ChatId, input: String): DomainResult<PromptPreviewSnapshot> {
@@ -67,8 +77,13 @@ class ChatViewModel(private val container: StminiAppContainer) {
     }
     suspend fun cancel(chatId: ChatId) = container.chatFacade.cancelGeneration(chatId)
     suspend fun regenerate(chatId: ChatId, messageId: MessageId? = null) = container.chatFacade.regenerate(chatId, messageId)
-    suspend fun swipe(chatId: ChatId, messageId: MessageId, index: Int) = container.chatFacade.swipeMessage(chatId, messageId, index)
-    suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit> = container.chatFacade.deleteMessage(chatId, messageId).also { container.chatFacade.openSession(chatId) }
+    suspend fun swipe(chatId: ChatId, messageId: MessageId, index: Int): DomainResult<Unit> = container.chatFacade.swipeMessage(chatId, messageId, index).also {
+        if (it is DomainResult.Ok) container.xiaobaiContextBridge.publishAll("message_swiped", mapOf("chatId" to chatId.value, "messageId" to messageId.value, "swipeIndex" to index.toString()))
+    }
+    suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit> = container.chatFacade.deleteMessage(chatId, messageId).also {
+        if (it is DomainResult.Ok) container.xiaobaiContextBridge.publishAll("message_deleted", mapOf("chatId" to chatId.value, "messageId" to messageId.value))
+        container.chatFacade.openSession(chatId)
+    }
     suspend fun fork(chatId: ChatId, messageId: MessageId) = container.chatFacade.forkBranch(chatId, messageId)
     suspend fun distill(chatId: ChatId) = container.memoryFacade.distillMemories(chatId)
     suspend fun openSession(chatId: ChatId) = container.chatFacade.openSession(chatId)

@@ -40,8 +40,9 @@ internal data class ExtractedHtmlContent(
 
 private val thinkTagRegex = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
 private val openThinkTagRegex = Regex("""<think>([\s\S]*)$""", RegexOption.IGNORE_CASE)
-private val htmlTagInBlockRegex = Regex("""<\s*(?:!doctype|html|style|script|div|iframe)\b""", RegexOption.IGNORE_CASE)
+private val htmlTagInBlockRegex = Regex("""<\s*(?:!doctype|html|head|body|style|script|div|details|iframe|canvas|svg)\b""", RegexOption.IGNORE_CASE)
 private val bareHtmlDocumentRegex = Regex("""<!doctype\s+html\b[\s\S]*?</html>|<html\b[\s\S]*?</html>""", RegexOption.IGNORE_CASE)
+private val standaloneHtmlBlockRegex = Regex("""^\s*(?:<!doctype\s+html\b[\s\S]*?</html>|<(?:body|details|style|script|iframe|canvas|div)\b[\s\S]*?</(?:body|details|style|script|iframe|canvas|div)>)\s*$""", RegexOption.IGNORE_CASE)
 private val openingFenceRegex = Regex("""^[ \t]*(`{3,})(.*)$""")
 private val excessiveBlankLinesRegex = Regex("""\n{3,}""")
 
@@ -62,7 +63,12 @@ internal fun extractHtmlCardBlocks(body: String): ExtractedHtmlContent {
             if (rawHtml.isNotEmpty()) htmlBlocks += rawHtml
             ""
         }
-        visibleParts += stripped
+        if (stripped.trim().isNotEmpty() && standaloneHtmlBlockRegex.matches(stripped.trim())) {
+            htmlBlocks += stripped.trim()
+            visibleParts += ""
+        } else {
+            visibleParts += stripped
+        }
     }
 
     var i = 0
