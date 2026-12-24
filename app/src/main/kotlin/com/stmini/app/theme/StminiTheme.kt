@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -122,13 +123,7 @@ object StminiThemeTokens {
         @Composable get() = LocalVoiceTextStyle.current
 
     val kickerStyle: TextStyle
-        get() = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Medium,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            letterSpacing = 0.4.sp,
-        )
+        @Composable get() = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
 }
 
 private fun resolveFont(
@@ -299,7 +294,7 @@ fun StminiTheme(
         resolveFont(displayPreferences.chatFontId, BuiltInSerifFontFamily, resolveFontFamily)
     }
     val uiFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
-        resolveFont(displayPreferences.uiFontId, FontFamily.SansSerif, resolveFontFamily)
+        resolveFont(displayPreferences.uiFontId, BuiltInSerifFontFamily, resolveFontFamily)
     }
     val headingFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
         if (displayPreferences.uiFontId.isNullOrBlank()) BuiltInSerifFontFamily
@@ -345,7 +340,11 @@ fun StminiTheme(
             colorScheme = colorScheme,
             typography = typography,
             shapes = EditorialShapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalTextStyle provides typography.bodyMedium,
+                content = content,
+            )
+        }
     }
 }
