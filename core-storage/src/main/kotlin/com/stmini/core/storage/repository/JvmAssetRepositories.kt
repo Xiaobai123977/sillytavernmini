@@ -59,6 +59,11 @@ private class JvmJsonAssetRepository<S, D>(
 
     val items: StateFlow<List<S>> = _items.asStateFlow()
 
+    suspend fun reloadFromStore() = mutex.withLock {
+        assets = loadAssets()
+        _items.value = sortedSummaries(assets)
+    }
+
     suspend fun getAsset(id: String): DomainResult<D> = mutex.withLock {
         val asset = assets.firstOrNull { it.id == id } ?: return@withLock notFound(kind, id)
         DomainResult.Ok(detailOf(asset))
@@ -231,6 +236,7 @@ class JvmWorldbookRepository(
     override suspend fun exportJson(id: WorldbookId) = delegate.exportAsset(id.value)
     override suspend fun patch(id: WorldbookId, patch: FieldPatch) = delegate.patchAsset(id.value, patch)
     override suspend fun delete(id: WorldbookId) = delegate.deleteAsset(id.value)
+    suspend fun reloadFromStore() = delegate.reloadFromStore()
 }
 
 class JvmPresetRepository(
@@ -267,6 +273,7 @@ class JvmPresetRepository(
     override suspend fun exportJson(id: PresetId) = delegate.exportAsset(id.value)
     override suspend fun patch(id: PresetId, patch: FieldPatch) = delegate.patchAsset(id.value, patch)
     override suspend fun delete(id: PresetId) = delegate.deleteAsset(id.value)
+    suspend fun reloadFromStore() = delegate.reloadFromStore()
 }
 
 class JvmRegexRepository(
@@ -301,6 +308,7 @@ class JvmRegexRepository(
     override suspend fun create(name: String) = delegate.createAsset(name, namedDocument(name, "disabled", JsonPrimitive(false)))
     override suspend fun patch(id: RegexScriptId, patch: FieldPatch) = delegate.patchAsset(id.value, patch)
     override suspend fun delete(id: RegexScriptId) = delegate.deleteAsset(id.value)
+    suspend fun reloadFromStore() = delegate.reloadFromStore()
 }
 
 class JvmQuickReplyRepository(
@@ -337,6 +345,7 @@ class JvmQuickReplyRepository(
     override suspend fun exportJson(id: QuickReplySetId) = delegate.exportAsset(id.value)
     override suspend fun patch(id: QuickReplySetId, patch: FieldPatch) = delegate.patchAsset(id.value, patch)
     override suspend fun delete(id: QuickReplySetId) = delegate.deleteAsset(id.value)
+    suspend fun reloadFromStore() = delegate.reloadFromStore()
 }
 
 class JvmPersonaRepository(
@@ -371,6 +380,7 @@ class JvmPersonaRepository(
     override suspend fun create(name: String) = delegate.createAsset(name, namedDocument(name, "description", JsonPrimitive("")))
     override suspend fun patch(id: PersonaId, patch: FieldPatch) = delegate.patchAsset(id.value, patch)
     override suspend fun delete(id: PersonaId) = delegate.deleteAsset(id.value)
+    suspend fun reloadFromStore() = delegate.reloadFromStore()
 }
 
 private fun namedDocument(name: String, field: String? = null, value: JsonElement? = null): RawJsonDocument {

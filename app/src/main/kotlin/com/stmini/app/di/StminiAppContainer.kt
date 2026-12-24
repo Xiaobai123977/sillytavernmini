@@ -309,9 +309,23 @@ class StminiAppContainer(
         exportSecrets = { (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.exportAll().orEmpty() },
         importSecrets = { entries, overwrite -> (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.importAll(entries, overwrite) },
         onRestored = {
+            (characterRepository as? JvmCharacterRepository)?.reloadFromStore()
+            (worldbookRepository as? JvmWorldbookRepository)?.reloadFromStore()
+            (presetRepository as? JvmPresetRepository)?.reloadFromStore()
+            (regexRepository as? JvmRegexRepository)?.reloadFromStore()
+            (quickReplyRepository as? JvmQuickReplyRepository)?.reloadFromStore()
+            (personaRepository as? JvmPersonaRepository)?.reloadFromStore()
+            (groupRepository as? JvmGroupRepository)?.reloadFromStore()
+            (chatRepository as? JvmChatRepository)?.reloadFromStore()
+            (settingsRepository as? JvmSettingsRepository)?.reloadFromStore()
+            memoryStore.reloadFromStore()
+            scopedVariableRepository.reloadFromStore()
+            extensionDocumentStore.reloadFromStore()
+            (extensionFacade as? ExtensionFacadeImpl)?.reloadFromStore()
             (aiConfigRepository as? com.stmini.app.platform.PersistentAiConfigRepository)?.recoverOnStartup()
             (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
+            chatFacade.activeSession.value?.summary?.id?.let { activeId -> chatFacade.openSession(activeId) }
         },
         clock = clock,
     )

@@ -35,6 +35,14 @@ class ExtensionFacadeImpl(
 
     suspend fun recoverSettings() { ensureSettingsLoaded() }
 
+    suspend fun reloadFromStore() {
+        mutex.withLock {
+            settings = RawJsonDocument.empty()
+            settingsLoaded = false
+        }
+        ensureSettingsLoaded()
+    }
+
     override suspend fun updateSettings(patch: FieldPatch): DomainResult<ExtensionRuntimeSnapshot> = updateSettings(patch, null)
     override suspend fun updateSettings(patch: FieldPatch, expectedRevision: Long?): DomainResult<ExtensionRuntimeSnapshot> {
         ensureSettingsLoaded()

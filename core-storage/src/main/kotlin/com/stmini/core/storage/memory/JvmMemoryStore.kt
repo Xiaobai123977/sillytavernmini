@@ -41,6 +41,12 @@ class JvmMemoryStore(
         })
     }
 
+    suspend fun reloadFromStore() = mutex.withLock {
+        state = State()
+        loadError = null
+        runCatching { store.read(KEY)?.let { state = decodeState(it) } }.onFailure { loadError = it }
+    }
+
     override suspend fun list(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<PageResult<RecallAtom>> = mutex.withLock {
         loaded()?.let { return@withLock it }
         val all = state.atoms.values.filter { it.scopeKind == scopeKind && it.scopeId == scopeId }.sortedWith(compareByDescending<RecallAtom> { it.updatedAtEpochMs }.thenBy { it.id })

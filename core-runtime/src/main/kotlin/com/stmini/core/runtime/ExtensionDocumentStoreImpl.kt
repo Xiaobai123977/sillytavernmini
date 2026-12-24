@@ -108,6 +108,15 @@ class ExtensionDocumentStoreImpl(private val persistence: RuntimeStatePersistenc
         keys.size
     }
 
+    suspend fun reloadFromStore() {
+        mutex.withLock {
+            cells.clear()
+            epochs.clear()
+            loaded = false
+        }
+        ensureLoaded()
+    }
+
     private fun mergeObjects(existing: JsonElement?, incoming: JsonElement): JsonElement {
         if (existing !is JsonObject || incoming !is JsonObject) return incoming
         val result = LinkedHashMap(existing)

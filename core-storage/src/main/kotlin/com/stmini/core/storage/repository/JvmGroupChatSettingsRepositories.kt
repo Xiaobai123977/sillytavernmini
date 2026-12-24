@@ -185,6 +185,13 @@ class JvmGroupRepository(
         })
     }
 
+    suspend fun reloadFromStore() = mutex.withLock {
+        records.clear()
+        loadError = null
+        runCatching { store.read(KEY)?.let { records = decodeGroups(it) } }.onFailure { loadError = it }
+        publish()
+    }
+
     override suspend fun listPage(page: PageRequest): DomainResult<PageResult<GroupSummary>> = mutex.withLock {
         loadError?.let { return@withLock integrity("group_load", it) }
         paginate(records.values.map(::groupSummary), page) { PageKey(it.updatedAtEpochMs, it.id.value) }
@@ -477,6 +484,12 @@ class JvmChatRepository(
         })
     }
 
+    suspend fun reloadFromStore() = mutex.withLock {
+        records.clear()
+        chatLoadErrors.clear()
+        loadChatsIndependently()
+    }
+
     private fun loadChatsIndependently() {
         val manifest = runCatching { store.read(KEY) }.getOrElse { failure -> chatLoadErrors["*"] = failure; null }
         val ids = LinkedHashSet<String>()
@@ -716,6 +729,13 @@ class JvmSettingsRepository(
                 publish()
             }
         })
+    }
+
+    suspend fun reloadFromStore() = mutex.withLock {
+        state = SettingsState(SettingsSnapshot(0L, RawJsonDocument.empty()), ActiveWorldbookState.of(revision = 0L), null)
+        loadError = null
+        runCatching { store.read(KEY)?.let { state = decodeSettings(it) } }.onFailure { loadError = it }
+        publish()
     }
 
     override suspend fun patchSettings(patch: FieldPatch): DomainResult<SettingsSnapshot> = mutex.withLock {

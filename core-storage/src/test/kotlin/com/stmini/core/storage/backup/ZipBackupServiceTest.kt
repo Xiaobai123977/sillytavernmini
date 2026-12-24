@@ -153,4 +153,34 @@ class ZipBackupServiceTest {
         assertTrue(badShaResult is DomainResult.Err)
         assertEquals("precious", store.read("chat:keep")?.decodeToString())
     }
+
+    @Test fun `live repositories immediately reflect restored chats and worldbooks in memory`(@TempDir dir: File) = runBlocking {
+        val ids = object : IdGenerator { private var n = 0; override fun nextId(prefix: String) = "$prefix-${++n}"; override fun nextToken(bytes: Int) = "t" }
+        val srcStore = RecoverableBlobStore(File(dir, "src/storage"), StubClock)
+        val srcWb = com.stmini.core.storage.repository.JvmWorldbookRepository(srcStore, StubClock, ids)
+        val srcChats = com.stmini.core.storage.repository.JvmChatRepository(srcStore, StubClock, ids)
+        val createdWb = (srcWb.create("Restored Book") as DomainResult.Ok).value
+        val chat = ChatSessionSnapshot.of(ChatSessionSummary(ChatId("c-live"), null, null, "Restored Chat", 0, 0, 10L), emptyList(), null, emptyList())
+        assertTrue(srcChats.save(chat, null) is DomainResult.Ok)
+
+        val zipBytes = ByteArrayOutputStream().also { out ->
+            assertTrue(ZipBackupService(srcStore, File(dir, "src/stage"), clock = StubClock).export(out) is DomainResult.Ok)
+        }.toByteArray()
+
+        val dstStore = RecoverableBlobStore(File(dir, "dst/storage"), StubClock)
+        val dstWb = com.stmini.core.storage.repository.JvmWorldbookRepository(dstStore, StubClock, ids)
+        val dstChats = com.stmini.core.storage.repository.JvmChatRepository(dstStore, StubClock, ids)
+        dstWb.create("Old Stale Book")
+        assertEquals(listOf("Old Stale Book"), dstWb.worldbooks.value.map { it.name })
+
+        val restorer = ZipBackupService(
+            dstStore, File(dir, "dst/stage"),
+            onRestored = { dstWb.reloadFromStore(); dstChats.reloadFromStore() },
+            clock = StubClock,
+        )
+        assertTrue(restorer.restore(ByteArrayInputStream(zipBytes), BackupRestoreMode.OVERWRITE) is DomainResult.Ok)
+        assertEquals(listOf(createdWb.summary.name), dstWb.worldbooks.value.map { it.name })
+        assertEquals(listOf("Restored Chat"), dstChats.sessions.value.map { it.title })
+        assertTrue(dstChats.get(ChatId("c-live")) is DomainResult.Ok)
+    }
 }

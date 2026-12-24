@@ -120,4 +120,45 @@ class OkHttpImageGenClientTest {
         val server=MockWebServer();server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(32*1024*1024+1))));server.start()
         try {val result=OkHttpImageGenClient(Secrets()).generate(ImageGenRequest(config(server),"x"));assertTrue(result is DomainResult.Err)} finally{server.shutdown()}
     }
+
+    @Test fun naiQualityTagsOverrideTakesPrecedenceOverArtistAndDefault()=runBlocking {
+        val server=MockWebServer();server.enqueue(MockResponse().setBody(Buffer().write(zip(byteArrayOf(7)))));server.start()
+        try {
+            val base=config(server)
+            val cfg=base.copy(
+                artistPresets=listOf(ArtistPreset("a1","Style",positiveTags="artist_tag",qualityTags="artist_quality",negativeTags="artist_neg")),
+                naiPlans=listOf(base.naiPlans.first().copy(artistPresetId="a1",qualityTagsOverride="custom_plan_quality")),
+            )
+            assertTrue(OkHttpImageGenClient(Secrets()).generate(ImageGenRequest(cfg,"1girl")) is DomainResult.Ok)
+            val body=Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val input=body["input"]!!.jsonPrimitive.content
+            assertTrue(input.contains("artist_tag"))
+            assertTrue(input.contains("custom_plan_quality"))
+            assertFalse(input.contains("artist_quality"))
+        } finally { server.shutdown() }
+    }
+
+    @Test fun comfySimpleModeAssemblesExecutableWorkflowFromSimpleConfig()=runBlocking {
+        val server=MockWebServer()
+        server.enqueue(MockResponse().setBody("{\"prompt_id\":\"simple-1\"}"))
+        server.enqueue(MockResponse().setBody("{\"simple-1\":{\"outputs\":{\"10\":{\"images\":[{\"filename\":\"out.png\",\"subfolder\":\"\",\"type\":\"output\"}]}}}}"))
+        server.enqueue(MockResponse().setBody("png-bytes"))
+        server.start()
+        try {
+            val cfg=ImageGenConfig(
+                backend=ImageBackendKind.COMFYUI,
+                comfyServers=listOf(ComfyServer("s1","Local",server.url("/").toString())),
+                comfyPresets=listOf(ComfyPreset("c1","Simple","s1",ComfyPresetKind.ILLUSTRATION,ComfyPresetMode.SIMPLE,ComfySimpleConfig(checkpoint="sdxl.safetensors",lora="detail.safetensors",loraStrength=0.8,steps=25,cfg=6.5,sampler="euler_ancestral",scheduler="karras"),workflowJson="{}")),
+            )
+            val res=OkHttpImageGenClient(Secrets()).generate(ImageGenRequest(cfg,"1girl, sunset",negative="lowres",seed=99))
+            assertTrue(res is DomainResult.Ok)
+            val promptGraph=Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject["prompt"]!!.jsonObject
+            assertEquals("CheckpointLoaderSimple",promptGraph["1"]!!.jsonObject["class_type"]!!.jsonPrimitive.content)
+            assertEquals("sdxl.safetensors",promptGraph["1"]!!.jsonObject["inputs"]!!.jsonObject["ckpt_name"]!!.jsonPrimitive.content)
+            assertEquals("LoraLoader",promptGraph["4"]!!.jsonObject["class_type"]!!.jsonPrimitive.content)
+            assertEquals("1girl, sunset",promptGraph["5"]!!.jsonObject["inputs"]!!.jsonObject["text"]!!.jsonPrimitive.content)
+            assertEquals(99L,promptGraph["8"]!!.jsonObject["inputs"]!!.jsonObject["seed"]!!.jsonPrimitive.long)
+            assertEquals(25,promptGraph["8"]!!.jsonObject["inputs"]!!.jsonObject["steps"]!!.jsonPrimitive.int)
+        } finally { server.shutdown() }
+    }
 }

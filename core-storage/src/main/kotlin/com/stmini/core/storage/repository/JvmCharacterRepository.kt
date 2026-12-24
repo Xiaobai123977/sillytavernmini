@@ -106,6 +106,12 @@ class JvmCharacterRepository(
         records[id]?.let { record -> detail(id, record) }
     }
 
+    suspend fun reloadFromStore() = mutex.withLock {
+        records.clear()
+        blobs.read(STORAGE_KEY)?.let(::restore)
+        publish()
+    }
+
     override suspend fun listPage(page: PageRequest, query: String?): DomainResult<PageResult<CharacterSummary>> = mutex.withLock {
         val normalized = query?.trim()?.takeIf(String::isNotEmpty)?.lowercase()
         val items = records.map { (id, record) -> summary(id, record) }

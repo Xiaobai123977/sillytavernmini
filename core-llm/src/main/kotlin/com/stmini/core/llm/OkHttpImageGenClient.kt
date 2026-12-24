@@ -46,9 +46,19 @@ class OkHttpImageGenClient(
             val v5Medium = model == "nai-diffusion-5-full-medium"
             val isV4 = model.startsWith("nai-diffusion-4-5") || model.startsWith("nai-diffusion-5")
             val artist = plan.artistPresetId?.let { id -> r.config.artistPresets.firstOrNull { it.id == id } }
-            val prompt = listOf(r.prompt, r.nl.takeIf(String::isNotBlank), artist?.positiveTags, artist?.qualityTags)
+            val qualityTags = plan.qualityTagsOverride?.takeIf(String::isNotBlank)
+                ?: artist?.qualityTags?.takeIf(String::isNotBlank)
+                ?: naiDefaultQualityTags(model)
+            val prompt = listOf(artist?.positiveTags, r.prompt, r.nl.takeIf(String::isNotBlank), qualityTags)
                 .filterNotNull().filter(String::isNotBlank).joinToString(", ")
-            val negative = listOf(r.negative, plan.negativeOverride ?: artist?.negativeTags.orEmpty()).filter(String::isNotBlank).joinToString(", ")
+            val negative = if (v5Medium) {
+                ""
+            } else {
+                val baseNegative = plan.negativeOverride?.takeIf(String::isNotBlank)
+                    ?: artist?.negativeTags?.takeIf(String::isNotBlank)
+                    ?: naiDefaultUndesired(model)
+                listOf(r.negative, baseNegative).filter(String::isNotBlank).joinToString(", ")
+            }
             val precise = if (v5Medium) emptyList() else plan.activePreciseRefs.take(16).mapNotNull { active ->
                 val item = r.config.preciseReferences.firstOrNull { it.id == active.referenceId } ?: return@mapNotNull null
                 val bytes = (media?.get(item.mediaId) as? DomainResult.Ok)?.value ?: return@mapNotNull null
@@ -173,7 +183,11 @@ class OkHttpImageGenClient(
             val comicLayout = r.comicLayout
             val prompt = if (preset.kind == ComfyPresetKind.COMIC && comicLayout != null)
                 buildMossPrompt(comicLayout, width, height, r.prompt) else r.prompt
-            val workflow = renderWorkflowTemplate(preset.workflowJson, prompt, r.negative, r.seed, width, height, r.nl)
+            val workflow = when (preset.mode) {
+                ComfyPresetMode.SIMPLE -> buildSimpleWorkflow(preset, prompt, r.negative, r.seed, width, height)
+                    ?: return fail("ComfyUI simple mode requires a checkpoint or model name")
+                ComfyPresetMode.CUSTOM -> renderWorkflowTemplate(preset.workflowJson, prompt, r.negative, r.seed, width, height, r.nl)
+            }
             val submitted = requestJson(endpointUrl(server.baseUrl, "prompt"), buildJsonObject { put("prompt", Json.parseToJsonElement(workflow)) }.toString())
             val id = (submitted as? DomainResult.Ok)?.value?.let { Json.parseToJsonElement(it).jsonObject["prompt_id"]?.jsonPrimitive?.content }
                 ?: return (submitted as? DomainResult.Err) ?: fail("ComfyUI response missing prompt_id")
@@ -236,6 +250,93 @@ class OkHttpImageGenClient(
                 if (continuation.isActive) continuation.resume(response) else response.close()
             }
         })
+    }
+
+    fun buildSimpleWorkflow(preset: ComfyPreset, prompt: String, negative: String, seed: Long, width: Int, height: Int): String? {
+        val cfg = preset.simpleConfig
+        val model = cfg.checkpoint.trim()
+        if (model.isEmpty()) return null
+        val nodes = linkedMapOf<String, JsonObject>()
+        val isUnet = cfg.clip.isNotBlank() && cfg.vae.isNotBlank()
+        var modelRef: JsonArray
+        var clipRef: JsonArray
+        val vaeRef: JsonArray
+        if (isUnet) {
+            nodes["1"] = buildJsonObject {
+                put("class_type", if (model.endsWith(".gguf", ignoreCase = true)) "UnetLoaderGGUF" else "UNETLoader")
+                put("inputs", buildJsonObject { put("unet_name", model); if (!model.endsWith(".gguf", ignoreCase = true)) put("weight_dtype", "default") })
+            }
+            nodes["2"] = buildJsonObject {
+                put("class_type", "CLIPLoader")
+                put("inputs", buildJsonObject { put("clip_name", cfg.clip.trim()); put("type", if (preset.kind == ComfyPresetKind.COMIC) "qwen_image" else "flux") })
+            }
+            nodes["3"] = buildJsonObject { put("class_type", "VAELoader"); put("inputs", buildJsonObject { put("vae_name", cfg.vae.trim()) }) }
+            modelRef = buildJsonArray { add("1"); add(0) }
+            clipRef = buildJsonArray { add("2"); add(0) }
+            vaeRef = buildJsonArray { add("3"); add(0) }
+        } else {
+            nodes["1"] = buildJsonObject { put("class_type", "CheckpointLoaderSimple"); put("inputs", buildJsonObject { put("ckpt_name", model) }) }
+            modelRef = buildJsonArray { add("1"); add(0) }
+            clipRef = buildJsonArray { add("1"); add(1) }
+            vaeRef = if (cfg.vae.isNotBlank()) {
+                nodes["3"] = buildJsonObject { put("class_type", "VAELoader"); put("inputs", buildJsonObject { put("vae_name", cfg.vae.trim()) }) }
+                buildJsonArray { add("3"); add(0) }
+            } else buildJsonArray { add("1"); add(2) }
+        }
+        if (cfg.lora.isNotBlank()) {
+            nodes["4"] = buildJsonObject {
+                put("class_type", if (isUnet) "LoraLoaderModelOnly" else "LoraLoader")
+                put("inputs", buildJsonObject {
+                    put("model", modelRef)
+                    if (!isUnet) put("clip", clipRef)
+                    put("lora_name", cfg.lora.trim())
+                    put("strength_model", cfg.loraStrength)
+                    if (!isUnet) put("strength_clip", cfg.loraStrength)
+                })
+            }
+            modelRef = buildJsonArray { add("4"); add(0) }
+            if (!isUnet) clipRef = buildJsonArray { add("4"); add(1) }
+        }
+        nodes["5"] = buildJsonObject { put("class_type", "CLIPTextEncode"); put("inputs", buildJsonObject { put("text", prompt); put("clip", clipRef) }) }
+        nodes["6"] = buildJsonObject { put("class_type", "CLIPTextEncode"); put("inputs", buildJsonObject { put("text", negative); put("clip", clipRef) }) }
+        nodes["7"] = buildJsonObject {
+            put("class_type", if (isUnet) "EmptySD3LatentImage" else "EmptyLatentImage")
+            put("inputs", buildJsonObject { put("width", width); put("height", height); put("batch_size", 1) })
+        }
+        nodes["8"] = buildJsonObject {
+            put("class_type", "KSampler")
+            put("inputs", buildJsonObject {
+                put("seed", seed); put("steps", cfg.steps.coerceAtLeast(1)); put("cfg", cfg.cfg)
+                put("sampler_name", cfg.sampler.ifBlank { "euler" }); put("scheduler", cfg.scheduler.ifBlank { "normal" })
+                put("denoise", 1.0); put("model", modelRef)
+                put("positive", buildJsonArray { add("5"); add(0) })
+                put("negative", buildJsonArray { add("6"); add(0) })
+                put("latent_image", buildJsonArray { add("7"); add(0) })
+            })
+        }
+        nodes["9"] = buildJsonObject {
+            put("class_type", "VAEDecode")
+            put("inputs", buildJsonObject { put("samples", buildJsonArray { add("8"); add(0) }); put("vae", vaeRef) })
+        }
+        nodes["10"] = buildJsonObject {
+            put("class_type", "SaveImage")
+            put("inputs", buildJsonObject { put("filename_prefix", "stmini"); put("images", buildJsonArray { add("9"); add(0) }) })
+        }
+        return JsonObject(nodes).toString()
+    }
+
+    private fun naiDefaultQualityTags(model: String): String = when {
+        model.startsWith("nai-diffusion-5") -> "very aesthetic, masterpiece, no text"
+        model == "nai-diffusion-4-5-curated" -> "location, masterpiece, no text, -0.8::feet::, rating:general"
+        model.startsWith("nai-diffusion-4-5") -> "location, very aesthetic, masterpiece, no text"
+        model.startsWith("nai-diffusion-4") -> "no text, best quality, very aesthetic, absurdres"
+        else -> "best quality, amazing quality, very aesthetic, absurdres"
+    }
+
+    private fun naiDefaultUndesired(model: String): String = when {
+        model == "nai-diffusion-5-full" -> "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page, text, watermark, signature, username, artist name, bad anatomy, bad hands, bad feet, extra digits, fewer digits, extra fingers, fused fingers, extra limbs, missing limbs, long neck, blurry, poorly drawn, unfinished, plastic skin, waxy skin, oversaturated, washed out"
+        model.startsWith("nai-diffusion-4-5") || model.startsWith("nai-diffusion-5") -> "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page"
+        else -> "blurry, lowres, error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, multiple views, logo, too many watermarks, white blank page, blank page"
     }
 
     fun renderWorkflowTemplate(raw: String, prompt: String, negative: String, seed: Long, width: Int, height: Int, nl: String = ""): String {

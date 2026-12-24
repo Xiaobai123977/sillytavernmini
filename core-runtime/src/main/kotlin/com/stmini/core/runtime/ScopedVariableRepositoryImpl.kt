@@ -120,4 +120,9 @@ class ScopedVariableRepositoryImpl(private val persistence: RuntimeStatePersiste
         revokedEpochs += scopeEpoch
         if (alreadyRevoked) 0 else lastEpochByScope.count { it.value == scopeEpoch }
     }
+
+    suspend fun reloadFromStore() = stateMutex.withLock {
+        cells.clear()
+        loadedScopes.clear()
+    }
 }
