@@ -78,7 +78,7 @@ fun SettingsAiScreen(
 
     val providerById = remember(providers) { providers.associateBy { it.id } }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "AI 连接与模型池",
             onBack = onBack,

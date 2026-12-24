@@ -79,7 +79,7 @@ fun SettingsScreen(
     }
     val devSummary = if (extCfg.developerMode) "开发者模式已开启" else "提示词、日志与诊断工具"
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
         EditorialHeader(
             title = "设置",
             subtitle = "连接、对话、扩展、外观与数据",

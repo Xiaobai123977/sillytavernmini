@@ -95,7 +95,7 @@ fun ChatsListScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
         EditorialHeader(
             title = "聊天",
             subtitle = if (sessions.isEmpty()) "暖纸书页，待你落笔" else "${sessions.size} 段进行中的对话",

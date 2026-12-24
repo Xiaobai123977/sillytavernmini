@@ -55,7 +55,7 @@ fun SettingsImageGenScreen(
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "柏宝绘出图",
             onBack = onBack,
@@ -93,7 +93,7 @@ fun SettingsSpeechScreen(
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "语音朗读",
             onBack = onBack,
@@ -181,7 +181,7 @@ fun SettingsBackupScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "整库备份与恢复",
             onBack = onBack,
@@ -324,7 +324,7 @@ fun SettingsAppearanceScreen(
         )
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "外观、显示大小与字体",
             onBack = onBack,

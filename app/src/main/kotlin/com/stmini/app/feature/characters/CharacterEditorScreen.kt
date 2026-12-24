@@ -179,7 +179,13 @@ fun CharacterEditorScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = name.ifBlank { "编辑角色" },
             kicker = if (isV2V3) "角色卡编辑" else "旧版角色卡编辑",

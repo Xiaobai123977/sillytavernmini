@@ -204,7 +204,13 @@ fun PresetEditorScreen(
 
     val isActive = activePresetId == presetId
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = name.ifBlank { "编辑预设" },
             kicker = "对话预设",

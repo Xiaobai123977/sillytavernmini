@@ -113,7 +113,13 @@ fun QuickReplyEditorScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = name.ifBlank { "编辑快捷回复" },
             kicker = "快捷回复 · ${items.size} 个按钮",

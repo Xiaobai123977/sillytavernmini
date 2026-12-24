@@ -54,7 +54,7 @@ fun SettingsChatGenScreen(
         statusText = "对话与生成设置已保存并立即生效"
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "对话与生成设置",
             onBack = onBack,

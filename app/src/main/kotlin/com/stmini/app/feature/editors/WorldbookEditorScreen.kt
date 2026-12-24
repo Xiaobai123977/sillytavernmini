@@ -350,7 +350,13 @@ fun WorldbookEditorScreen(
         q.isEmpty() || e.comment.lowercase().contains(q) || e.key.lowercase().contains(q) || e.content.lowercase().contains(q)
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = name.ifBlank { if (isEmbedded) "内置世界书" else "世界书" },
             kicker = if (isEmbedded) "character_book · 无损编辑" else "世界书 · ${entries.size} 条目",

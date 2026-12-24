@@ -369,4 +369,64 @@ class OkHttpLlmClientTest {
         val diagResult = badClient.runDiagnostics(badProvider.id)
         assertTrue(diagResult is DomainResult.Err && diagResult.error is DomainError.Validation)
     }
+
+    @Test fun deepSeekSseWithJsonNullFieldsStreamsSuccessfully() = runBlocking {
+        val (client, plan) = client()
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("""
+            data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"usage":null,"error":null}
+
+            data: {"choices":[{"delta":{"reasoning_content":"先思考一下","tool_calls":null,"content":null},"finish_reason":null,"index":0,"logprobs":null}],"usage":null}
+
+            data: {"choices":[{"delta":{"content":"你好，"},"finish_reason":null,"index":0,"logprobs":null}],"usage":null}
+
+            data: {"choices":[{"delta":{"content":"世界！"},"finish_reason":"stop","index":0,"logprobs":null}],"usage":null}
+
+            data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}
+
+            data: [DONE]
+
+        """.trimIndent()))
+        val events = client.stream(plan, request()).toList()
+        assertTrue(events.none { it is LlmStreamEvent.Failed }, "Unexpected failure: $events")
+        assertEquals(listOf(LlmStreamEvent.ThinkingDelta("先思考一下")), events.filterIsInstance<LlmStreamEvent.ThinkingDelta>())
+        assertEquals("你好，世界！", events.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text })
+        val completed = events.filterIsInstance<LlmStreamEvent.Completed>().single()
+        assertEquals("stop", completed.finishReason)
+        assertEquals(TokenUsage(12, 8, 20), completed.usage)
+    }
+
+    @Test fun openAiSseErrorObjectPropagatesDetailMessage() = runBlocking {
+        val (client, plan) = client()
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("""
+            data: {"error":{"message":"Upstream quota exceeded","type":"rate_limit_error"}}
+
+            data: [DONE]
+
+        """.trimIndent()))
+        val events = client.stream(plan, request()).toList()
+        val failed = events.filterIsInstance<LlmStreamEvent.Failed>().single()
+        assertEquals(LlmErrorCode.PROVIDER_ERROR, failed.error.llmCode)
+        assertTrue(failed.error.message.contains("Upstream quota exceeded"), failed.error.message)
+    }
+
+    @Test fun openAiChatSanitizesOrOmitsInvalidMessageNames() = runBlocking {
+        val (client, plan) = client()
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"""))
+        val req = LlmRequest.of(
+            "session",
+            listOf(
+                LlmMessage("user", "a", name = "Alice_01-bot"),
+                LlmMessage("user", "b", name = "Alice (Bot)"),
+                LlmMessage("user", "c", name = "纯中文角色名"),
+            ),
+            SamplingConfig.of(),
+            stream = false,
+        )
+        client.stream(plan, req).toList()
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val messages = body["messages"]!!.jsonArray
+        assertEquals("Alice_01-bot", messages[0].jsonObject["name"]?.jsonPrimitive?.content)
+        assertEquals("Alice_Bot", messages[1].jsonObject["name"]?.jsonPrimitive?.content)
+        assertNull(messages[2].jsonObject["name"])
+    }
 }

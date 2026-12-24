@@ -64,7 +64,7 @@ fun SettingsAiProviderEditorScreen(
     fun notify(msg: String, isErr: Boolean) { statusText = msg; statusError = isErr }
 
     if (provider == null) {
-        Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+        Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
             EditorialHeader("服务商详情", onBack = onBack, useDisplayStyle = false)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("未找到该服务商，可能已被删除。", style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
@@ -140,7 +140,7 @@ fun SettingsAiProviderEditorScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = provider.name.ifBlank { "服务商配置" },
             onBack = onBack,

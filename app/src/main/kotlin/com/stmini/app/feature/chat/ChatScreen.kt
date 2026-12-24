@@ -1321,8 +1321,7 @@ private fun ChatBottomComposer(
         Modifier
             .fillMaxWidth()
             .background(palette.canvas)
-            .navigationBarsPadding()
-            .imePadding(),
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         Box(
             Modifier

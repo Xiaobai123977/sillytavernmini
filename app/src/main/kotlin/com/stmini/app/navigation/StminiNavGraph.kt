@@ -90,6 +90,7 @@ fun StminiNavGraph(container: StminiAppContainer) {
 
     Scaffold(
         containerColor = palette.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
                 Column(Modifier.fillMaxWidth().background(palette.canvas)) {

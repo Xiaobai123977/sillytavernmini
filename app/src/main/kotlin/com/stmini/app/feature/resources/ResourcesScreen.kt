@@ -227,7 +227,7 @@ fun ResourcesScreen(
             }
         },
     ) {
-        Column(Modifier.fillMaxSize().background(palette.canvas)) {
+        Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
             EditorialHeader(
                 title = selectedSection.label,
                 kicker = selectedSection.groupTitle,

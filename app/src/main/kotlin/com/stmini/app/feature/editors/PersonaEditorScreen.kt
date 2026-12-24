@@ -85,7 +85,13 @@ fun PersonaEditorScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = name.ifBlank { "编辑人设" },
             kicker = "用户人设",

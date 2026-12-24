@@ -258,7 +258,13 @@ fun CharacterRegexScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         EditorialHeader(
             title = "内置正则",
             kicker = "${detail?.summary?.name.orEmpty()} · 内置正则",

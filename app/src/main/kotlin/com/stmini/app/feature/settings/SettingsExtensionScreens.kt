@@ -49,7 +49,7 @@ fun SettingsTavernHelperScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
             title = "酒馆助手",
             onBack = onBack,
@@ -200,7 +200,7 @@ fun SettingsXiaobaiXScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(title = "小白X", onBack = onBack, useDisplayStyle = false)
         statusText?.let { msg ->
             Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
@@ -361,7 +361,7 @@ fun SettingsDeveloperScreen(
 
     fun notify(msg: String, isErr: Boolean = false) { statusText = msg; statusError = isErr }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(title = "开发者与调试工具", onBack = onBack, useDisplayStyle = false)
         statusText?.let { msg ->
             Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {

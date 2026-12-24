@@ -242,46 +242,45 @@ class OkHttpLlmClient(
         val root = runCatching { json.parseToJsonElement(raw) }.getOrElse {
             return failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed JSON response", false)
         }
+        val obj = root.objOrNull() ?: return failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed JSON response", false)
+        if (obj.hasNonNullError()) return failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)
         val parsed = when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> {
                 if (target.apiWireMode == OpenAiWireMode.RESPONSES) {
-                    val obj = root.jsonObject
                     val events = mutableListOf<LlmStreamEvent>()
-                    obj["output"]?.jsonArray?.forEach { item ->
-                        val outputItem = item.jsonObject
+                    obj.arrayOrNull("output")?.forEach { item ->
+                        val outputItem = item.objOrNull() ?: return@forEach
                         when (outputItem.stringOrNull("type")) {
-                            "message" -> outputItem["content"]?.jsonArray?.forEach { part ->
-                                val content = part.jsonObject
+                            "message" -> outputItem.arrayOrNull("content")?.forEach { part ->
+                                val content = part.objOrNull() ?: return@forEach
                                 when (content.stringOrNull("type")) {
-                                    "output_text" -> events += LlmStreamEvent.TextDelta(content["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                                    "reasoning_text", "summary_text" -> events += LlmStreamEvent.ThinkingDelta(content["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                                    "output_text" -> events += LlmStreamEvent.TextDelta(content.stringOrNull("text").orEmpty())
+                                    "reasoning_text", "summary_text" -> events += LlmStreamEvent.ThinkingDelta(content.stringOrNull("text").orEmpty())
                                 }
                             }
                             "function_call" -> events += LlmStreamEvent.ToolCallDelta(0, outputItem.stringOrNull("call_id") ?: outputItem.stringOrNull("id"), outputItem.stringOrNull("name"), outputItem.stringOrNull("arguments").orEmpty())
                         }
                     }
-                    val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
+                    val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
                     Parsed(events, true, obj.stringOrNull("status"), usage)
                 } else {
-                    val obj = root.jsonObject
-                    val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                    val message = choice?.get("message")?.jsonObject
+                    val choice = obj.arrayOrNull("choices")?.firstOrNull().objOrNull()
+                    val message = choice?.objOrNull("message")
                     val events = mutableListOf<LlmStreamEvent>()
-                    message?.get("content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.TextDelta(it) }
-                    message?.get("reasoning_content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.ThinkingDelta(it) }
-                    message?.get("tool_calls")?.jsonArray?.forEach { call ->
-                        val c = call.jsonObject
-                        val fn = c["function"]?.jsonObject
+                    message?.stringOrNull("content")?.let { events += LlmStreamEvent.TextDelta(it) }
+                    message?.stringOrNull("reasoning_content")?.let { events += LlmStreamEvent.ThinkingDelta(it) }
+                    message?.arrayOrNull("tool_calls")?.forEach { call ->
+                        val c = call.objOrNull() ?: return@forEach
+                        val fn = c.objOrNull("function")
                         events += LlmStreamEvent.ToolCallDelta(0, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
                     }
-                    val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
+                    val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
                     Parsed(events, true, choice?.stringOrNull("finish_reason"), usage)
                 }
             }
             ProviderKind.ANTHROPIC -> {
-                val obj = root.jsonObject
-                val events = obj["content"]?.jsonArray.orEmpty().flatMapIndexed { index, block ->
-                    val item = block.jsonObject
+                val events = obj.arrayOrNull("content").orEmpty().flatMapIndexed { index, block ->
+                    val item = block.objOrNull() ?: return@flatMapIndexed emptyList()
                     when (item.stringOrNull("type")) {
                         "text" -> listOf(LlmStreamEvent.TextDelta(item.stringOrNull("text").orEmpty()))
                         "thinking" -> listOf(LlmStreamEvent.ThinkingDelta(item.stringOrNull("thinking").orEmpty()))
@@ -289,7 +288,7 @@ class OkHttpLlmClient(
                         else -> emptyList()
                     }
                 }
-                val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), null) }
+                val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), null) }
                 Parsed(events, true, obj.stringOrNull("stop_reason"), usage)
             }
             ProviderKind.GEMINI -> parseGemini(target, root).copy(completed = true)
@@ -347,7 +346,10 @@ class OkHttpLlmClient(
         val data = rawData.trim()
         if (data == "[DONE]") return Parsed(emptyList(), true)
         val element = runCatching { json.parseToJsonElement(data) }.getOrElse { error -> return Parsed(listOf(failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed SSE payload: ${error.message ?: data.take(200)}", false))) }
-        if (eventName == "error" || element.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "error") return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error: ${element.toString().take(500)}", false)))
+        val obj = element.objOrNull()
+        if (eventName == "error" || obj?.stringOrNull("type") == "error" || obj?.hasNonNullError() == true) {
+            return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(element), false)))
+        }
         return when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> parseOpenAi(target, eventName, element)
             ProviderKind.ANTHROPIC -> parseAnthropic(target, eventName, element, anthropicToolBlocks)
@@ -356,55 +358,58 @@ class OkHttpLlmClient(
     }
 
     private fun parseOpenAi(target: ResolvedExecutionTarget, event: String?, root: JsonElement): Parsed {
-        val obj = root.jsonObject
+        val obj = root.objOrNull() ?: return Parsed(emptyList())
+        if (obj.hasNonNullError()) {
+            return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)))
+        }
         if (target.apiWireMode == OpenAiWireMode.RESPONSES) {
-            val type = event ?: obj["type"]?.jsonPrimitive?.contentOrNull
+            val type = event ?: obj.stringOrNull("type")
             return when (type) {
-                "response.output_text.delta" -> Parsed(listOf(LlmStreamEvent.TextDelta(obj["delta"]?.jsonPrimitive?.content.orEmpty())))
-                "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> Parsed(listOf(LlmStreamEvent.ThinkingDelta(obj["delta"]?.jsonPrimitive?.content.orEmpty())))
+                "response.output_text.delta" -> Parsed(listOf(LlmStreamEvent.TextDelta(obj.stringOrNull("delta").orEmpty())))
+                "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> Parsed(listOf(LlmStreamEvent.ThinkingDelta(obj.stringOrNull("delta").orEmpty())))
                 "response.output_item.added" -> {
-                    val item = obj["item"]?.jsonObject
+                    val item = obj.objOrNull("item")
                     if (item?.stringOrNull("type") == "function_call") Parsed(listOf(LlmStreamEvent.ToolCallDelta(0, item.stringOrNull("call_id") ?: item.stringOrNull("id"), item.stringOrNull("name"), ""))) else Parsed(emptyList())
                 }
-                "response.function_call_arguments.delta" -> Parsed(listOf(LlmStreamEvent.ToolCallDelta(0, obj["item_id"]?.jsonPrimitive?.contentOrNull, obj["name"]?.jsonPrimitive?.contentOrNull, obj["delta"]?.jsonPrimitive?.content.orEmpty())))
+                "response.function_call_arguments.delta" -> Parsed(listOf(LlmStreamEvent.ToolCallDelta(0, obj.stringOrNull("item_id"), obj.stringOrNull("name"), obj.stringOrNull("delta").orEmpty())))
                 "response.completed" -> {
-                    val response = obj["response"]?.jsonObject
-                    val usage = response?.get("usage")?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
-                    Parsed(emptyList(), true, response?.get("status")?.jsonPrimitive?.contentOrNull, usage)
+                    val response = obj.objOrNull("response")
+                    val usage = response?.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
+                    Parsed(emptyList(), true, response?.stringOrNull("status"), usage)
                 }
-                "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error: ${obj.toString().take(500)}", false)))
+                "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)))
                 else -> Parsed(emptyList())
             }
         }
-        val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-        val delta = choice?.get("delta")?.jsonObject
+        val choice = obj.arrayOrNull("choices")?.firstOrNull().objOrNull()
+        val delta = choice?.objOrNull("delta")
         val events = ArrayList<LlmStreamEvent>()
-        delta?.get("content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.TextDelta(it) }
-        delta?.get("reasoning_content")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.ThinkingDelta(it) }
-        delta?.get("reasoning")?.jsonPrimitive?.contentOrNull?.let { events += LlmStreamEvent.ThinkingDelta(it) }
-        delta?.get("tool_calls")?.jsonArray?.forEach { call ->
-            val c = call.jsonObject
-            val fn = c["function"]?.jsonObject
+        delta?.stringOrNull("content")?.let { events += LlmStreamEvent.TextDelta(it) }
+        delta?.stringOrNull("reasoning_content")?.let { events += LlmStreamEvent.ThinkingDelta(it) }
+        delta?.stringOrNull("reasoning")?.let { events += LlmStreamEvent.ThinkingDelta(it) }
+        delta?.arrayOrNull("tool_calls")?.forEach { call ->
+            val c = call.objOrNull() ?: return@forEach
+            val fn = c.objOrNull("function")
             events += LlmStreamEvent.ToolCallDelta(c.intOrNull("index") ?: 0, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
         }
-        val usage = obj["usage"]?.jsonObject?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
+        val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
         return Parsed(events, choice?.stringOrNull("finish_reason") != null, choice?.stringOrNull("finish_reason"), usage)
     }
 
     private fun parseAnthropic(target: ResolvedExecutionTarget, event: String?, root: JsonElement, toolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
-        val obj = root.jsonObject
+        val obj = root.objOrNull() ?: return Parsed(emptyList())
         val type = event ?: obj.stringOrNull("type")
         return when (type) {
             "content_block_start" -> {
                 val index = obj.intOrNull("index") ?: return Parsed(emptyList())
-                val block = obj["content_block"]?.jsonObject ?: return Parsed(emptyList())
+                val block = obj.objOrNull("content_block") ?: return Parsed(emptyList())
                 if (block.stringOrNull("type") != "tool_use") return Parsed(emptyList())
                 val tool = AnthropicToolBlock(block.stringOrNull("id"), block.stringOrNull("name"))
                 toolBlocks[index] = tool
                 Parsed(listOf(LlmStreamEvent.ToolCallDelta(index, tool.id, tool.name, "")))
             }
             "content_block_delta" -> {
-                val delta = obj["delta"]?.jsonObject ?: return Parsed(emptyList())
+                val delta = obj.objOrNull("delta") ?: return Parsed(emptyList())
                 when (delta.stringOrNull("type")) {
                     "text_delta" -> Parsed(listOf(LlmStreamEvent.TextDelta(delta.stringOrNull("text").orEmpty())))
                     "thinking_delta" -> Parsed(listOf(LlmStreamEvent.ThinkingDelta(delta.stringOrNull("thinking").orEmpty())))
@@ -417,27 +422,28 @@ class OkHttpLlmClient(
                 }
             }
             "message_delta" -> {
-                val delta = obj["delta"]?.jsonObject
-                val usage = obj["usage"]?.jsonObject?.let { TokenUsage(null, it.intOrNull("output_tokens"), null) }
+                val delta = obj.objOrNull("delta")
+                val usage = obj.objOrNull("usage")?.let { TokenUsage(null, it.intOrNull("output_tokens"), null) }
                 Parsed(emptyList(), true, delta?.stringOrNull("stop_reason"), usage)
             }
             "message_stop" -> Parsed(emptyList(), true)
-            "message_start" -> Parsed(emptyList(), false, usage = obj["message"]?.jsonObject?.get("usage")?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), null, null) })
-            "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Anthropic returned an error", false)))
+            "message_start" -> Parsed(emptyList(), false, usage = obj.objOrNull("message")?.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), null, null) })
+            "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)))
             else -> Parsed(emptyList())
         }
     }
 
     private fun parseGemini(target: ResolvedExecutionTarget, root: JsonElement): Parsed {
-        val obj = root.jsonObject
+        val obj = root.objOrNull() ?: return Parsed(emptyList())
         val events = ArrayList<LlmStreamEvent>()
-        obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray?.forEach { part ->
-            val p = part.jsonObject
-            p.stringOrNull("text")?.let { text -> if (p["thought"]?.jsonPrimitive?.booleanOrNull == true) events += LlmStreamEvent.ThinkingDelta(text) else events += LlmStreamEvent.TextDelta(text) }
-            p["functionCall"]?.jsonObject?.let { fn -> events += LlmStreamEvent.ToolCallDelta(0, fn.stringOrNull("id"), fn.stringOrNull("name"), fn["args"]?.toString().orEmpty()) }
+        val candidate = obj.arrayOrNull("candidates")?.firstOrNull().objOrNull()
+        candidate?.objOrNull("content")?.arrayOrNull("parts")?.forEach { part ->
+            val p = part.objOrNull() ?: return@forEach
+            p.stringOrNull("text")?.let { text -> if (p.boolOrNull("thought") == true) events += LlmStreamEvent.ThinkingDelta(text) else events += LlmStreamEvent.TextDelta(text) }
+            p.objOrNull("functionCall")?.let { fn -> events += LlmStreamEvent.ToolCallDelta(0, fn.stringOrNull("id"), fn.stringOrNull("name"), fn["args"]?.toString().orEmpty()) }
         }
-        val usage = obj["usageMetadata"]?.jsonObject?.let { TokenUsage(it.intOrNull("promptTokenCount"), it.intOrNull("candidatesTokenCount"), it.intOrNull("totalTokenCount")) }
-        val finish = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.stringOrNull("finishReason")
+        val usage = obj.objOrNull("usageMetadata")?.let { TokenUsage(it.intOrNull("promptTokenCount"), it.intOrNull("candidatesTokenCount"), it.intOrNull("totalTokenCount")) }
+        val finish = candidate?.stringOrNull("finishReason")
         return Parsed(events, finish != null, finish, usage)
     }
 
@@ -446,10 +452,10 @@ class OkHttpLlmClient(
         val request = Request.Builder().url(url).get().headers(headers(provider, apiKey, true)).build()
         clientForRouting().newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
-            val root = json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
-            val array = (root["data"] ?: root["models"])?.jsonArray ?: throw IllegalStateException("invalid models field")
+            val root = json.parseToJsonElement(response.body?.string().orEmpty()).objOrNull() ?: throw IllegalStateException("invalid models response")
+            val array = root.arrayOrNull("data") ?: root.arrayOrNull("models") ?: throw IllegalStateException("invalid models field")
             return array.map { item ->
-                val obj = item.jsonObject
+                val obj = item.objOrNull() ?: throw IllegalStateException("invalid model entry")
                 RemoteModelInfo(obj.stringOrNull("id") ?: throw IllegalStateException("invalid model id"), obj.stringOrNull("display_name") ?: obj.stringOrNull("id").orEmpty())
             }
         }
@@ -513,7 +519,8 @@ class OkHttpLlmClient(
 
     private fun openAiChatBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
         val messages = buildJsonArray { request.messages.forEach { message -> add(buildJsonObject {
-            put("role", message.role); message.name?.let { put("name", it) }
+            put("role", message.role)
+            sanitizeOpenAiName(message.name)?.let { put("name", it) }
             if (message.attachments.isEmpty()) put("content", message.content) else put("content", buildJsonArray {
                 if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
                 message.attachments.forEach { part -> add(attachmentJson(part, responses = false)) }
@@ -660,9 +667,34 @@ class OkHttpLlmClient(
     }
     private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is GoogleModels.HttpFailureException -> mapHttpFailure(error.statusCode, error.message); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = error.message ?: "Provider request failed") }
 
+    private fun formatProviderError(element: JsonElement): String {
+        val errorField = element.objOrNull()?.get("error")
+        val message = errorField.objOrNull()?.stringOrNull("message")
+            ?: (errorField as? JsonPrimitive)?.contentOrNull
+            ?: element.objOrNull()?.stringOrNull("message")
+        val detail = message?.takeIf { it.isNotBlank() } ?: element.toString()
+        return "Provider returned an error: ${detail.take(500)}"
+    }
+
+    private fun sanitizeOpenAiName(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (OPENAI_NAME_REGEX.matches(trimmed)) return trimmed
+        return trimmed.replace(INVALID_OPENAI_NAME_CHARS, "_").trim('_').take(64).takeIf { it.isNotEmpty() }
+    }
+
     private class HttpFailure(val status: Int, val body: String?) : IOException("HTTP $status")
-    companion object { private val JSON = "application/json".toMediaType() }
+    companion object {
+        private val JSON = "application/json".toMediaType()
+        private val OPENAI_NAME_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
+        private val INVALID_OPENAI_NAME_CHARS = Regex("[^a-zA-Z0-9_-]+")
+    }
 }
 
-private fun JsonObject.stringOrNull(name: String): String? = this[name]?.jsonPrimitive?.contentOrNull
-private fun JsonObject.intOrNull(name: String): Int? = this[name]?.jsonPrimitive?.intOrNull
+private fun JsonElement?.objOrNull(): JsonObject? = this as? JsonObject
+private fun JsonElement?.arrayOrNull(): JsonArray? = this as? JsonArray
+private fun JsonObject.objOrNull(name: String): JsonObject? = this[name] as? JsonObject
+private fun JsonObject.arrayOrNull(name: String): JsonArray? = this[name] as? JsonArray
+private fun JsonObject.stringOrNull(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.intOrNull(name: String): Int? = (this[name] as? JsonPrimitive)?.intOrNull
+private fun JsonObject.boolOrNull(name: String): Boolean? = (this[name] as? JsonPrimitive)?.booleanOrNull
+private fun JsonObject.hasNonNullError(): Boolean = this["error"]?.let { it !is JsonNull } == true
