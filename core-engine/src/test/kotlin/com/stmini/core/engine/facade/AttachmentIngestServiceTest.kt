@@ -51,8 +51,10 @@ class AttachmentIngestServiceTest {
         assertEquals(AttachmentKind.PDF, valid.value.kind)
         assertEquals("application/pdf", valid.value.mimeType)
         assertEquals(64L * 1024L * 1024L, lastLimit)
-        val bad = service.prepareAttachment(ByteArraySource.of("not pdf".toByteArray()), "bad.pdf") as DomainResult.Err
-        assertEquals("invalid_pdf", bad.error.code)
+        val empty = service.prepareAttachment(ByteArraySource.of(ByteArray(0)), "empty.pdf") as DomainResult.Err
+        assertEquals("invalid_pdf", empty.error.code)
+        val permissive = service.prepareAttachment(ByteArraySource.of("not pdf".toByteArray()), "relaxed.pdf") as DomainResult.Ok
+        assertEquals(AttachmentKind.PDF, permissive.value.kind)
         val tooLarge = object : BoundedByteSource {
             override suspend fun readAll() = error("must use readUpTo")
             override suspend fun readUpTo(maxBytes: Long): ByteArray? { lastLimit = maxBytes; return null }

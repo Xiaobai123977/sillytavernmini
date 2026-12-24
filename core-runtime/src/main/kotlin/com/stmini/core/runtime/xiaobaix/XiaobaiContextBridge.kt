@@ -13,7 +13,7 @@ import java.util.ArrayDeque
 
 /** Per-frame readiness and bounded FIFO delivery for XiaobaiX iframe context events. */
 class XiaobaiContextBridge(
-    private val maxPendingPerFrame: Int = 128,
+    private val maxPendingPerFrame: Int = 512,
     private val deliver: suspend (frameId: String, event: ContextEvent) -> Unit,
 ) {
     init { require(maxPendingPerFrame > 0) }
@@ -62,11 +62,12 @@ class XiaobaiContextBridge(
 
     /** Returns false when no frame is registered or the bounded queue is full. */
     suspend fun publish(frameId: String, scopeEpoch: Long, name: String, payload: Map<String, String> = emptyMap(), eventId: String? = null): Boolean {
-        require(name in EVENT_NAMES) { "Unsupported XiaobaiX context event '$name'" }
+        require(name.isNotBlank()) { "XiaobaiX context event name cannot be blank" }
         val key = Key(frameId, scopeEpoch)
         val drain = synchronized(lock) {
             val state = frames[key] ?: return false
-            if (!state.active || state.pending.size >= maxPendingPerFrame) return false
+            if (!state.active) return false
+            if (state.pending.size >= maxPendingPerFrame) state.pending.removeFirst()
             state.pending.addLast(ContextEvent(name, LinkedHashMap(payload), nextSequence++, eventId))
             if (!state.ready || state.recreating || state.draining) return@synchronized null
             state to startDrainLocked(key, state)

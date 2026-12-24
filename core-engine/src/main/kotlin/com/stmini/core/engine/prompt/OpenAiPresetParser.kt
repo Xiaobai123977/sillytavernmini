@@ -39,7 +39,7 @@ object OpenAiPresetParser {
         }
         val orders = root["prompt_order"]?.jsonArray.orEmpty()
         val preferred = characterId?.let { id -> orders.firstOrNull { it is JsonObject && it["character_id"]?.toString()?.trim('"') == id } }
-        val chosen = preferred ?: orders.firstOrNull { it is JsonObject && it["character_id"]?.jsonPrimitive?.contentOrNull in setOf("100001", "100000") }
+        val chosen = preferred ?: orders.firstOrNull { it is JsonObject && it["character_id"]?.jsonPrimitive?.contentOrNull in setOf("100001", "100000") } ?: orders.firstOrNull()
         val order = chosen?.jsonObject?.get("order")?.jsonArray.orEmpty().mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
             val id = obj.string("identifier") ?: return@mapNotNull null

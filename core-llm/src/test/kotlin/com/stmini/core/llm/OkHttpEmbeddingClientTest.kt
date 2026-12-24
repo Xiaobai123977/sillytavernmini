@@ -36,7 +36,6 @@ class OkHttpEmbeddingClientTest {
         store.values[configured.secretRef] = SecretMaterial.of("embedding-secret-123")
         return OkHttpEmbeddingClient(
             JvmAiConfigRepository(store, listOf(configured)), store, logs, http,
-            privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
         )
     }
 
@@ -79,15 +78,14 @@ class OkHttpEmbeddingClientTest {
     @Test fun anthropicIsExplicitlyUnsupported() = runBlocking {
         val configured = provider("anthropic-provider", server.url("/").toString(), ProviderKind.ANTHROPIC)
         store.values[configured.secretRef] = SecretMaterial.of("key")
-        val result = OkHttpEmbeddingClient(JvmAiConfigRepository(store, listOf(configured)), store, logs,
-            privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))).embed(listOf("a"), identity)
+        val result = OkHttpEmbeddingClient(JvmAiConfigRepository(store, listOf(configured)), store, logs).embed(listOf("a"), identity)
         assertEquals(LlmErrorCode.UNSUPPORTED_WIRE_MODE, ((result as DomainResult.Err).error as DomainError.LlmFailure).llmCode)
         assertEquals(0, server.requestCount)
     }
 
     @Test fun invalidDimensionsCountNanAndEmptyVectorsAreCleanErrors() = runBlocking {
         val payloads = listOf(
-            """{"data":[{"index":0,"embedding":[1]}]}""",
+            """{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]}]}""",
             """{"data":[{"index":0,"embedding":[1,2]}]}""",
             """{"data":[{"index":0,"embedding":[1,"NaN"]}]}""",
             """{"data":[{"index":0,"embedding":[]}]}""",

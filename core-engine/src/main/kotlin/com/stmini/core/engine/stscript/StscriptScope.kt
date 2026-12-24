@@ -8,7 +8,6 @@ class StscriptScope(val parent: StscriptScope? = null) {
 
     fun let(name: String, value: String) {
         require(name.isNotBlank()) { "Variable name cannot be blank" }
-        if (values.containsKey(name)) throw IllegalStateException("Variable already exists: $name")
         values[name] = value
     }
 

@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
             val state by holder.bootstrapState.collectAsState()
             StminiTheme {
                 when(val current=state) {
-                    AppBootstrapState.Loading -> BootstrapMessage("正在安全初始化…")
+                    AppBootstrapState.Loading -> BootstrapMessage("正在初始化…")
                     is AppBootstrapState.Failed -> BootstrapMessage("启动失败\n${current.error::class.java.simpleName}: ${current.error.message ?: current.error.cause?.message.orEmpty()}")
                     is AppBootstrapState.Ready -> StminiNavGraph(current.container)
                 }

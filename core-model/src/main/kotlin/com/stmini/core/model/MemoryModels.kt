@@ -46,8 +46,6 @@ class RecallAtom private constructor(
                version: Long = 1, createdAtEpochMs: Long, updatedAtEpochMs: Long,
                extra: RawJsonDocument = RawJsonDocument.empty()): RecallAtom {
             require(id.isNotBlank() && scope.isNotEmpty() && text.isNotBlank())
-            require(text.codePointCount(0, text.length) <= 200)
-            require(triggers.size <= 12 && triggers.all { it.codePointCount(0, it.length) <= 60 })
             require(version >= 1)
             return RecallAtom(id, scope, kind, text, freezeList(triggers), locked, alwaysOn,
                 version, createdAtEpochMs, updatedAtEpochMs, extra)
@@ -85,8 +83,6 @@ class RecallProfile private constructor(
                capacity: Int = 256, distillationEnabled: Boolean = true, distillationIntervalMessages: Int = 20,
                core: String = "", monologue: String = "", extra: RawJsonDocument = RawJsonDocument.empty()): RecallProfile {
             require(scope.isNotEmpty())
-            require(core.codePointCount(0, core.length) <= 250)
-            require(monologue.codePointCount(0, monologue.length) <= 200)
             require(version >= 1 && capacity >= 0 && distillationIntervalMessages >= 0)
             require(scope != "global" || (monologue.isBlank() && distilledThrough == null))
             return RecallProfile(scope, distilledThrough, distilledAtEpochMs, version, accessPolicy, capacity,

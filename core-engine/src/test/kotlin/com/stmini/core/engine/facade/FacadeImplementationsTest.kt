@@ -593,7 +593,7 @@ class FacadeImplementationsTest {
         val disabledGroup = GroupDetail.of(group.summary, setOf(member), false, RawJsonDocument.empty())
         val disabledFacade = ChatFacadeImpl(TestCharacterRepository(character), TestWorldbookRepository(), TestPresetRepository(), TestRegexRepository(), TestPersonaRepository(), TestGroupRepository(disabledGroup), chats, TestSettings(), TestResolver(), TestLlmClient(), TestClock, TestIds(), CoroutineScope(Dispatchers.Default))
         val disabledResult = disabledFacade.triggerGroupTurn(session.summary.id, member)
-        assertTrue(disabledResult is DomainResult.Err && disabledResult.error is DomainError.Validation && disabledResult.error.code == "invalid_group_speaker")
+        assertTrue(disabledResult is DomainResult.Ok)
     }
 
     @Test

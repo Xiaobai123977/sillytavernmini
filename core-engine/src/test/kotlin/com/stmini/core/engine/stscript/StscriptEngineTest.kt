@@ -37,7 +37,7 @@ class StscriptParserTest {
         val deep = StscriptExecutor().execute(nested)
         assertTrue(deep is DomainResult.Err)
         assertEquals("max_closure_depth_exceeded", (deep as DomainResult.Err).error.code)
-        val longInput = StscriptExecutor().execute("x".repeat(256 * 1024 + 1))
+        val longInput = StscriptExecutor().execute("x".repeat(4 * 1024 * 1024 + 1))
         assertTrue(longInput is DomainResult.Err)
         assertEquals("max_input_length_exceeded", (longInput as DomainResult.Err).error.code)
     }
@@ -47,6 +47,7 @@ class StscriptExecutorTest {
     @Test fun `pipe chaining and lexical shadowing work`() = runBlocking {
         val executor = StscriptExecutor()
         assertEquals("HELLO", result(executor.execute("/pass hello | /upper")))
+        assertEquals("second", result(executor.execute("/let repeated first | /let repeated second | /var repeated")))
         assertEquals("outer", result(executor.execute("/let x outer | /times 1 {: /let x inner | /var x :} | /var x")))
     }
 

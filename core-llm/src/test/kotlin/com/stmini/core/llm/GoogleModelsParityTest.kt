@@ -17,7 +17,7 @@ class GoogleModelsParityTest {
     @AfterEach fun tearDown() { server.shutdown() }
 
     private fun llmClient(repo: AiConfigRepository) = OkHttpLlmClient(
-        repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+        repo, store,
     )
 
     @Test fun fetchesEveryPageAndOnlyGenerateContentModels() = runBlocking {
@@ -52,9 +52,9 @@ class GoogleModelsParityTest {
         val repo = JvmAiConfigRepository(store, listOf(p))
         val first = llmClient(repo).fetchModels(p.id)
         assertTrue(first is DomainResult.Err)
-        server.enqueue(MockResponse().setBody("""{"models":[{"supportedGenerationMethods":["generateContent"]}]}"""))
-        val second = llmClient(repo).fetchModels(p.id)
-        assertTrue(second is DomainResult.Err)
+        server.enqueue(MockResponse().setBody("""{"models":[{"supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}"""))
+        val second = llmClient(repo).fetchModels(p.id) as DomainResult.Ok
+        assertEquals(listOf("gemini-2.5-flash"), second.value.map { it.id })
         server.enqueue(MockResponse().setBody("not-json"))
         val malformed = llmClient(repo).fetchModels(p.id)
         assertTrue(malformed is DomainResult.Err)
@@ -63,10 +63,9 @@ class GoogleModelsParityTest {
     @Test fun rejectsNumericAndBooleanModelNames() = runBlocking {
         val url = server.url("/v1beta").toString()
         listOf("17", "true").forEach { name ->
-            server.enqueue(MockResponse().setBody("""{"models":[{"name":$name,"supportedGenerationMethods":["generateContent"]}]}"""))
-            val result = runCatching { GoogleModels.fetch(url, okhttp3.OkHttpClient()) }
-            assertTrue(result.isFailure, "Expected model name $name to be rejected")
-            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("name"))
+            server.enqueue(MockResponse().setBody("""{"models":[{"name":$name,"supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}"""))
+            val result = GoogleModels.fetch(url, okhttp3.OkHttpClient())
+            assertEquals(listOf("gemini-2.5-pro"), result.map { it.id })
         }
         assertEquals(2, server.requestCount)
     }

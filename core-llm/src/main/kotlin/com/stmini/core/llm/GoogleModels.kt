@@ -27,11 +27,9 @@ object GoogleModels {
                 val root = Json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
                 val models = root["models"]?.jsonArray ?: throw IllegalStateException("invalid models field")
                 models.forEach { item ->
-                    val obj = item.jsonObject
-                    if (obj["supportedGenerationMethods"]?.jsonArray?.any { it.jsonPrimitive.contentOrNull == "generateContent" } == true) {
-                        val nameElement = obj["name"]
-                        if (nameElement !is JsonPrimitive || !nameElement.isString) throw IllegalStateException("invalid name")
-                        val name = nameElement.content
+                    val obj = item as? JsonObject ?: return@forEach
+                    if ((obj["supportedGenerationMethods"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == "generateContent" } == true) {
+                        val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
                         result += RemoteModelInfo(name.removePrefix("models/"), name)
                     }
                 }

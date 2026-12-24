@@ -37,43 +37,42 @@ class MemoryGardener(private val ids: IdGenerator, private val clock: Clock) {
         val globalUpserts = mutableListOf<RecallAtom>()
         val globalDeletes = linkedSetOf<String>()
         for (element in changes) {
-            val change = element.jsonObject
-            val requestedId = change["id"]?.jsonPrimitive?.content ?: "new"
-            val old = if (requestedId == "new") null else byId[requestedId] ?: throw IllegalArgumentException("Unknown atom $requestedId")
-            if (old != null && !touched.add(old.id)) throw IllegalArgumentException("Duplicate atom ${old.id}")
-            if (old?.locked == true) throw IllegalArgumentException("Locked atom ${old.id} cannot be changed")
-            val target = change["scope"]?.jsonPrimitive?.content ?: old?.scope ?: scope
-            if (target != scope && !(allowGlobal && target == "global") || old != null && old.scope != target) throw IllegalArgumentException("Atom scope is not writable")
+            val change = element as? JsonObject ?: continue
+            val requestedId = change["id"]?.jsonPrimitive?.contentOrNull ?: "new"
+            val old = if (requestedId == "new") null else byId[requestedId]
+            if (old != null && !touched.add(old.id)) continue
+            if (old?.locked == true) continue
+            val target = change["scope"]?.jsonPrimitive?.contentOrNull ?: old?.scope ?: scope
+            if (target != scope && !(allowGlobal && target == "global") || old != null && old.scope != target) continue
             val deleting = change["delete"]?.jsonPrimitive?.booleanOrNull == true
             if (deleting) {
-                require(old != null)
+                if (old == null) continue
                 byId.remove(old.id)
                 if (target == "global") globalDeletes += old.id else deletes += old.id
                 continue
             }
-            val kind = change["kind"]?.jsonPrimitive?.content?.let { RecallKind.valueOf(it.uppercase()) } ?: old?.kind ?: RecallKind.FACT
-            val text = change["text"]?.jsonPrimitive?.content?.trim() ?: old?.text ?: throw IllegalArgumentException("New atom text missing")
-            val triggers = change["triggers"]?.jsonArray?.map { it.jsonPrimitive.content } ?: old?.triggers.orEmpty()
+            val kind = change["kind"]?.jsonPrimitive?.contentOrNull?.let { runCatching { RecallKind.valueOf(it.uppercase()) }.getOrNull() } ?: old?.kind ?: RecallKind.FACT
+            val text = change["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: old?.text ?: continue
+            val triggers = (change["triggers"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: old?.triggers.orEmpty()
             val atom = RecallAtom.of(old?.id ?: ids.nextId("memory"), target, kind, text, triggers, old?.locked ?: false,
                 change["alwaysOn"]?.jsonPrimitive?.booleanOrNull ?: old?.alwaysOn ?: false,
                 (old?.version ?: 0) + 1, old?.createdAtEpochMs ?: clock.nowEpochMs(), clock.nowEpochMs(), old?.extra ?: RawJsonDocument.empty())
+            if (target == scope && old == null && byId.values.count { it.scope == scope } >= profile.capacity) continue
+            if (target == "global" && old == null && byId.values.count { it.scope == "global" } >= (expectedGlobal?.capacity ?: 0)) continue
             byId[atom.id] = atom
             if (target == "global") globalUpserts += atom else upserts += atom
         }
-        val finalRoleCount = byId.values.count { it.scope == scope }
-        require(finalRoleCount <= profile.capacity) { "Role memory capacity exceeded" }
         val globalCapacity = expectedGlobal?.capacity ?: 0
-        if (globalUpserts.isNotEmpty() || globalDeletes.isNotEmpty()) require(allowGlobal && byId.values.count { it.scope == "global" } <= globalCapacity) { "Global memory capacity exceeded" }
         val now = clock.nowEpochMs()
         val nextProfile = RecallProfile.of(scope, checkpoint.upToMessageId, now, profile.version + 1, profile.accessPolicy, profile.capacity,
             profile.distillationEnabled, profile.distillationIntervalMessages,
-            root["core"]?.jsonPrimitive?.content ?: profile.core,
-            root["monologue"]?.jsonPrimitive?.content ?: profile.monologue, profile.extra)
+            root["core"]?.jsonPrimitive?.contentOrNull ?: profile.core,
+            root["monologue"]?.jsonPrimitive?.contentOrNull ?: profile.monologue, profile.extra)
         val nextGlobal = if (expectedGlobal != null && root["globalCore"] != null) RecallProfile.of("global", null, null, expectedGlobal.version + 1,
             expectedGlobal.accessPolicy, expectedGlobal.capacity, expectedGlobal.distillationEnabled, expectedGlobal.distillationIntervalMessages,
-            root.getValue("globalCore").jsonPrimitive.content, "", expectedGlobal.extra) else null
+            root["globalCore"]?.jsonPrimitive?.contentOrNull ?: expectedGlobal.core, "", expectedGlobal.extra) else null
         DomainResult.Ok(Distillation(nextProfile, upserts, deletes, nextGlobal, globalUpserts, globalDeletes, buildPrompt(scope, transcript, profile, existingAtoms, expectedGlobal, globalCapacity, globalAtoms)))
-    } catch (failure: Throwable) {
+    } catch (failure: Exception) {
         DomainResult.Err(DomainError.Validation("invalid_distillation", failure.message ?: "Invalid distillation response"))
     }
 

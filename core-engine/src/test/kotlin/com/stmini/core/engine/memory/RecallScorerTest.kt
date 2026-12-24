@@ -13,6 +13,11 @@ class RecallScorerTest {
         assertEquals(listOf("pin"), rows.map { it.atom.id })
     }
 
+    @Test fun `always on atom survives a zero character budget and blank query`() {
+        val rows = RecallScorer().rank("", listOf(atom("pin", "always", alwaysOn = true)), budgetChars = 0)
+        assertEquals(listOf("pin"), rows.map { it.atom.id })
+    }
+
     @Test fun `BASS CJK and Latin triggers use case insensitive substring matching`() {
         val cjk = atom("cjk", "喜欢猫咪", listOf("猫"))
         val latin = atom("latin", "The user likes tea", listOf("New York"))

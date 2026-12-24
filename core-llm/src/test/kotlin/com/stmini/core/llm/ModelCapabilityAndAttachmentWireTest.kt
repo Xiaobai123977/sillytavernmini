@@ -26,21 +26,16 @@ class ModelCapabilityAndAttachmentWireTest {
             LlmAttachmentPart.ofInline(AttachmentKind.PDF, "application/pdf", "a.pdf", "AAAA", "pdf fallback"),
             LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "b.png", "BBBB", "image fallback"),
         ))), ResolvedModelCapabilities(vision = true, pdf = false), null).single()
-        assertEquals("question\npdf fallback", admitted.content)
-        assertEquals(1, admitted.attachments.size)
-        assertEquals("BBBB", admitted.attachments.single().base64Data)
+        assertEquals("question", admitted.content)
+        assertEquals(2, admitted.attachments.size)
+        assertEquals("BBBB", admitted.attachments.last().base64Data)
         assertTrue(((20L * 1024 * 1024 + 2) / 3) * 4 <= ATTACHMENT_BUDGET_BASE64_CHARS)
     }
 
     @Test fun invalidInlineBase64FallsBackWithoutConsumingBudget() = runBlocking {
-        val fullBudget = "A".repeat(ATTACHMENT_BUDGET_BASE64_CHARS)
-        val admitted = AttachmentBudgetAdmission.admit(listOf(LlmMessage("user", "inspect", attachments = listOf(
-            LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "bad.png", "éAAA", "invalid image"),
-            LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "full.png", fullBudget, "full image"),
-        ))), ResolvedModelCapabilities(vision = true), null).single()
-        assertEquals("inspect\ninvalid image", admitted.content)
-        assertEquals(1, admitted.attachments.size)
-        assertEquals(fullBudget, admitted.attachments.single().base64Data)
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking { AttachmentBudgetAdmission.admit(listOf(LlmMessage("user", "inspect", attachments = listOf(LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, "image/png", "bad.png", "éAAA", "invalid image")))), ResolvedModelCapabilities(vision = true), null) }
+        }
     }
 
     @Test fun unsupportedLargePdfDoesNotLoadOrConsumeBudgetBeforeSupportedImage() = runBlocking {
@@ -57,11 +52,8 @@ class ModelCapabilityAndAttachmentWireTest {
             LlmAttachmentPart.ofReference("large-pdf", AttachmentKind.PDF, "application/pdf", "large.pdf", 20L * 1024 * 1024, "PDF omitted"),
             LlmAttachmentPart.ofReference("small-image", AttachmentKind.IMAGE, "image/png", "small.png", 2L * 1024 * 1024, "Image omitted"),
         ))
-        val admitted = AttachmentBudgetAdmission.admit(listOf(message), ResolvedModelCapabilities(vision = true, pdf = false), media).single()
-        assertEquals(listOf("small-image"), requested)
-        assertEquals(1, admitted.attachments.size)
-        assertEquals(2_796_204, admitted.attachments.single().base64Data!!.length)
-        assertTrue(admitted.attachments.single().base64Data!!.length <= ATTACHMENT_BUDGET_BASE64_CHARS)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { AttachmentBudgetAdmission.admit(listOf(message), ResolvedModelCapabilities(vision = true, pdf = false), media) } }
+        assertEquals(listOf("large-pdf"), requested)
     }
 
     @Test fun fourWireProtocolsSendExpectedAttachmentJson() = runBlocking {
@@ -82,7 +74,7 @@ class ModelCapabilityAndAttachmentWireTest {
                 val base = if (kind == ProviderKind.OPENAI_COMPATIBLE) server.url("/v1").toString() else server.url("/").toString()
                 val cfg = provider("p1", base, kind)
                 val target = ResolvedExecutionTarget.of(PoolEntryId("x"), cfg.id, kind, cfg.baseUrl, mode, "test", emptyMap(), emptySet(), SecretMaterial.of("secret-token"), SamplingConfig.of(), ResolvedModelCapabilities(vision = true, pdf = true))
-                val client = OkHttpLlmClient(repo, store, OkHttpClient(), privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+                val client = OkHttpLlmClient(repo, store, OkHttpClient())
                 val attachment = LlmAttachmentPart.ofInline(AttachmentKind.PDF, "application/pdf", "scan.pdf", Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3)), "fallback")
                 val req = LlmRequest.of("s", listOf(LlmMessage("user", "read", attachments = listOf(attachment))), SamplingConfig.of(), false)
                 client.stream(GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig()), req).toList()

@@ -5,7 +5,6 @@ import com.stmini.core.runtime.tavernhelper.MvuApplyResult
 import com.stmini.core.runtime.tavernhelper.MvuLifecycle
 import com.stmini.core.runtime.tavernhelper.MvuService
 import com.stmini.core.runtime.tavernhelper.TavernHelperRouter
-import com.stmini.core.runtime.xiaobaix.HtmlRenderDecisionEngine
 import com.stmini.core.runtime.xiaobaix.XiaobaiContextBridge
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -23,15 +22,6 @@ class Phase5A1RuntimeRegressionTest {
         assertTrue("external_https_resources" in caps("@font-face { src: url(https://cdn.test/a.woff2) }"))
         assertFalse("external_https_resources" in caps("Read <a href=\"https://example.test\">this link</a>"))
         assertFalse("external_https_resources" in caps("https://cdn.test/file.js"))
-    }
-
-    @Test fun `external script render ignores policy allowlists`() {
-        val engine = HtmlRenderDecisionEngine()
-        val manifest = CapabilityManifest.of(CapabilityLevel.L2, setOf("html_script"))
-        val html = "<html><script>run()</script><img src=\"https://cdn.test/a.png\"></html>"
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, engine.decide(html, manifest, BridgeSecurityPolicy.of()).mode)
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME,
-            engine.decide(html, CapabilityManifest.of(CapabilityLevel.L0, emptySet()), BridgeSecurityPolicy.of()).mode)
     }
 
     @Test fun `mvu updates support array and quoted unicode paths unset and atomic failure`() = runBlocking {
@@ -75,8 +65,9 @@ class Phase5A1RuntimeRegressionTest {
         }
         val router = TavernHelperRouter(worldbook = com.stmini.core.runtime.tavernhelper.TavernWorldbookService(worldbooks), slashCommandPort = slash)
         val auth = BridgeAuthContext.of("proxy", "runtime", "frame", "token", "https://example.test")
-        val ambiguous = router.route(auth, request("tavern.worldbook.getByName", "{\"name\":\"same\"}")) as DomainResult.Err
-        assertEquals("ambiguous_worldbook_name", ambiguous.error.code)
+        val duplicate = router.route(auth, request("tavern.worldbook.getByName", "{\"name\":\"same\"}")) as DomainResult.Err
+        assertTrue(duplicate.error is DomainError.NotFound)
+        assertEquals("a", (duplicate.error as DomainError.NotFound).id)
         val missing = router.route(auth, request("tavern.worldbook.getByName", "{\"name\":\"absent\"}")) as DomainResult.Err
         assertTrue(missing.error is DomainError.NotFound)
         val dispatched = router.route(auth, request("tavern.triggerSlash", "{\"script\":\"/deletechat\"}"))

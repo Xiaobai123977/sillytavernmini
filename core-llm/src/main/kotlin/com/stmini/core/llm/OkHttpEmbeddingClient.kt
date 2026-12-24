@@ -25,9 +25,8 @@ class OkHttpEmbeddingClient(
     private val requestLogRepository: RequestLogRepository,
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder().build(),
     private val clock: Clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() },
-    private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
 ) : EmbeddingClient {
-    private val httpClient = privateRequestFilter.clientBuilder(okHttpClient).build()
+    private val httpClient = okHttpClient
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun embed(texts: List<String>, identity: EmbeddingModelIdentity): DomainResult<EmbeddingBatch> {
@@ -36,8 +35,7 @@ class OkHttpEmbeddingClient(
             ?: return DomainResult.Err(DomainError.AuthOrConfig("provider_unavailable", "No enabled embedding provider is configured"))
         if (provider.kind == ProviderKind.ANTHROPIC) return failure(LlmErrorCode.UNSUPPORTED_WIRE_MODE, "Anthropic does not provide a native embeddings endpoint")
         val secret = secretStore.get(provider.secretRef)
-            ?: return DomainResult.Err(DomainError.AuthOrConfig("missing_api_key", "Provider has no API key"))
-        val apiKey = secret.unsafeReveal()
+        val apiKey = secret?.unsafeReveal().orEmpty()
         if (provider.kind == ProviderKind.OPENAI_COMPATIBLE) {
             return execute(provider, identity.modelTag, apiKey, openAiRequest(provider, identity.modelTag, texts, apiKey), identity, texts.size) { root ->
                 val data = root.jsonObject["data"] as? JsonArray ?: throw InvalidEmbeddingResponse("Missing embedding data")
@@ -88,7 +86,10 @@ class OkHttpEmbeddingClient(
                 val batch = try {
                     val vectors = parse(json.parseToJsonElement(response.body?.string().orEmpty()))
                     if (vectors.size != expectedCount) throw InvalidEmbeddingResponse("Embedding vector count does not match input count")
-                    EmbeddingBatch.of(identity, vectors.map { EmbeddingVector.of(it) })
+                    val dimensions = vectors.firstOrNull()?.size ?: throw InvalidEmbeddingResponse("Embedding response is empty")
+                    if (vectors.any { it.size != dimensions }) throw InvalidEmbeddingResponse("Embedding dimensions do not match")
+                    val actualIdentity = EmbeddingModelIdentity(identity.modelTag, identity.generation, dimensions)
+                    EmbeddingBatch.of(actualIdentity, vectors.map { EmbeddingVector.of(it) })
                 } catch (_: Throwable) {
                     errorCode = LlmErrorCode.INVALID_RESPONSE_FORMAT.name
                     return DomainResult.Err(DomainError.LlmFailure(LlmErrorCode.INVALID_RESPONSE_FORMAT, retryable = false, allowCredentialFailover = false, message = "Provider returned embeddings with invalid count, values, or dimensions"))
@@ -150,13 +151,13 @@ class OkHttpEmbeddingClient(
             })
         }.toString().toRequestBody(JSON)
         val url = endpoint(provider.baseUrl, "v1beta", "models/$model:batchEmbedContents")
-            .newBuilder().addQueryParameter("key", apiKey).build()
+            .newBuilder().apply { if (apiKey.isNotEmpty()) addQueryParameter("key", apiKey) }.build()
         return Request.Builder().url(url).post(body).headers(headers(provider, apiKey, ProviderKind.GEMINI)).build()
     }
 
     private fun headers(provider: AiProviderConfig, apiKey: String, kind: ProviderKind): Headers = Headers.Builder().apply {
         provider.defaultHeaders.forEach { (name, value) -> add(name, value) }
-        if (kind == ProviderKind.OPENAI_COMPATIBLE) add("Authorization", "Bearer $apiKey")
+        if (kind == ProviderKind.OPENAI_COMPATIBLE && apiKey.isNotEmpty()) add("Authorization", "Bearer $apiKey")
     }.build()
 
     private fun endpoint(base: String, version: String, path: String): HttpUrl {
@@ -185,9 +186,7 @@ class OkHttpEmbeddingClient(
     }
 
     private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) {
-        is PrivateRequestFilter.PrivateRequestBlockedException -> DomainError.LlmFailure(LlmErrorCode.PROXY_FAILED, retryable = false, allowCredentialFailover = false, message = "Provider request blocked by network policy")
-        is java.net.UnknownHostException -> DomainError.LlmFailure(LlmErrorCode.DNS_FAILED, retryable = true, allowCredentialFailover = false, message = "DNS lookup failed")
-        else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = "Provider embedding request failed")
+        else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = error.message ?: "Provider embedding request failed")
     }
 
     private fun invalid(message: String): DomainResult<EmbeddingBatch> = DomainResult.Err(DomainError.LlmFailure(LlmErrorCode.INVALID_RESPONSE_FORMAT, retryable = false, allowCredentialFailover = false, message = message))

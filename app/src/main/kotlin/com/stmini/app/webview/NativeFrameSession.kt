@@ -151,7 +151,7 @@ internal class NativeFrameSession(
         catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) {
             log("Bridge handler failed", failure)
-            errorResponse(id, BridgeResponseStatus.INTERNAL_ERROR, "Bridge handler failed")
+            errorResponse(id, BridgeResponseStatus.INTERNAL_ERROR, failure.message ?: "Bridge handler failed")
         }
     }
 
@@ -165,7 +165,7 @@ internal class NativeFrameSession(
 
 internal object WebViewBridgeWire {
     fun parse(raw: String?): JsonObject? {
-        if (raw == null || raw.length > 512 * 1024 || raw.toByteArray().size > 512 * 1024) return null
+        if (raw == null || raw.length > 16 * 1024 * 1024 || raw.toByteArray().size > 16 * 1024 * 1024) return null
         return try { Json.parseToJsonElement(raw) as? JsonObject }
         catch (_: SerializationException) { null }
     }

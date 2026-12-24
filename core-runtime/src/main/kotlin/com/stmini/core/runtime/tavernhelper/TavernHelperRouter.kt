@@ -110,8 +110,7 @@ class TavernHelperRouter(
             }
             val matches = summaries.filter { it.name == name }
             if (matches.isEmpty()) return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
-            if (matches.size > 1) return validation("ambiguous_worldbook_name", "More than one worldbook is named '$name'")
-            return service.readEntries(matches.single().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
+            return service.readEntries(matches.first().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
         }
         val id = params["worldbook_id"]?.jsonPrimitive?.contentOrNull?.let(::WorldbookId)
             ?: return validation("missing_worldbook_id", "worldbook_id is required")
@@ -194,12 +193,6 @@ class TavernHelperRouter(
         "swipe_id" to JsonPrimitive(message.swipeId), "swipes" to JsonArray(message.swipes.map(::JsonPrimitive)),
         "swipes_data" to JsonArray(message.swipesData.map { it.root }), "swipes_info" to JsonArray(message.swipesInfo.map { it.root }),
     ))
-
-    private fun commitJson(result: VariableCommitResult): JsonObject = when (result) {
-        is VariableCommitResult.Committed -> JsonObject(mapOf("revision" to JsonPrimitive(result.snapshot.revision), "scopeEpoch" to JsonPrimitive(result.snapshot.scopeEpoch), "data" to result.snapshot.data.root))
-        is VariableCommitResult.Conflict -> JsonObject(mapOf("conflict" to JsonPrimitive(true), "revision" to JsonPrimitive(result.current.revision), "data" to result.current.data.root))
-        is VariableCommitResult.ExpiredEpoch -> JsonObject(mapOf("expiredEpoch" to JsonPrimitive(true), "scopeEpoch" to JsonPrimitive(result.currentEpoch)))
-    }
 
     private suspend fun DomainResult<VariableCommitResult>.toCommitPayload(): DomainResult<RawJsonDocument> = when (this) {
         is DomainResult.Err -> this

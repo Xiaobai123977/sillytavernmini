@@ -17,7 +17,7 @@ class AttachmentIngestService(
         source: BoundedByteSource,
         fileName: String,
         mimeHint: String? = null,
-        maxDocumentChars: Int = 24_000,
+        maxDocumentChars: Int = 128_000,
     ): DomainResult<PendingUserAttachment> {
         return try {
             val normalizedMime = mimeHint?.substringBefore(';')?.trim()?.lowercase()
@@ -32,9 +32,9 @@ class AttachmentIngestService(
                 }
             } else if (normalizedMime == "application/pdf" || extension == "pdf") {
                 val bytes = source.readUpTo(MAX_PDF_BYTES)
-                    ?: return DomainResult.Err(DomainError.Validation("pdf_too_large", "PDF exceeds the 20 MiB attachment limit"))
-                if (bytes.isEmpty() || !bytes.copyOfRange(0, minOf(bytes.size, PDF_HEADER_SCAN_BYTES)).toString(Charsets.ISO_8859_1).contains("%PDF-")) {
-                    return DomainResult.Err(DomainError.Validation("invalid_pdf", "The selected file does not contain a valid PDF signature"))
+                    ?: return DomainResult.Err(DomainError.Validation("pdf_too_large", "PDF exceeds the 64 MiB attachment limit"))
+                if (bytes.isEmpty()) {
+                    return DomainResult.Err(DomainError.Validation("invalid_pdf", "The selected PDF file is empty"))
                 }
                 DomainResult.Ok(PendingUserAttachment.of(AttachmentKind.PDF, "application/pdf", fileName, bytes, fallbackText = "PDF attachment: $fileName"))
             } else {

@@ -34,7 +34,7 @@ class OkHttpLlmClientTest {
         store.values[configured.secretRef] = SecretMaterial.of("test-api-key")
         val repo = JvmAiConfigRepository(store, listOf(configured), listOf(pool()))
         val target = ResolvedExecutionTarget.of(PoolEntryId("pool1"), configured.id, kind, configured.baseUrl, mode, "model", configured.defaultHeaders, configured.additionalSensitiveHeaderNames, SecretMaterial.of("test-api-key"), SamplingConfig.of(maxOutputTokens = 50))
-        return OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))) to GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 3))
+        return OkHttpLlmClient(repo, store) to GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 3))
     }
 
     private fun request(stream: Boolean = true) = LlmRequest.of("session", listOf(LlmMessage("user", "hello")), SamplingConfig.of(), stream)
@@ -204,7 +204,7 @@ class OkHttpLlmClientTest {
             store.values[p1.secretRef] = SecretMaterial.of("key1"); store.values[p2.secretRef] = SecretMaterial.of("key2")
             val repo = JvmAiConfigRepository(store, listOf(p1, p2), listOf(pool("a", "p1"), pool("b", "p2")))
             val targets = listOf(p1 to "a", p2 to "b").map { (p, id) -> ResolvedExecutionTarget.of(PoolEntryId(id), p.id, p.kind, p.baseUrl, p.apiWireMode, "model", emptyMap(), emptySet(), store.values[p.secretRef]!!, SamplingConfig.of()) }
-            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
+            val events = OkHttpLlmClient(repo, store).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
             assertTrue(events.contains(LlmStreamEvent.TextDelta("ok")))
             assertEquals(2, first.requestCount + second.requestCount)
         } finally { first.shutdown() }
@@ -230,7 +230,7 @@ class OkHttpLlmClientTest {
                 LlmMessage("system", "Second system"), LlmMessage("system", "Third system"),
                 LlmMessage("user", "Question two"), LlmMessage("assistant", "Prior answer"),
             )
-            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+            val events = OkHttpLlmClient(repo, store)
                 .stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), LlmRequest.of("session", cleanMessages, SamplingConfig.of(), true)).toList()
             assertTrue(events.contains(LlmStreamEvent.TextDelta("ok")))
             val anthropicBody = Json.parseToJsonElement(anthropic.takeRequest().body.readUtf8()).jsonObject
@@ -256,7 +256,7 @@ class OkHttpLlmClientTest {
             store.values[p1.secretRef] = SecretMaterial.of("key1"); store.values[p2.secretRef] = SecretMaterial.of("key2")
             val repo = JvmAiConfigRepository(store, listOf(p1, p2), listOf(pool("a", "p1"), pool("b", "p2")))
             val targets = listOf(p1 to "a", p2 to "b").map { (p, id) -> ResolvedExecutionTarget.of(PoolEntryId(id), p.id, p.kind, p.baseUrl, p.apiWireMode, "model", emptyMap(), emptySet(), store.values[p.secretRef]!!, SamplingConfig.of()) }
-            val events = OkHttpLlmClient(repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false))).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
+            val events = OkHttpLlmClient(repo, store).stream(GenerationPlan.of(PlanStatus.READY, targets, AiRoutingConfig(maxFailoverAttempts = 3)), request()).toList()
             assertTrue(events.contains(LlmStreamEvent.TextDelta("partial")))
             assertTrue(events.any { it is LlmStreamEvent.Failed && it.error.llmCode == LlmErrorCode.INCOMPLETE_STREAM })
             assertEquals(0, server.requestCount)
@@ -277,7 +277,7 @@ class OkHttpLlmClientTest {
             }
         }).build()
         val result = OkHttpLlmClient(
-            repo, store, monitoredClient, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+            repo, store, monitoredClient,
         ).runDiagnostics(p.id)
 
         val report = (result as DomainResult.Ok).value
@@ -299,7 +299,7 @@ class OkHttpLlmClientTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody("invalid request"))
 
         val result = OkHttpLlmClient(
-            repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+            repo, store,
         ).runDiagnostics(p.id, "chosen-model")
 
         val report = (result as DomainResult.Ok).value
@@ -317,7 +317,7 @@ class OkHttpLlmClientTest {
         server.enqueue(MockResponse().setBody("""{"data":[]}"""))
 
         val report = (OkHttpLlmClient(
-            repo, store, privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)),
+            repo, store,
         ).runDiagnostics(p.id) as DomainResult.Ok).value
 
         val probe = report.steps.single { it.step == "generation_probe" }

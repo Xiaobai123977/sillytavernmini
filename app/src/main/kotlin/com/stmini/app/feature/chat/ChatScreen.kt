@@ -72,7 +72,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             Button(onClick = { scope.launch { active?.summary?.id?.let { id -> when (val result = vm.preview(id, input)) { is DomainResult.Ok -> preview = "估算 Token ${result.value.estimatedTokens}"; is DomainResult.Err -> error = result.error.message } } } }) { Text("预览提示") }
             Button(onClick = { scope.launch { active?.summary?.id?.let { vm.distill(it) } } }) { Text("蒸馏记忆") }
             Button(onClick = { scope.launch { active?.summary?.id?.let { vm.cancel(it) } } }) { Text("取消生成") }
-            Button(onClick = { scope.launch { container.webViewHostCoordinator.requestRebuild("chat_session_switch") } }) { Text("重建沙箱") }
+            Button(onClick = { scope.launch { container.webViewHostCoordinator.requestRebuild("chat_session_switch") } }) { Text("重建卡片宿主") }
             Text(preview)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -86,7 +86,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                     if (open) Row {
                         if (message.role == "assistant" || message.role == "character") TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.toggleSpeech(it, message) } } }) { Text(if (speechState.messageId == message.id && (speechState.playing || speechState.loading)) "停止朗读" else "朗读") }
                         TextButton(onClick = { editedText = message.text; editing = true }) { Text("编辑") }
-                        TextButton(onClick = { vm.render(WebViewRenderRequest("message_${message.id.value.take(48).replace(Regex("[^A-Za-z0-9_-]"), "_")}", message.text, message.speakerName, chatId = active?.summary?.id, messageId = message.id, swipeIndex = message.activeSwipeIndex)) }) { Text("沙箱渲染") }
+                        TextButton(onClick = { vm.render(WebViewRenderRequest("message_${message.id.value}", message.text, message.speakerName, chatId = active?.summary?.id, messageId = message.id, swipeIndex = message.activeSwipeIndex)) }) { Text("渲染卡片") }
                         TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.regenerate(it, message.id) } } }) { Text("重生成") }
                         TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.fork(it, message.id) } } }) { Text("分支") }
                         TextButton(onClick = { scope.launch { active?.summary?.id?.let { vm.deleteMessage(it, message.id) } } }) { Text("删除") }

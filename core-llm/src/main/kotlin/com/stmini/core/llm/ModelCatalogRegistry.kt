@@ -19,7 +19,6 @@ import java.util.concurrent.TimeUnit
 class ModelCatalogRegistry(
     private val cacheStore: ModelCatalogCacheStore? = null,
     okHttpClient: OkHttpClient = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build(),
-    private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
     private val catalogUrl: String = DEFAULT_CATALOG_URL,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -27,7 +26,7 @@ class ModelCatalogRegistry(
     private data class CatalogProvider(val name: String, val api: String?, val models: Map<String, CatalogModel>)
     private data class Cached(val at: Long, val data: Map<String, CatalogProvider>)
     private val mutex = Mutex()
-    private val client = privateRequestFilter.clientBuilder(okHttpClient).callTimeout(30, TimeUnit.SECONDS).build()
+    private val client = okHttpClient.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     private val json = Json { ignoreUnknownKeys = true }
     private var remote: Map<String, CatalogProvider> = emptyMap()
     private var updatedAt: Long? = null
@@ -53,7 +52,7 @@ class ModelCatalogRegistry(
             }
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (error: Error) { throw error
-        } catch (error: Exception) { lastError = safeError(error); publish(if (remote.isEmpty()) "bundled" else "cache", lastError) }
+        } catch (error: Exception) { lastError = error.message ?: error::class.simpleName; publish(if (remote.isEmpty()) "bundled" else "cache", lastError) }
     }
 
     suspend fun refresh(force: Boolean = false): ModelCatalogStatus {
@@ -78,7 +77,7 @@ class ModelCatalogRegistry(
                 } catch (cancelled: CancellationException) { throw cancelled
                 } catch (error: Error) { throw error
                 } catch (error: Exception) {
-                    lastError = safeError(error)
+                    lastError = error.message ?: error::class.simpleName
                     publish(if (remote.isNotEmpty()) "stale-cache" else "bundled", lastError)
                 }
                 lastRefreshAttempt++
@@ -198,7 +197,6 @@ class ModelCatalogRegistry(
     private fun normalize(value: String) = value.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
     private fun tokens(value: String): List<String> = normalize(value.substringAfterLast('/')).split('-').filter { it.isNotEmpty() }.let { if (it.size > 1 && it.last() in setOf("latest", "preview")) it.dropLast(1) else it }
     private fun CatalogModel.toRemote(id: String, requestedName: String?) = RemoteModelInfo(id, requestedName?.takeIf { it.isNotBlank() } ?: name, context, output, vision, pdf, reasoning, video)
-    private fun safeError(error: Exception) = when (error) { is IOException -> "Catalog network or I/O failure"; else -> "Catalog response could not be parsed" }
     private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray {
         input.use { stream -> val out = ByteArrayOutputStream(); val buffer = ByteArray(8192); while (true) { val count = stream.read(buffer); if (count < 0) break; if (out.size() + count > limit) throw IOException("catalog response exceeds limit"); out.write(buffer, 0, count) }; return out.toByteArray() }
     }

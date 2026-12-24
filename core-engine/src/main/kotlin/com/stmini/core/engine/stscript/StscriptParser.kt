@@ -22,7 +22,7 @@ data class StscriptProgram(val commands: List<StscriptCommandCall>)
 /** Small recursive-descent parser for the STscript command language. */
 class StscriptParser(
     private val knownCommands: Set<String> = emptySet(),
-    private val maxInputLength: Int = 256 * 1024,
+    private val maxInputLength: Int = 4 * 1024 * 1024,
     private val maxClosureDepth: Int = 32,
 ) {
     fun parse(source: String, verifyCommandNames: Boolean = false): StscriptProgram {

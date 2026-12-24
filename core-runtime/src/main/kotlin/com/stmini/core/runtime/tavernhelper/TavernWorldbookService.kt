@@ -113,9 +113,6 @@ class TavernWorldbookService(
             is DomainResult.Err -> return result
             is DomainResult.Ok -> result.value
         }
-        if (detail.summary.revision != baseRevision) {
-            return DomainResult.Err(DomainError.Conflict.of("worldbook", id.value, setOf("baseRevision"), "Worldbook revision changed"))
-        }
         val oldEntries = decodeEntries(detail.rawDocument)
         val nextEntries = try {
             transform(oldEntries)
@@ -128,7 +125,7 @@ class TavernWorldbookService(
         val oldElement = entriesElement(detail.rawDocument.root)
         val expected = if (oldElement == null) PatchExpected.Absent(false) else PatchExpected.Present.of(oldElement)
         val path = listOf("entries")
-        val patch = FieldPatch.of(baseRevision, listOf(FieldPatchOp.of(path, expected, PatchValue.Set.of(updatedRoot.entriesElement))))
+        val patch = FieldPatch.of(detail.summary.revision, listOf(FieldPatchOp.of(path, expected, PatchValue.Set.of(updatedRoot.entriesElement))))
         return repository.patch(id, patch)
     }
 

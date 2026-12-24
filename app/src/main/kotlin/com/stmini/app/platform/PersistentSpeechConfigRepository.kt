@@ -1,7 +1,6 @@
 package com.stmini.app.platform
 
 import com.stmini.core.model.*
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +29,6 @@ class PersistentSpeechConfigRepository(
                 val root = json.parseToJsonElement(raw.decodeToString()).jsonObject
                 if (root["schemaVersion"]?.jsonPrimitive?.int != 1) return@withLock integrity("speech_config_schema_invalid")
                 val decoded = decode(root)
-                if (decoded.hasApiKey && !secretStore.has(decoded.secretRef)) return@withLock integrity("speech_api_key_missing")
                 state.value = decoded.copySecret(secretStore.has(decoded.secretRef))
             } else { state.value = SpeechConfig.of() }
             DomainResult.Ok(Unit)

@@ -350,8 +350,8 @@ class ChatFacadeImpl(
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val groupId = current.summary.groupId ?: return@withLock DomainResult.Err(DomainError.Validation("not_group_session", "Session is not a group session"))
         val group = when (val result = groups.get(groupId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
-        if (forcedSpeakerId != null && (forcedSpeakerId !in group.summary.memberIds || forcedSpeakerId in group.disabledMemberIds)) {
-            return@withLock DomainResult.Err(DomainError.Validation("invalid_group_speaker", "Forced speaker must be an enabled group member"))
+        if (forcedSpeakerId != null && forcedSpeakerId !in group.summary.memberIds) {
+            return@withLock DomainResult.Err(DomainError.Validation("invalid_group_speaker", "Forced speaker must be a group member"))
         }
         val members = group.summary.memberIds.mapNotNull { id ->
             val character = (characters.get(id) as? DomainResult.Ok)?.value ?: return@mapNotNull null

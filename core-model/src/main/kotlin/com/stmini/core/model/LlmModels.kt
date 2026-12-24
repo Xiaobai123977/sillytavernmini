@@ -1,6 +1,6 @@
 package com.stmini.core.model
 
-class SecretMaterial private constructor(private val raw:String) { fun unsafeReveal()=raw; override fun toString()="[REDACTED]"; companion object { fun of(raw:String):SecretMaterial { require(raw.isNotEmpty()); return SecretMaterial(raw) } } }
+class SecretMaterial private constructor(private val raw:String) { fun unsafeReveal()=raw; override fun toString()="[REDACTED]"; companion object { fun of(raw:String):SecretMaterial = SecretMaterial(raw) } }
 sealed interface SecretUpdate { data object Keep:SecretUpdate; data class Set(val secret:SecretMaterial):SecretUpdate; data object Clear:SecretUpdate }
 enum class ProviderKind { OPENAI_COMPATIBLE, ANTHROPIC, GEMINI }
 enum class OpenAiWireMode { CHAT_COMPLETIONS, RESPONSES }

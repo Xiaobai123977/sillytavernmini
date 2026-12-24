@@ -39,7 +39,7 @@ class RecallScorer(
             }
             val triggered = atom.triggers.any { triggerMatches(queryText, it.trim().lowercase()) }
             val exact = terms.isNotEmpty() && tf.size == terms.size && terms.containsAll(tf.keys)
-            if (!triggered && !exact && evidence < 2) null else {
+            if (!triggered && !exact && evidence < 1) null else {
                 val weighted = if (triggered) (score + 1.0) * triggerBoost else score
                 if (weighted < minScore) null else ScoredRecall(atom, weighted)
             }
@@ -48,8 +48,9 @@ class RecallScorer(
     }
 
     fun rank(query: String, atoms: Iterable<RecallAtom>, vectors: Map<String, Double> = emptyMap(), topK: Int = 8, budgetChars: Int = 1000): List<ScoredRecall> {
-        if (topK <= 0 || budgetChars <= 0 || query.isBlank()) return emptyList()
+        if (topK <= 0) return emptyList()
         val source = atoms.toList()
+        val alwaysOn = source.filter { it.alwaysOn }.sortedBy { it.id }
         val lexical = lexical(query, source.filterNot { it.alwaysOn }, null)
         val eligibleVectors = vectors.filterValues { it >= minCosine }.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
         val lexRanks = lexical.mapIndexed { index, row -> row.atom.id to index + 1 }.toMap()
@@ -66,12 +67,13 @@ class RecallScorer(
         }.sortedWith(compareByDescending<ScoredRecall> { it.fusedScore }.thenBy { it.atom.id })
         val selected = mutableListOf<ScoredRecall>()
         var remaining = budgetChars
-        for (always in source.filter { it.alwaysOn }.sortedBy { it.id }) {
-            if (always.text.length <= remaining && selected.size < topK) {
+        for (always in alwaysOn) {
+            if (selected.size < topK) {
                 selected += ScoredRecall(always, Double.POSITIVE_INFINITY, fusedScore = Double.POSITIVE_INFINITY)
-                remaining -= always.text.length
+                remaining = (remaining - always.text.length).coerceAtLeast(0)
             }
         }
+        if (query.isBlank() || budgetChars <= 0) return selected
         for (row in candidates) {
             if (row.atom.alwaysOn || selected.size >= topK) continue
             if (row.atom.text.length <= remaining) {

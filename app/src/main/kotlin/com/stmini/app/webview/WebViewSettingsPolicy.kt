@@ -10,7 +10,7 @@ internal data class WebViewSettingsPolicy(
     val allowUniversalAccessFromFileURLs: Boolean = false,
     val mixedContentMode: Int = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW,
     val javaScriptCanOpenWindowsAutomatically: Boolean = true,
-    val supportMultipleWindows: Boolean = true,
+    val supportMultipleWindows: Boolean = false,
     val blockNetworkLoads: Boolean = false,
 ) {
     @SuppressLint("SetJavaScriptEnabled")

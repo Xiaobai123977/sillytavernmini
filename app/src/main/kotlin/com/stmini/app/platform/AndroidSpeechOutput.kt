@@ -110,13 +110,13 @@ class AndroidSpeechOutput(context: Context) : SpeechOutputAdapter {
         val engine = engine()
         suspendCancellableCoroutine<Unit> { continuation ->
             val utteranceId = UUID.randomUUID().toString()
-            engine.setSpeechRate((speed.coerceIn(0.25, 4.0) / 2.0).toFloat().coerceIn(0.5f, 2.0f))
+            engine.setSpeechRate(speed.toFloat().coerceIn(0.25f, 4.0f))
             if (voice.isNotBlank()) engine.voices?.firstOrNull { it.name == voice }?.let { engine.voice = it }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) = Unit
                 override fun onDone(id: String?) { if (id == utteranceId && continuation.isActive) continuation.resume(Unit) }
                 @Deprecated("Deprecated in Java") override fun onError(id: String?) { fail(id) }
-                override fun onError(id: String?, errorCode: Int) { fail(id) }
+                override fun onError(id: String?, errorCode: Int) { fail(id, IllegalStateException("System speech failed (TTS error $errorCode)")) }
                 override fun onStop(id: String?, interrupted: Boolean) { fail(id, CancellationException("Speech stopped")) }
                 private fun fail(id: String?, cause: Throwable = IllegalStateException("System speech failed")) { if (id == utteranceId && continuation.isActive) continuation.resumeWithException(cause) }
             })

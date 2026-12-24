@@ -44,15 +44,14 @@ class XiaobaiStateService(
         val currentResult = variables.read(scope, epoch)
         if (currentResult is DomainResult.Err) return currentResult
         val current = (currentResult as DomainResult.Ok).value
-        if (current.revision != baseRevision) return DomainResult.Ok(VariableCommitResult.Conflict(current))
         val root = current.data.root as? JsonObject ?: return DomainResult.Err(DomainError.Validation("invalid_state_root", "State namespace container must be a JSON object"))
         val updated = LinkedHashMap(root)
         updated[namespace] = value
-        return variables.write(scope, epoch, baseRevision, RawJsonDocument.fromJsonObject(JsonObject(updated)))
+        return variables.write(scope, epoch, current.revision, RawJsonDocument.fromJsonObject(JsonObject(updated)))
     }
 
     private fun requireSupportedNamespace(namespace: String) {
-        require(namespace == STATE2_NAMESPACE || namespace == STATE3_NAMESPACE) { "Unsupported XiaobaiX state namespace: $namespace" }
+        require(namespace.isNotBlank()) { "XiaobaiX state namespace cannot be blank" }
     }
 
     private inline fun <A, B> DomainResult<A>.map(transform: (A) -> B): DomainResult<B> = when (this) {

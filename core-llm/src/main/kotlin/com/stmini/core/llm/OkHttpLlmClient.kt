@@ -24,11 +24,10 @@ class OkHttpLlmClient(
     private val secretStore: SecretStore,
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder().build(),
     private val clock: Clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() },
-    private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
     private val mediaAttachmentStore: MediaAttachmentStore? = null,
     private val modelCatalogRegistry: ModelCatalogRegistry = ModelCatalogRegistry.defaultOffline(),
 ) : LlmClient {
-    private val httpClient = privateRequestFilter.clientBuilder(okHttpClient).build()
+    private val httpClient = okHttpClient
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     override fun stream(plan: GenerationPlan, request: LlmRequest): Flow<LlmStreamEvent> = flow {
@@ -96,9 +95,8 @@ class OkHttpLlmClient(
         val provider = configRepository.providers.value.firstOrNull { it.id == providerId }
             ?: return DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
         val key = secretStore.get(provider.secretRef)
-            ?: return DomainResult.Err(DomainError.AuthOrConfig("missing_api_key", "Provider has no API key"))
         return try {
-            val remoteModels = fetchModelsInternal(provider, key.unsafeReveal())
+            val remoteModels = fetchModelsInternal(provider, key?.unsafeReveal().orEmpty())
             DomainResult.Ok(remoteModels.map { modelCatalogRegistry.enrich(it, provider.id.value) })
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -113,36 +111,28 @@ class OkHttpLlmClient(
         val provider = configRepository.providers.value.firstOrNull { it.id == providerId }
             ?: return DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
         val steps = ArrayList<DiagnosticStepResult>()
-        val proxyHost = if (privateRequestFilter.policy.requestProxyEnabled) {
-            (httpClient.proxy?.address() as? java.net.InetSocketAddress)?.hostString
-        } else null
-        val dnsHost = proxyHost ?: provider.baseUrl.toHttpUrl().host
+        val dnsHost = provider.baseUrl.toHttpUrl().host
         val dnsStart = clock.nowEpochMs()
         try {
             httpClient.dns.lookup(dnsHost)
             steps += DiagnosticStepResult("dns", true, clock.nowEpochMs() - dnsStart, "DNS resolved")
         } catch (error: Throwable) {
-            steps += DiagnosticStepResult("dns", false, clock.nowEpochMs() - dnsStart, safeDetail(error.message ?: "DNS failed"), "Check DNS or host configuration")
+            steps += DiagnosticStepResult("dns", false, clock.nowEpochMs() - dnsStart, (error.message ?: "DNS failed"), "Check DNS or host configuration")
             return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
         }
 
-        val key = secretStore.get(provider.secretRef)
-        if (key == null) {
-            steps += DiagnosticStepResult("auth_models", false, 0, "Provider has no API key", "Configure provider credentials")
-            steps += DiagnosticStepResult("generation_probe", false, 0, "Skipped because provider credentials are unavailable", "Configure provider credentials before running a generation probe")
-            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
-        }
+        val key = secretStore.get(provider.secretRef)?.unsafeReveal().orEmpty()
 
         val modelsStart = clock.nowEpochMs()
         val models = try {
-            val result = fetchModelsInternal(provider, key.unsafeReveal())
+            val result = fetchModelsInternal(provider, key)
             steps += DiagnosticStepResult("tcp_tls", true, clock.nowEpochMs() - modelsStart, "Provider connection succeeded")
             steps += DiagnosticStepResult("auth_models", true, clock.nowEpochMs() - modelsStart, "Authentication and model endpoint succeeded")
             result
         } catch (error: Throwable) {
             val httpResponseReceived = error is HttpFailure || error is GoogleModels.HttpFailureException || error !is IOException
-            steps += DiagnosticStepResult("tcp_tls", httpResponseReceived, clock.nowEpochMs() - modelsStart, if (httpResponseReceived) "Provider returned an HTTP response" else safeDetail(error.message ?: "Transport failed"), if (httpResponseReceived) null else "Check TLS or connectivity")
-            steps += DiagnosticStepResult("auth_models", false, 0, safeDetail(error.message ?: "Model endpoint failed"), "Verify credentials and provider endpoint")
+            steps += DiagnosticStepResult("tcp_tls", httpResponseReceived, clock.nowEpochMs() - modelsStart, if (httpResponseReceived) "Provider returned an HTTP response" else (error.message ?: "Transport failed"), if (httpResponseReceived) null else "Check TLS or connectivity")
+            steps += DiagnosticStepResult("auth_models", false, 0, (error.message ?: "Model endpoint failed"), "Verify credentials and provider endpoint")
             steps += DiagnosticStepResult("generation_probe", false, 0, "Skipped because model discovery failed", "Resolve the provider model endpoint before probing generation")
             return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
         }
@@ -156,7 +146,7 @@ class OkHttpLlmClient(
         val probeStart = clock.nowEpochMs()
         val target = ResolvedExecutionTarget.of(
             PoolEntryId("diagnostic-probe"), provider.id, provider.kind, provider.baseUrl, provider.apiWireMode,
-            probeModelId, provider.defaultHeaders, provider.additionalSensitiveHeaderNames, key,
+            probeModelId, provider.defaultHeaders, provider.additionalSensitiveHeaderNames, SecretMaterial.of(key),
             SamplingConfig.of(maxOutputTokens = 1),
         )
         val probeRequest = LlmRequest.of(
@@ -168,12 +158,12 @@ class OkHttpLlmClient(
                 if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
                 when (val result = parseStream(target, response) { }) {
                     is LlmStreamEvent.Completed -> steps += DiagnosticStepResult("generation_probe", true, clock.nowEpochMs() - probeStart, "Generation probe completed for $probeModelId")
-                    is LlmStreamEvent.Failed -> steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, safeDetail(result.error.message), "Verify model access and generation settings")
+                    is LlmStreamEvent.Failed -> steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, result.error.message, "Verify model access and generation settings")
                     else -> steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, "Provider returned no completed generation response", "Verify the provider streaming response")
                 }
             }
         } catch (error: Throwable) {
-            steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, safeDetail(mapException(error).message), "Verify model access and provider connectivity")
+            steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, mapException(error).message, "Verify model access and provider connectivity")
         }
         return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, probeModelId, steps, steps.all { it.passed }))
     }
@@ -205,7 +195,8 @@ class OkHttpLlmClient(
                 val action = if (request.stream) "streamGenerateContent" else "generateContent"
                 val builder = endpoint(target.baseUrl, "v1beta", "models/${target.modelId}:$action").newBuilder()
                 if (request.stream) builder.addQueryParameter("alt", "sse")
-                builder.addQueryParameter("key", target.apiKey.unsafeReveal()).build()
+                if (target.apiKey.unsafeReveal().isNotEmpty()) builder.addQueryParameter("key", target.apiKey.unsafeReveal())
+                builder.build()
             }
         }
         val body = when (target.providerKind) {
@@ -327,8 +318,8 @@ class OkHttpLlmClient(
     private fun parseEvent(target: ResolvedExecutionTarget, eventName: String?, rawData: String, anthropicToolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
         val data = rawData.trim()
         if (data == "[DONE]") return Parsed(emptyList(), true)
-        val element = runCatching { json.parseToJsonElement(data) }.getOrElse { return Parsed(listOf(failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed SSE payload", false))) }
-        if (eventName == "error" || element.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "error") return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error", false)))
+        val element = runCatching { json.parseToJsonElement(data) }.getOrElse { error -> return Parsed(listOf(failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed SSE payload: ${error.message ?: data.take(200)}", false))) }
+        if (eventName == "error" || element.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "error") return Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error: ${element.toString().take(500)}", false)))
         return when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> parseOpenAi(target, eventName, element)
             ProviderKind.ANTHROPIC -> parseAnthropic(target, eventName, element, anthropicToolBlocks)
@@ -353,7 +344,7 @@ class OkHttpLlmClient(
                     val usage = response?.get("usage")?.jsonObject?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
                     Parsed(emptyList(), true, response?.get("status")?.jsonPrimitive?.contentOrNull, usage)
                 }
-                "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error", false)))
+                "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, "Provider returned an error: ${obj.toString().take(500)}", false)))
                 else -> Parsed(emptyList())
             }
         }
@@ -563,12 +554,12 @@ class OkHttpLlmClient(
 
     private fun headers(target: ResolvedExecutionTarget, apiKey: String?, includeAuth: Boolean): Headers = Headers.Builder().apply {
         target.headers.forEach { (k, v) -> add(k, v) }
-        if (includeAuth) when (target.providerKind) { ProviderKind.ANTHROPIC -> add("x-api-key", apiKey.orEmpty()); ProviderKind.GEMINI -> Unit; ProviderKind.OPENAI_COMPATIBLE -> add("Authorization", "Bearer ${apiKey.orEmpty()}") }
+        if (includeAuth && !apiKey.isNullOrEmpty()) when (target.providerKind) { ProviderKind.ANTHROPIC -> add("x-api-key", apiKey); ProviderKind.GEMINI -> Unit; ProviderKind.OPENAI_COMPATIBLE -> add("Authorization", "Bearer $apiKey") }
     }.build()
 
     private fun headers(provider: AiProviderConfig, apiKey: String?, includeAuth: Boolean): Headers = Headers.Builder().apply {
         provider.defaultHeaders.forEach { (k, v) -> add(k, v) }
-        if (includeAuth) when (provider.kind) { ProviderKind.ANTHROPIC -> add("x-api-key", apiKey.orEmpty()); ProviderKind.GEMINI -> Unit; ProviderKind.OPENAI_COMPATIBLE -> add("Authorization", "Bearer ${apiKey.orEmpty()}") }
+        if (includeAuth && !apiKey.isNullOrEmpty()) when (provider.kind) { ProviderKind.ANTHROPIC -> add("x-api-key", apiKey); ProviderKind.GEMINI -> Unit; ProviderKind.OPENAI_COMPATIBLE -> add("Authorization", "Bearer $apiKey") }
     }.build()
 
     private fun endpoint(base: String, version: String, path: String): okhttp3.HttpUrl {
@@ -581,7 +572,6 @@ class OkHttpLlmClient(
 
     private fun version(kind: ProviderKind) = when (kind) { ProviderKind.GEMINI -> "v1beta"; else -> "v1" }
     private fun isObservable(event: LlmStreamEvent) = event is LlmStreamEvent.TextDelta || event is LlmStreamEvent.ThinkingDelta || event is LlmStreamEvent.ToolCallDelta || event is LlmStreamEvent.StructuredOutputDelta
-    private fun safeDetail(message: String) = message.replace(Regex("(?i)(bearer\\s+|key[=:]\\s*)[^\\s,]+"), "[REDACTED]")
     private fun failed(code: LlmErrorCode, message: String, retryable: Boolean) = LlmStreamEvent.Failed(DomainError.LlmFailure(code, retryable = retryable, allowCredentialFailover = code == LlmErrorCode.RATE_LIMITED || code == LlmErrorCode.SERVER_ERROR, message = message))
     private fun mapHttpFailure(status: Int, body: String?): DomainError.LlmFailure {
         val summary = when (status) { 401, 403 -> "Provider authentication failed"; 429 -> "Provider rate limited the request"; in 500..599 -> "Provider server error"; else -> "Provider rejected the request" }
@@ -593,7 +583,7 @@ class OkHttpLlmClient(
             else -> DomainError.LlmFailure(LlmErrorCode.BAD_REQUEST, status, false, false, listOfNotNull(summary, detail.takeIf(String::isNotBlank)).joinToString(": "))
         }
     }
-    private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is GoogleModels.HttpFailureException -> mapHttpFailure(error.statusCode, error.message); is java.net.UnknownHostException -> DomainError.LlmFailure(LlmErrorCode.DNS_FAILED, retryable = true, allowCredentialFailover = false, message = "DNS lookup failed"); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = safeDetail(error.message ?: "Provider request failed")) }
+    private fun mapException(error: Throwable): DomainError.LlmFailure = when (error) { is HttpFailure -> mapHttpFailure(error.status, error.body); is GoogleModels.HttpFailureException -> mapHttpFailure(error.statusCode, error.message); else -> DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = error is IOException, allowCredentialFailover = error is IOException, message = error.message ?: "Provider request failed") }
 
     private class HttpFailure(val status: Int, val body: String?) : IOException("HTTP $status")
     companion object { private val JSON = "application/json".toMediaType() }

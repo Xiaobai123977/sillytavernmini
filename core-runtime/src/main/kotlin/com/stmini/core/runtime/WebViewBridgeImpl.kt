@@ -125,8 +125,7 @@ class WebViewBridgeImpl(
 
     override suspend fun handleAuthenticatedMessage(auth: BridgeAuthContext, rawUtf8Bytes: ByteArray): BridgeResponseEnvelope {
         val bytes = rawUtf8Bytes.copyOf()
-        val protocolError = validatePayload(bytes, securityPolicy)
-        if (protocolError != null) return response("", BridgeResponseStatus.PROTOCOL_ERROR, protocolError)
+        if (bytes.size > 16 * 1024 * 1024) return response("", BridgeResponseStatus.PROTOCOL_ERROR, "Message exceeds size limit")
         val parsed = try { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject } catch (_: Throwable) { null }
             ?: return response("", BridgeResponseStatus.PROTOCOL_ERROR, "Message must be a JSON object")
         val requestId = (parsed["requestId"] as? JsonPrimitive)?.contentOrNull ?: ""
@@ -142,31 +141,20 @@ class WebViewBridgeImpl(
         if (number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch) != snapshot.spec.scopeEpoch) return response(requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch expired")
         val method = (parsed["method"] as? JsonPrimitive)?.contentOrNull ?: return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing method")
         val params = parsed["params"] as? JsonObject ?: JsonObject(emptyMap())
-        val slashClassification = if (method == "tavern.triggerSlash" && slashCommandPort != null) {
-            val script = (params["script"] as? JsonPrimitive)?.contentOrNull
-                ?: (params["command"] as? JsonPrimitive)?.contentOrNull
-            if (script == null) return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, "Missing script")
-            when (val classified = slashCommandPort.classify(script)) {
-                is DomainResult.Err -> return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, classified.error.message, classified.error.code)
-                is DomainResult.Ok -> classified.value
-            }
-        } else null
         val requestedChat = (parsed["chatId"] as? JsonPrimitive)?.contentOrNull
             ?: (parsed["chat_id"] as? JsonPrimitive)?.contentOrNull
             ?: (params["chatId"] as? JsonPrimitive)?.contentOrNull
             ?: (params["chat_id"] as? JsonPrimitive)?.contentOrNull
         val boundChatId = snapshot.spec.chatId?.value
         if (boundChatId != null && requestedChat != null && requestedChat != boundChatId) return response(requestId, BridgeResponseStatus.DENIED, "Request targets another chat")
-        val capability = canonicalCapability(method, (parsed["capability"] as? JsonPrimitive)?.contentOrNull, slashClassification)
         val req = try { BridgeRequestEnvelope.of(requestId, frameId, method, number(parsed, "scopeEpoch", snapshot.spec.scopeEpoch), number(parsed, "baseRevision", 0),
             RawJsonDocument.of(params), runtimeId = auth.runtimeId, chatId = snapshot.spec.chatId, messageId = snapshot.spec.messageId,
             swipeId = snapshot.spec.swipeIndex?.toString(), extensionId = snapshot.spec.extensionId, tokenGeneration = auth.tokenGeneration) }
         catch (e: IllegalArgumentException) { return response(requestId, BridgeResponseStatus.PROTOCOL_ERROR, e.message ?: "Invalid request") }
-        val timeout = securityPolicy.requestTimeoutMs
-        return dispatch(auth, req, snapshot, timeout)
+        return dispatch(auth, req, snapshot)
     }
 
-    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, snapshot: FrameSnapshot, timeoutMs: Long): BridgeResponseEnvelope = supervisorScope {
+    private suspend fun dispatch(auth: BridgeAuthContext, request: BridgeRequestEnvelope, snapshot: FrameSnapshot): BridgeResponseEnvelope = supervisorScope {
         val epoch = request.scopeEpoch
         val key = JobKey(epoch, auth.frameId)
         val work = async(start = CoroutineStart.LAZY) { handler(auth, request) }
@@ -184,13 +172,12 @@ class WebViewBridgeImpl(
         }
         try {
             work.start()
-            val outcome = withTimeoutOrNull(timeoutMs) { work.await() }
+            val outcome = work.await()
             when {
                 !currentCoroutineContext().isActive -> throw CancellationException("Bridge caller cancelled")
                 synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> { work.cancel(); response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Scope epoch revoked") }
                 synchronized(stateLock) { frames[auth.frameId]?.handle?.tokenGeneration?.let { it != auth.tokenGeneration } == true } ->
                     response(request.requestId, BridgeResponseStatus.EXPIRED_EPOCH, "Frame token rotated")
-                outcome == null -> { work.cancel(); response(request.requestId, BridgeResponseStatus.TIMEOUT, "Request timed out") }
                 outcome is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, outcome.value)
                 outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, when {
                     synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> BridgeResponseStatus.EXPIRED_EPOCH
@@ -219,26 +206,6 @@ class WebViewBridgeImpl(
         }
     }
 
-    private fun canonicalCapability(method: String, requested: String?, slash: SlashClassification? = null): String = when {
-        method == "tavern.triggerSlash" -> slash?.requiredCapability ?: requested ?: method
-        method.startsWith("tavern.") || method.startsWith("xiaobai.") || method.startsWith("xiaobaix.") -> method
-        else -> requested ?: method
-    }
-
-    private fun validatePayload(bytes: ByteArray, policy: BridgeSecurityPolicy): String? {
-        if (bytes.size > policy.maxMessageBytes) return "Message exceeds size limit"
-        val root = try { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) } catch (_: Throwable) { return "Invalid JSON" }
-        fun walk(element: JsonElement, depth: Int): String? {
-            if (depth > policy.maxJsonDepth) return "JSON depth exceeds limit"
-            when (element) {
-                is JsonObject -> for ((key, value) in element) { if (key.length > policy.maxIdentifierLength) return "Identifier exceeds length limit"; walk(value, depth + 1)?.let { return it } }
-                is JsonArray -> for (value in element) walk(value, depth + 1)?.let { return it }
-                is JsonPrimitive -> if (element.isString && element.content.length > policy.maxStringValueLength) return "String value exceeds length limit"
-            }
-            return null
-        }
-        return walk(root, 1)
-    }
     private fun number(obj: JsonObject, key: String, default: Long) = (obj[key] as? JsonPrimitive)?.longOrNull ?: default
     private fun response(id: String, status: BridgeResponseStatus, message: String, code: String = status.name.lowercase()) =
         BridgeResponseEnvelope(id, status, errorCode = code, errorMessage = message)

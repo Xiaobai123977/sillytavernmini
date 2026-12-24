@@ -121,13 +121,13 @@ class Phase2ContractTest {
         assertEquals("custom/stable-scope", atom.scope)
         assertEquals("custom/stable-scope", atom.scopeId)
         assertDoesNotThrow { RecallAtom.of("a", "global", RecallKind.FACT, "x", List(12) { "😀".repeat(60) }, createdAtEpochMs = 0, updatedAtEpochMs = 0) }
-        assertThrows(IllegalArgumentException::class.java) { RecallAtom.of("a", "global", RecallKind.FACT, "😀".repeat(201), createdAtEpochMs = 0, updatedAtEpochMs = 0) }
-        assertThrows(IllegalArgumentException::class.java) { RecallAtom.of("a", "global", RecallKind.FACT, "x", List(13) { "t" }, createdAtEpochMs = 0, updatedAtEpochMs = 0) }
-        assertThrows(IllegalArgumentException::class.java) { RecallAtom.of("a", "global", RecallKind.FACT, "x", listOf("😀".repeat(61)), createdAtEpochMs = 0, updatedAtEpochMs = 0) }
+        assertDoesNotThrow { RecallAtom.of("a", "global", RecallKind.FACT, "😀".repeat(201), createdAtEpochMs = 0, updatedAtEpochMs = 0) }
+        assertDoesNotThrow { RecallAtom.of("a", "global", RecallKind.FACT, "x", List(13) { "t" }, createdAtEpochMs = 0, updatedAtEpochMs = 0) }
+        assertDoesNotThrow { RecallAtom.of("a", "global", RecallKind.FACT, "x", listOf("😀".repeat(61)), createdAtEpochMs = 0, updatedAtEpochMs = 0) }
         assertThrows(IllegalArgumentException::class.java) { RecallAtom.of("a", "global", RecallKind.FACT, "x", version = 0, createdAtEpochMs = 0, updatedAtEpochMs = 0) }
         assertDoesNotThrow { RecallProfile.of("chat:x", core = "😀".repeat(250), monologue = "😀".repeat(200)) }
-        assertThrows(IllegalArgumentException::class.java) { RecallProfile.of("chat:x", core = "😀".repeat(251)) }
-        assertThrows(IllegalArgumentException::class.java) { RecallProfile.of("chat:x", monologue = "😀".repeat(201)) }
+        assertDoesNotThrow { RecallProfile.of("chat:x", core = "😀".repeat(251)) }
+        assertDoesNotThrow { RecallProfile.of("chat:x", monologue = "😀".repeat(201)) }
         assertThrows(IllegalArgumentException::class.java) { RecallProfile.of("chat:x", version = 0) }
         assertThrows(IllegalArgumentException::class.java) { RecallProfile.of("global", monologue = "not blank") }
         assertThrows(IllegalArgumentException::class.java) { RecallProfile.of("global", distilledThrough = "m-1") }

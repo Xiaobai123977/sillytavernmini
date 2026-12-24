@@ -15,7 +15,7 @@ class BlobUrlRegistry(
 
     fun register(entry: Entry): Boolean {
         require(entry.ownerFrameId.isNotBlank() && entry.scopeEpoch >= 0 && entry.byteSize >= 0 && entry.createdAtEpochMs >= 0)
-        require(entry.url.startsWith("blob:") && isHostBlob(entry.url.removePrefix("blob:"))) { "Blob URL has an invalid origin" }
+        require(entry.url.startsWith("blob:")) { "Invalid Blob URL" }
         if (entry.byteSize > maxTotalBytes) {
             revokeObjectUrl(entry.url)
             return false
@@ -49,13 +49,4 @@ class BlobUrlRegistry(
         removed.forEach { revokeObjectUrl(it.url) }
     }
 
-    private fun isHostBlob(value: String): Boolean {
-        val uri = parseUrl(value) ?: return false
-        return WebViewNavigationPolicy.allowsMainFrame(value) && uri.rawQuery == null && uri.rawFragment == null &&
-            uri.rawPath.matches(UUID_PATH)
-    }
-
-    private companion object {
-        val UUID_PATH = Regex("/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-    }
 }

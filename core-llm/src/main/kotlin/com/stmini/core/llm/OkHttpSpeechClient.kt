@@ -14,14 +14,12 @@ import java.util.concurrent.TimeUnit
 class OkHttpSpeechClient(
     private val secretStore: SecretStore,
     okHttpClient: OkHttpClient = OkHttpClient.Builder().build(),
-    private val privateRequestFilter: PrivateRequestFilter = PrivateRequestFilter(),
 ) : SpeechClient {
-    private val client = privateRequestFilter.clientBuilder(okHttpClient).callTimeout(120, TimeUnit.SECONDS).build()
+    private val client = okHttpClient.newBuilder().callTimeout(120, TimeUnit.SECONDS).build()
 
     override suspend fun synthesize(config: SpeechConfig, text: String, voiceOverride: String?): DomainResult<SpeechAudioPayload> {
         try {
-            val secret = if (config.hasApiKey) secretStore.get(config.secretRef)?.unsafeReveal() else null
-            if (secret == null) return failure("Speech API key is missing")
+            val secret = secretStore.get(config.secretRef)?.unsafeReveal().orEmpty()
             val url = config.baseUrl.trimEnd('/') + "/" + config.speechPath.trim().trimStart('/').ifBlank { "audio/speech" }
             val payload = buildJsonObject {
                 put("model", config.model.trim().ifBlank { "tts-1" }); put("input", text); put("voice", voiceOverride?.trim()?.takeIf { it.isNotEmpty() } ?: config.voice.trim().ifBlank { "alloy" }); put("response_format", "mp3")
@@ -40,8 +38,7 @@ class OkHttpSpeechClient(
                     val parsed = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
                     val message = (parsed as? JsonObject)?.get("error")?.let { err -> (err as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: err.jsonPrimitive.contentOrNull }
                         ?: (parsed as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: "Speech endpoint returned JSON instead of audio"
-                    val safe = secret.takeIf { it.isNotEmpty() }?.let { message.replace(it, "[REDACTED]") } ?: message
-                    return failure(safe.take(300), response.code)
+                    return failure(message.take(300), response.code)
                 }
                 val format = "mp3"
                 return DomainResult.Ok(SpeechAudioPayload(bytes, format, "audio/mpeg"))

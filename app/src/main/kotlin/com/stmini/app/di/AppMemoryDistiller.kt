@@ -68,7 +68,7 @@ class AppMemoryDistiller(
         val prompt = gardener.buildPrompt(scope, transcript, profile, atoms)
         val output = StringBuilder()
         var failure: DomainError? = null
-        llm.stream(plan, LlmRequest.of("memory:${chatId.value}", listOf(LlmMessage("system", "Return only JSON with an atoms array. You may include core and monologue fields."), LlmMessage("user", prompt)), SamplingConfig.of(temperature = 0.1, maxOutputTokens = 1200), stream = false)).collect { event ->
+        llm.stream(plan, LlmRequest.of("memory:${chatId.value}", listOf(LlmMessage("system", "Return only JSON with an atoms array. You may include core and monologue fields."), LlmMessage("user", prompt)), SamplingConfig.of(temperature = 0.1, maxOutputTokens = 4096), stream = false)).collect { event ->
             when (event) {
                 is LlmStreamEvent.TextDelta -> output.append(event.text)
                 is LlmStreamEvent.StructuredOutputDelta -> output.append(event.payload)

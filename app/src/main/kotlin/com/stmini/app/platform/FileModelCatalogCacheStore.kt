@@ -6,7 +6,6 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -15,9 +14,7 @@ class FileModelCatalogCacheStore(
     private val moveFile: (java.nio.file.Path, java.nio.file.Path, Array<out java.nio.file.CopyOption>) -> java.nio.file.Path = { source, target, options -> Files.move(source, target, *options) },
 ) : ModelCatalogCacheStore {
     override suspend fun read(): String? = withContext(Dispatchers.IO) {
-        try { if (file.isFile) file.readText(Charsets.UTF_8) else null }
-        catch (e: CancellationException) { throw e }
-        catch (e: Error) { throw e }
+        if (file.isFile) file.readText(Charsets.UTF_8) else null
     }
     override suspend fun write(serialized: String) { withContext(Dispatchers.IO) {
         file.parentFile?.mkdirs()
@@ -29,13 +26,9 @@ class FileModelCatalogCacheStore(
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
                 moveFile(temp.toPath(), file.toPath(), arrayOf(StandardCopyOption.REPLACE_EXISTING))
             }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Error) { throw e }
-        finally { Files.deleteIfExists(temp.toPath()) }
+        } finally { Files.deleteIfExists(temp.toPath()) }
     } }
     override suspend fun delete() = withContext(Dispatchers.IO) {
-        try { Files.deleteIfExists(file.toPath()); Unit }
-        catch (e: CancellationException) { throw e }
-        catch (e: Error) { throw e }
+        Files.deleteIfExists(file.toPath()); Unit
     }
 }

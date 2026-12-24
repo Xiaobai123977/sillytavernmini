@@ -17,7 +17,6 @@ import com.stmini.core.llm.JvmAiConfigRepository
 import com.stmini.core.llm.JvmRequestLogRepository
 import com.stmini.core.llm.ModelConfigResolverImpl
 import com.stmini.core.llm.OkHttpLlmClient
-import com.stmini.core.llm.PrivateRequestFilter
 import com.stmini.core.model.ScopeKey
 import com.stmini.core.model.VariableScopeKind
 import com.stmini.core.runtime.xiaobaix.XiaobaiStateService
@@ -209,7 +208,7 @@ class StminiAppContainerTest {
                 override suspend fun fetchModels(providerId: ProviderId) = DomainResult.Ok(emptyList<RemoteModelInfo>())
                 override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?) = DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, emptyList(), true))
             }
-            val container = StminiAppContainer(directory, resolver, fakeLlm, PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+            val container = StminiAppContainer(directory, resolver, fakeLlm)
             val character = (container.characterFacade.createCharacter("Distillation test") as DomainResult.Ok).value
             val chat = (container.chatFacade.createSession(character.summary.id) as DomainResult.Ok).value
             val message = ChatMessage.of(MessageId("distill-message"), "user", "You", null, "I like tea", listOf("I like tea"), 0, false, 10L, RawJsonDocument.empty())
@@ -295,7 +294,7 @@ class StminiAppContainerTest {
         val server = MockWebServer()
         server.start()
         try {
-            val container = StminiAppContainer(directory, privateRequestFilterOverride = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+            val container = StminiAppContainer(directory)
             val provider = AiProviderConfig.of(ProviderId("http-provider"), "HTTP provider", ProviderKind.OPENAI_COMPATIBLE,
                 server.url("/").toString(), OpenAiWireMode.CHAT_COMPLETIONS, secretRef = "http-secret", hasApiKey = true, enabled = true, updatedAtEpochMs = 9)
             assertTrue(container.aiConfigRepository.saveProvider(provider, SecretUpdate.Set(SecretMaterial.of("http-key"))) is DomainResult.Ok)
@@ -390,7 +389,6 @@ class StminiAppContainerTest {
             assertInstanceOf(JvmRequestLogRepository::class.java, container.requestLogRepository)
             assertInstanceOf(ModelConfigResolverImpl::class.java, container.modelConfigResolver)
             assertInstanceOf(OkHttpLlmClient::class.java, container.llmClient)
-            assertFalse(container.privateRequestFilter.policy.enabled)
             runBlocking { withTimeout(10_000) {
                 val secret = SecretMaterial.of("container-test-secret")
                 container.secretStore.put("container-test", secret)

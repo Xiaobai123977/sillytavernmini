@@ -146,11 +146,7 @@ class ScriptTreeRepository(
             is DomainResult.Err -> return result
             is DomainResult.Ok -> result.value
         }
-        val expectedRevision = if (baseRevision == Long.MIN_VALUE) current.revision else baseRevision
-        if (expectedRevision != current.revision) {
-            return DomainResult.Err(DomainError.Conflict.of("script_tree", "$extensionId/$name", setOf("baseRevision"), "Script document revision changed"))
-        }
-        val result = store.write(extensionId, name, scopeEpoch, expectedRevision, RawJsonDocument.of(document))
+        val result = store.write(extensionId, name, scopeEpoch, current.revision, RawJsonDocument.of(document))
         if (result is DomainResult.Ok) {
             when (val committed = result.value) {
                 is VariableCommitResult.Committed -> revisions[name] = committed.snapshot.revision

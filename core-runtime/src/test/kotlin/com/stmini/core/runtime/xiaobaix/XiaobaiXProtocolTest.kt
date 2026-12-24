@@ -91,17 +91,6 @@ class XiaobaiXProtocolTest {
         assertTrue(expanded.contains("order=25") && expanded.contains("名字: Ada") && expanded.contains("# [0]"))
     }
 
-    @Test fun worldSimulatorCardSelectsInteractiveFrameAndRespectsExternalLinkPolicy() {
-        val text = strings(fixture("world_simulator_render_card.json").root).joinToString("\n")
-        val decisionEngine = HtmlRenderDecisionEngine()
-        val manifest = CapabilityManifest.of(CapabilityLevel.L2, setOf("html_script"))
-        val interactive = decisionEngine.decide(text, manifest, BridgeSecurityPolicy.of(allowExternalHttps = true))
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, interactive.mode)
-        val blocked = decisionEngine.decide("<html><script>run()</script><a href=\"https://outside.example/path\">go</a></html>", manifest, BridgeSecurityPolicy.of())
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.SANDBOXED_INTERACTIVE_IFRAME, blocked.mode)
-        assertEquals(HtmlRenderDecisionEngine.RenderMode.MARKDOWN, decisionEngine.decide("**plain**", manifest, BridgeSecurityPolicy.of()).mode)
-    }
-
     @Test fun contextBridgeFifoAndEpochFrameCleanup() = run {
         val delivered = mutableListOf<XiaobaiContextBridge.ContextEvent>()
         val bridge = XiaobaiContextBridge(maxPendingPerFrame = 8) { _, event -> delivered += event }

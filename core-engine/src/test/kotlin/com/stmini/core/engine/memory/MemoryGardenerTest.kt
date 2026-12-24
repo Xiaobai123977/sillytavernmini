@@ -27,13 +27,16 @@ class MemoryGardenerTest {
 
     @Test fun `locked atoms cannot be changed or deleted`() {
         val locked = RecallAtom.of("locked", "chat:c", RecallKind.FACT, "Do not change", locked = true, createdAtEpochMs = 1, updatedAtEpochMs = 1)
-        val result = gardener.parse("""{"atoms":[{"id":"locked","delete":true}]}""", "chat:c", profile, listOf(locked), checkpoint)
-        assertTrue(result is DomainResult.Err)
+        val result = gardener.parse("""{"atoms":[{"id":"locked","delete":true},{"id":"new","text":"Keep valid"}]}""", "chat:c", profile, listOf(locked), checkpoint) as DomainResult.Ok
+        assertTrue(result.value.deleteAtomIds.isEmpty())
+        assertEquals(1, result.value.upsertAtoms.size)
+        assertEquals("Keep valid", result.value.upsertAtoms.single().text)
     }
 
     @Test fun `role atom capacity is enforced after updates`() {
-        val result = gardener.parse("""{"atoms":[{"id":"new","text":"one"},{"id":"new","text":"two"},{"id":"new","text":"three"}]}""", "chat:c", profile, emptyList(), checkpoint)
-        assertTrue(result is DomainResult.Err)
+        val result = gardener.parse("""{"atoms":[{"id":"new","text":"one"},{"id":"new","text":"two"},{"id":"new","text":"three"}]}""", "chat:c", profile, emptyList(), checkpoint) as DomainResult.Ok
+        assertEquals(2, result.value.upsertAtoms.size)
+        assertEquals(listOf("one", "two"), result.value.upsertAtoms.map { it.text })
     }
 
     @Test fun `prompt includes writable global atoms and omits locked global atoms`() {

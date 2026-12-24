@@ -24,7 +24,6 @@ object WebViewBootstrapBuilder {
             const entry = frames.get(frameId);
             if (!entry) return;
             frames.delete(frameId);
-            clearTimeout(entry.timer);
             if (entry.channel) entry.channel.close();
             entry.frame.remove();
           };
@@ -64,7 +63,8 @@ object WebViewBootstrapBuilder {
             if (url.origin !== '$HOST_ORIGIN' || url.pathname !== '/card/' + options.documentId || url.search || url.hash) {
               throw new Error('Invalid card document');
             }
-            closeFrame(frameId);
+            const previous = frames.get(frameId);
+            if (previous) closeFrame(frameId);
             placeholders.get(frameId)?.remove();
             placeholders.delete(frameId);
             const frame = document.createElement('iframe');
@@ -72,7 +72,7 @@ object WebViewBootstrapBuilder {
             frame.style.cssText = 'display:block;width:100%;height:80px;border:0';
             const entry = {frame, documentId:options.documentId, sourceOrigin:HOST_ORIGIN, eventIds:new Set(), eventOrder:[]};
             frame.addEventListener('load', () => {
-              if (!live(frameId, entry) || entry.loaded) return drop(frameId, entry);
+              if (!live(frameId, entry) || entry.loaded) return;
               entry.loaded = true;
               activate(frameId, entry);
             });
@@ -81,7 +81,7 @@ object WebViewBootstrapBuilder {
             entry.contentWindow = frame.contentWindow;
             if (!entry.contentWindow) { frame.remove(); throw new Error('Frame is unavailable'); }
             frames.set(frameId, entry);
-            entry.timer = setTimeout(() => drop(frameId, entry), 10000);
+
           };
           const placeholders = new Map();
           new MutationObserver(() => {
@@ -103,7 +103,7 @@ object WebViewBootstrapBuilder {
                   try { createFrame(frameId, message.html, message.options); }
                   catch (error) {
                     console.error('Card registration failed', error);
-                    sendNative({kind:'drop', frameId, documentId:message.options.documentId});
+                    sendNative({kind:'mount-error', frameId, documentId:message.options.documentId, message:error?.message || 'Card registration failed'});
                   }
                   break;
                 case 'remove':
@@ -119,8 +119,7 @@ object WebViewBootstrapBuilder {
                   break;
                 case 'binding':
                   if (!entry || !live(frameId, entry) || !entry.channel || entry.binding || entry.documentId !== message.documentId) break;
-                  clearTimeout(entry.timer);
-                  entry.binding = message.auth;
+                      entry.binding = message.auth;
                   entry.channel.postMessage({kind:'binding', auth:entry.binding});
                   break;
                 case 'height':
@@ -245,17 +244,15 @@ object WebViewBootstrapBuilder {
                 return new Promise((resolve, reject) => {
                   if (pending.size >= 64) return reject(new Error('Bridge queue is full'));
                   const requestId = 'web-' + (++sequence);
-                  const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('Bridge response timed out')); }, 20000);
-                  pending.set(requestId, {resolve, reject, timer});
+                  pending.set(requestId, {resolve, reject});
                   try { send({requestId, method, params, baseRevision}); }
-                  catch (error) { pending.delete(requestId); clearTimeout(timer); reject(error); }
+                  catch (error) { pending.delete(requestId); reject(error); }
                 });
               },
               receive(response) {
                 if (response?.kind === 'event') { onEvent(response); return; }
                 const item = pending.get(response?.requestId);
                 if (!item) { if (response?.status !== 'OK') console.error('Bridge response', response); return; }
-                clearTimeout(item.timer);
                 pending.delete(response.requestId);
                 if (response.status === 'OK') item.resolve(response.payload);
                 else item.reject(Object.assign(new Error(response.error?.message ?? response.status), {

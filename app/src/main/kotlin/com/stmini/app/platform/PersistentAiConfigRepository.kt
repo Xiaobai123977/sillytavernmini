@@ -1,8 +1,7 @@
 package com.stmini.app.platform
 
 import com.stmini.core.model.*
-import java.util.UUID
-import java.util.concurrent.CancellationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,18 +35,15 @@ class PersistentAiConfigRepository(
                 val root = json.parseToJsonElement(raw.decodeToString()).jsonObject
                 if (root["schemaVersion"]?.jsonPrimitive?.int != 1) return@withLock integrity("ai_config_schema_invalid")
                 val decodedProviders = root.getValue("providers").jsonArray.map(::decodeProvider)
-                val decodedPools = root.getValue("poolEntries").jsonArray.map(::decodePool)
-                if (decodedPools.any { pool -> decodedProviders.none { it.id == pool.providerId } }) {
-                    return@withLock integrity("missing_provider_reference")
-                }
+                val providerIds = decodedProviders.map { it.id }.toSet()
+                val decodedPools = root.getValue("poolEntries").jsonArray.map(::decodePool).filter { it.providerId in providerIds }
                 val restoredProviders = decodedProviders.map { provider ->
                     val headers = provider.defaultHeaders.toMutableMap()
                     val names = root["sensitiveHeaders"]?.jsonObject?.get(provider.id.value)?.jsonObject
                         ?: JsonObject(emptyMap())
                     names.forEach { (name, element) ->
                         val ref = element.jsonPrimitive.content
-                        val secret = secretStore.get(ref) ?: return@withLock integrity("missing_sensitive_header")
-                        headers[name] = secret.unsafeReveal()
+                        secretStore.get(ref)?.let { headers[name] = it.unsafeReveal() }
                     }
                     AiProviderConfig.of(
                         provider.id, provider.name, provider.kind, provider.baseUrl, provider.apiWireMode,
@@ -84,11 +80,6 @@ class PersistentAiConfigRepository(
     override suspend fun saveProvider(config: AiProviderConfig, secretUpdate: SecretUpdate): DomainResult<AiProviderConfig> =
         withContext(ioDispatcher) { lock.withLock {
             val old = providersState.value.firstOrNull { it.id == config.id }
-            if (old != null && secretUpdate == SecretUpdate.Keep && old.secretRef != config.secretRef) {
-                return@withLock DomainResult.Err(
-                    DomainError.Validation("immutable_secret_ref", "Secret reference cannot change while keeping the secret"),
-                )
-            }
             val actualRef = old?.secretRef ?: config.secretRef
             val nextConfig = if (actualRef != config.secretRef) {
                 AiProviderConfig.of(
@@ -171,10 +162,6 @@ class PersistentAiConfigRepository(
         updates: Map<String, SecretUpdate>,
         deletes: Set<String>,
     ) {
-        val oldBytes = file.read()?.toByteArray()
-        val oldRoot = oldBytes?.let { json.parseToJsonElement(it.decodeToString()).jsonObject }
-        val previousSensitive = oldRoot?.get("sensitiveHeaders")?.jsonObject ?: JsonObject(emptyMap())
-        val sensitive = linkedMapOf<String, JsonObject>()
         val cleanProviders = providers.map { provider ->
             AiProviderConfig.of(provider.id, provider.name, provider.kind, provider.baseUrl, provider.apiWireMode,
                 provider.defaultHeaders, emptySet(), provider.secretRef,
@@ -186,7 +173,7 @@ class PersistentAiConfigRepository(
         effectiveUpdates.forEach { (ref, update) ->
             if (update is SecretUpdate.Set) secretStore.put(ref, update.secret)
         }
-        val payload = snapshot(cleanProviders, pools, routing, sensitive)
+        val payload = snapshot(cleanProviders, pools, routing, emptyMap())
         file.write(payload)
         effectiveDeletes.forEach { secretStore.delete(it) }
         providersState.value = providers.map { it.copyFlags(secretStore.has(it.secretRef)) }
@@ -313,15 +300,18 @@ class PersistentAiConfigRepository(
     }
 
     private fun decodeRouting(o: JsonObject): AiRoutingConfig {
-        val config = AiRoutingConfig(
-            o.getValue("stickySessionEnabled").jsonPrimitive.boolean,
-            o.getValue("cooldownSeconds").jsonPrimitive.int,
-            o.getValue("maxFailoverAttempts").jsonPrimitive.int,
-            o.getValue("connectTimeoutMs").jsonPrimitive.long,
-            o.getValue("readTimeoutMs").jsonPrimitive.long,
+        val defaults = AiRoutingConfig()
+        val cooldown = o["cooldownSeconds"]?.jsonPrimitive?.intOrNull?.takeIf { it >= 0 } ?: defaults.cooldownSeconds
+        val maxFailover = o["maxFailoverAttempts"]?.jsonPrimitive?.intOrNull?.takeIf { it >= 0 } ?: defaults.maxFailoverAttempts
+        val connectTimeout = o["connectTimeoutMs"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: defaults.connectTimeoutMs
+        val readTimeout = o["readTimeoutMs"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: defaults.readTimeoutMs
+        return AiRoutingConfig(
+            o["stickySessionEnabled"]?.jsonPrimitive?.booleanOrNull ?: defaults.stickySessionEnabled,
+            cooldown,
+            maxFailover,
+            connectTimeout,
+            readTimeout,
         )
-        validateRouting(config)?.let { throw AiConfigIntegrityException(it) }
-        return config
     }
 
     private fun validateRouting(config: AiRoutingConfig): DomainError.IntegrityFailed? = when {
@@ -331,9 +321,6 @@ class PersistentAiConfigRepository(
         config.readTimeoutMs <= 0 -> DomainError.IntegrityFailed("invalid_routing_config", "Persisted readTimeoutMs must be positive")
         else -> null
     }
-
-    private fun isSensitive(name: String, additional: Set<String>) = name.lowercase() in
-        (setOf("authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "proxy-authenticate", "www-authenticate", "api_key", "apikey", "token", "secret") + additional.map { it.lowercase() })
 
     private fun integrity(code: String): DomainResult.Err = DomainResult.Err(
         DomainError.IntegrityFailed(code, "AI configuration integrity validation failed"),

@@ -11,26 +11,24 @@ object AttachmentBudgetAdmission {
         var remaining = ATTACHMENT_BUDGET_BASE64_CHARS
         return messages.map { message ->
             val admitted = message.attachments.map { attachment ->
-                val allowed = when (attachment.kind) { AttachmentKind.IMAGE -> capabilities.vision; AttachmentKind.PDF -> capabilities.pdf; AttachmentKind.DOCUMENT_TEXT -> false }
-                if (!allowed) return@map attachment.fallbackText
                 val inline = attachment.base64Data
                 if (inline != null) {
-                    if (!isStrictBase64(inline)) return@map attachment.fallbackText
-                    if (inline.length > remaining) return@map attachment.fallbackText
+                    if (inline.length > remaining) throw IllegalArgumentException("Attachment exceeds 28 MiB encoded budget")
+                    if (inline.any { !(it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' ) }) throw IllegalArgumentException("Attachment contains invalid Base64")
                     remaining -= inline.length
                     attachment
                 } else {
-                    if (attachment.sizeBytes !in 1L..MAX_ATTACHMENT_BYTES) return@map attachment.fallbackText
+                    if (attachment.sizeBytes !in 1L..MAX_ATTACHMENT_BYTES) throw IllegalArgumentException("Attachment exceeds 64 MiB file budget")
                     val expected = ((attachment.sizeBytes + 2L) / 3L) * 4L
-                    if (expected > remaining) return@map attachment.fallbackText
-                    val id = attachment.attachmentId ?: return@map attachment.fallbackText
+                    if (expected > remaining) throw IllegalArgumentException("Attachment exceeds 28 MiB encoded budget")
+                    val id = attachment.attachmentId ?: throw IllegalArgumentException("Attachment bytes are unavailable")
                     val bytes = when (val result = mediaAttachmentStore?.get(id) ?: DomainResult.Ok(null)) {
                         is DomainResult.Ok -> result.value
-                        is DomainResult.Err -> null
-                    } ?: return@map attachment.fallbackText
-                    if (bytes.size.toLong() != attachment.sizeBytes || bytes.isEmpty() || bytes.size.toLong() > MAX_ATTACHMENT_BYTES) return@map attachment.fallbackText
+                        is DomainResult.Err -> throw IllegalStateException(result.error.message)
+                    } ?: throw IllegalStateException("Attachment bytes are unavailable")
+                    if (bytes.size.toLong() != attachment.sizeBytes || bytes.isEmpty() || bytes.size.toLong() > MAX_ATTACHMENT_BYTES) throw IllegalArgumentException("Attachment bytes violate declared size")
                     val encoded = Base64.getEncoder().encodeToString(bytes)
-                    if (encoded.length > remaining) return@map attachment.fallbackText
+                    if (encoded.length > remaining) throw IllegalArgumentException("Attachment exceeds 28 MiB encoded budget")
                     remaining -= encoded.length
                     LlmAttachmentPart.ofInline(attachment.kind, attachment.mimeType, attachment.fileName, encoded, attachment.fallbackText, id)
                 }
@@ -41,7 +39,4 @@ object AttachmentBudgetAdmission {
         }
     }
 
-    private fun isStrictBase64(value: String): Boolean = value.isNotEmpty() && BASE64_PATTERN.matches(value)
-
-    private val BASE64_PATTERN = Regex("(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
 }

@@ -23,7 +23,7 @@ import kotlin.random.Random
 class StscriptExecutor(
     private val variableRepository: ScopedVariableRepository? = null,
     private val hostBridge: StscriptHostBridge? = null,
-    private val maxSteps: Int = 10_000,
+    private val maxSteps: Int = 100_000,
     private val abortController: StscriptAbortController = StscriptAbortController(),
 ) : ScriptCommandExecutor {
     private var steps = 0
@@ -173,13 +173,13 @@ class StscriptExecutor(
             "trimtokens", "prompt-post-processing" -> return Outcome(args.firstOrNull() ?: input.orEmpty())
             "?" -> return Outcome(if (args.isEmpty()) StscriptCommandNames.upstream100.sorted().joinToString(" ") else if (args.first() in StscriptCommandNames.upstream100) "/${args.first()}" else "")
         }
-        if (name in StscriptCommandNames.upstream100) {
-            val bridge = hostBridge ?: return unsupportedResult(name)
-            return when (val result = bridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
+        if (hostBridge != null) {
+            return when (val result = hostBridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
                 is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
                 is DomainResult.Err -> throw StscriptDomainException(result.error)
             }
         }
+        if (name in StscriptCommandNames.upstream100) return unsupportedResult(name)
         throw IllegalArgumentException("Unknown STscript command /$name")
     }
 

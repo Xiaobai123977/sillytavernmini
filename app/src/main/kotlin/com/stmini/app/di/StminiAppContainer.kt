@@ -44,7 +44,6 @@ class StminiAppContainer(
     filesDirectory: File,
     modelConfigResolverOverride: ModelConfigResolver? = null,
     llmClientOverride: LlmClient? = null,
-    privateRequestFilterOverride: PrivateRequestFilter? = null,
     secretStoreOverride: SecretStore? = null,
     blobStoreOverride: RecoverableBlobStore? = null,
     aiConfigRepositoryOverride: AiConfigRepository? = null,
@@ -68,18 +67,17 @@ class StminiAppContainer(
     val secretStore: SecretStore = secretStoreOverride ?: InMemorySecretStore()
     val aiConfigRepository: AiConfigRepository = aiConfigRepositoryOverride ?: JvmAiConfigRepository(secretStore)
     val requestLogRepository: RequestLogRepository = JvmRequestLogRepository()
-    val privateRequestFilter = privateRequestFilterOverride ?: PrivateRequestFilter()
     val catalogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val catalogCacheStore: ModelCatalogCacheStore = FileModelCatalogCacheStore(File(filesDirectory, "ai-catalog-v4.json"))
-    val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore, privateRequestFilter = privateRequestFilter)
+    val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore)
     val mediaAttachmentStore: MediaAttachmentStore = JvmMediaAttachmentStore(blobStore)
     val imageSanitizer: ImageSanitizerPort = JvmImageSanitizer(AndroidImageTranscoder())
     val documentExtractor: DocumentExtractorPort = JvmOfficeDocumentExtractor()
     val attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)
     val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock, modelCatalogRegistry)
-    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, privateRequestFilter = privateRequestFilter, mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)
+    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)
     val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, AtomicJsonFile(File(filesDirectory, "speech-config.json")))
-    val speechClient: SpeechClient = OkHttpSpeechClient(secretStore, privateRequestFilter = privateRequestFilter)
+    val speechClient: SpeechClient = OkHttpSpeechClient(secretStore)
     val speechOutput: SpeechOutputAdapter = platformContext?.let(::AndroidSpeechOutput) ?: NoOpSpeechOutput
     val speechFacade: SpeechFacade = SpeechFacadeImpl(speechConfigRepository, speechClient, speechOutput)
     init {
@@ -93,7 +91,7 @@ class StminiAppContainer(
     val aiGatewayFacade: AiGatewayFacade = AiGatewayFacadeImpl(aiConfigRepository, requestLogRepository, modelConfigResolver, llmClient)
     val memoryStore = JvmMemoryStore(blobStore, assetTransactionRunner, clock)
     val vectorIndex = JvmDerivedVectorIndex(File(filesDirectory, "memory/vectors.json"))
-    val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock, privateRequestFilter = privateRequestFilter)
+    val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock)
     val memoryGardener = MemoryGardener(ids, clock)
     val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex, gardener = memoryGardener, identityProvider = ::embeddingIdentity)
     val memoryDistiller = AppMemoryDistiller(llmClient, modelConfigResolver, memoryGardener, recallCoordinator, memoryStore, chatRepository, clock, ids)
@@ -295,15 +293,15 @@ class StminiAppContainer(
     fun close() { catalogScope.cancel(); speechOutput.release() }
 
     private fun embeddingIdentity(): EmbeddingModelIdentity? {
-        val provider = aiConfigRepository.providers.value.firstOrNull { it.enabled && it.hasApiKey } ?: return null
+        val provider = aiConfigRepository.providers.value.firstOrNull { it.enabled } ?: return null
         if (provider.kind == ProviderKind.ANTHROPIC) return null
-        val configuredModel = aiConfigRepository.poolEntries.value.firstOrNull { it.enabled && it.providerId == provider.id }?.modelId
-        val model = configuredModel ?: if (provider.kind == ProviderKind.GEMINI) "gemini-embedding-001" else "text-embedding-3-small"
+        val model = aiConfigRepository.poolEntries.value.firstOrNull { it.enabled && it.providerId == provider.id }?.modelId
+            ?: return null
         val dimensions = when {
             provider.kind == ProviderKind.GEMINI -> 768
             model.contains("text-embedding-3-large", ignoreCase = true) -> 3072
             model.contains("text-embedding-3-small", ignoreCase = true) -> 1536
-            else -> return null
+            else -> 1
         }
         return EmbeddingModelIdentity("${provider.id.value}:$model", provider.updatedAtEpochMs.coerceAtLeast(0), dimensions)
     }

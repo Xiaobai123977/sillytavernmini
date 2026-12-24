@@ -209,8 +209,9 @@ class TavernHelperProtocolTest {
             val raw = (patched as DomainResult.Ok).value.rawDocument.root.toString()
             assertTrue(raw.contains("keep"))
             assertTrue(raw.contains("changed"))
-            val conflict = service.patchEntry(WorldbookId("wb"), "9", doc("{}"), 2)
-            assertTrue(conflict is DomainResult.Err)
+            val second = service.patchEntry(WorldbookId("wb"), "9", doc("""{"name":"updated-again"}"""), 0)
+            assertTrue(second is DomainResult.Ok)
+            assertTrue((second as DomainResult.Ok).value.rawDocument.root.toString().contains("updated-again"))
         }
     }
 

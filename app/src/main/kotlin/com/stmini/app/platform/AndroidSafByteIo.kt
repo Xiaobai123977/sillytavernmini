@@ -18,9 +18,7 @@ import com.stmini.core.model.ResourceFacade
 import com.stmini.core.model.WorldbookId
 import com.stmini.core.model.PresetId
 import com.stmini.core.model.QuickReplySetId
-import java.io.File
 import java.io.FileNotFoundException
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -137,8 +135,6 @@ internal fun querySafDisplayName(query: () -> String?): String? = try {
 
 fun sanitizeSafDisplayName(value: String?): String {
     val raw = value.orEmpty().substringAfterLast('/').substringAfterLast('\\')
-        .replace("..", "")
-        .filter { it.isLetterOrDigit() || it in "._- " }
         .trim()
     if (raw.isBlank()) return "imported_asset.bin"
     val dot = raw.lastIndexOf('.')
@@ -152,51 +148,10 @@ class SafByteSink(
     private val maxBytes: Long = SafByteSource.DEFAULT_MAX_BYTES,
 ) : ByteSink {
     override suspend fun write(bytes: ByteArray) = withContext(Dispatchers.IO) {
-        if (bytes.size.toLong() > maxBytes) throw SafIoException("file_too_large", "Export exceeds the supported size")
-        val directory = File(context.filesDir, "tmp_export")
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw SafIoException("saf_io_failed", "Temporary export could not be prepared")
-        }
-        val temp = File(directory, "${java.util.UUID.randomUUID()}.tmp")
-        try {
-            FileOutputStream(temp).use { output ->
-                output.write(bytes)
-                output.fd.sync()
-            }
-            if (temp.length() != bytes.size.toLong()) {
-                throw SafIoException("saf_io_failed", "Temporary export size validation failed")
-            }
-            val output = try {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: FileNotFoundException) {
-                throw SafIoException("saf_open_failed", "Export destination could not be opened")
-            } ?: throw SafIoException("saf_open_failed", "Export destination could not be opened")
-            output.use { stream ->
-                FileInputStreamCompat(temp).use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        stream.write(buffer, 0, count)
-                    }
-                }
-                stream.flush()
-            }
-        } catch (e: SafIoException) {
-            throw e
-        } catch (e: SecurityException) {
-            throw e
-        } catch (e: FileNotFoundException) {
-            throw SafIoException("saf_open_failed", "Export destination could not be opened")
-        } catch (e: IOException) {
-            throw SafIoException("saf_io_failed", e.message ?: "Export destination may be incomplete. Please retry")
-        } finally {
-            temp.delete()
-        }
+        val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Export destination could not be opened")
+        output.use { stream -> stream.write(bytes); stream.flush() }
     }
 }
-
-private class FileInputStreamCompat(file: File) : java.io.FileInputStream(file)
 
 /** App-layer boundary for all Character and supported JSON SAF transfers. */
 class SafAssetTransferCoordinator(
@@ -218,8 +173,8 @@ class SafAssetTransferCoordinator(
         }
     } catch (e: SecurityException) {
         DomainResult.Err(DomainError.AuthOrConfig("saf_permission_denied", "Document permission expired. Select the file again"))
-    } catch (_: IOException) {
-        DomainResult.Err(DomainError.Validation("saf_io_failed", "Document transfer failed. The SAF destination may be incomplete, please retry"))
+    } catch (e: IOException) {
+        DomainResult.Err(DomainError.Validation("saf_io_failed", e.message ?: "Document transfer failed"))
     }
 
     suspend fun importCard(uri: Uri): DomainResult<com.stmini.core.model.CardImportResult> = transfer {

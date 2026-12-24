@@ -48,7 +48,6 @@ fun SettingsScreen(container: StminiAppContainer) {
     var editEntry by remember { mutableStateOf<AiPoolEntry?>(null) }
     var samplingEntryId by remember { mutableStateOf<PoolEntryId?>(null) }
     var addingEntry by remember { mutableStateOf(false) }
-    var editProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
     var speechBaseUrl by remember(speech.baseUrl) { mutableStateOf(speech.baseUrl) }
     var speechKey by remember { mutableStateOf("") }
     var speechModel by remember(speech.model) { mutableStateOf(speech.model.ifBlank { "tts-1" }) }

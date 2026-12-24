@@ -37,7 +37,7 @@ class ModelCatalogRegistryTest {
         try {
             val cache = Cache()
             var now = 1000L
-            val registry = ModelCatalogRegistry(cache, OkHttpClient(), PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)), server.url("/api.json").toString(), { now })
+            val registry = ModelCatalogRegistry(cache, OkHttpClient(), server.url("/api.json").toString(), { now })
             server.enqueue(MockResponse().setBody("""{"openai":{"name":"OpenAI","api":"https://api.openai.com/v1","models":{"sample":{"name":"Sample","limit":{"context":123,"output":45},"modalities":{"input":["image","pdf"]},"reasoning":true}}}}"""))
             registry.refresh()
             assertEquals(1, server.requestCount)
@@ -56,7 +56,7 @@ class ModelCatalogRegistryTest {
     @Test fun automaticCapabilityTracksRemoteRefreshAndManualOverrideWins() = runBlocking {
         val server = MockWebServer(); server.start()
         try {
-            val registry = ModelCatalogRegistry(catalogUrl = server.url("/models").toString(), privateRequestFilter = PrivateRequestFilter(PrivateRequestFilter.Policy(enabled = false)))
+            val registry = ModelCatalogRegistry(catalogUrl = server.url("/models").toString())
             server.enqueue(MockResponse().setBody("""{"openai":{"models":{"moving":{"modalities":{"input":["image","pdf"]}}}}}"""))
             registry.refresh(force = true)
             assertTrue(ModelCapabilityResolver.resolve(ProviderKind.OPENAI_COMPATIBLE, OpenAiWireMode.CHAT_COMPLETIONS, "moving", "gateway", registry).pdf)

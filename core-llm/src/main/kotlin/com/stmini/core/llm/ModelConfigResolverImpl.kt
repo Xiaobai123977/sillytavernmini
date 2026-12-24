@@ -29,10 +29,6 @@ class ModelConfigResolverImpl(
             val provider = byId.getValue(entry.providerId)
             val ref = entry.overrideSecretRef ?: provider.secretRef
             val key = secretStore.get(ref)
-            if (key == null) {
-                missingKey = true
-                continue
-            }
             targets += ResolvedExecutionTarget.of(
                 poolEntryId = entry.id,
                 providerId = provider.id,
@@ -42,7 +38,7 @@ class ModelConfigResolverImpl(
                 modelId = entry.modelId,
                 headers = provider.defaultHeaders,
                 additionalSensitiveHeaderNames = provider.additionalSensitiveHeaderNames,
-                apiKey = key,
+                apiKey = key ?: SecretMaterial.of(""),
                 sampling = mergeSampling(entry.sampling, request.presetSamplingOverride),
                 capabilities = ModelCapabilityResolver.resolve(provider.kind, provider.apiWireMode, entry.modelId, provider.id.value, modelCatalogRegistry, entry.capabilities),
             )

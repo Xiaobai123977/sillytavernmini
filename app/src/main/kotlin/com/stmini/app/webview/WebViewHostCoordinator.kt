@@ -111,8 +111,8 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
 
     private fun render(host: StminiWebViewHost?, request: WebViewRenderRequest) {
         if (host == null) { pendingRenderRequest = request; return }
-        if (!request.floorId.matches(Regex("[A-Za-z0-9_-]{1,64}")) || request.floorId == "host" ||
-            request.html.length > 512 * 1024 || request.summary.length > 4096) return
+        require(request.floorId.isNotBlank() && request.floorId != "host")
+        require(request.html.length <= 16 * 1024 * 1024 && request.summary.length <= 4096)
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             kotlinx.coroutines.MainScope().launch { render(host, request) }
             return

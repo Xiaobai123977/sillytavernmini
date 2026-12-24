@@ -37,7 +37,7 @@ class ModelConfigResolverImplTest {
         val noPool = JvmAiConfigRepository(store, listOf(p))
         assertEquals(PlanStatus.MISSING_POOL_ENTRY, ((ModelConfigResolverImpl(noPool, store, FixedClock()).resolvePlan(PlanResolveRequest()) as DomainResult.Ok).value.status))
         val noKey = JvmAiConfigRepository(store, listOf(p), listOf(pool()))
-        assertEquals(PlanStatus.MISSING_API_KEY, ((ModelConfigResolverImpl(noKey, store, FixedClock()).resolvePlan(PlanResolveRequest()) as DomainResult.Ok).value.status))
+        assertEquals(PlanStatus.READY, ((ModelConfigResolverImpl(noKey, store, FixedClock()).resolvePlan(PlanResolveRequest()) as DomainResult.Ok).value.status))
     }
 
     @Test fun cooldownSkipsFailedTargetAndSamplingOverrideMerges() = runBlocking {

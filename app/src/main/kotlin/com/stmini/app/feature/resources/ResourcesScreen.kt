@@ -72,7 +72,7 @@ fun ResourcesScreen(container: StminiAppContainer) {
             "扩展运行状态" -> Column {
                 Text("运行时活跃帧 ${policy.activeFrameCount}")
                 Text("Epoch ${web.scopeEpoch} · Runtime ${web.runtimeId} · ${web.state} · generation ${web.generation}")
-                Button(onClick = { scope.launch { vm.rebuildSandbox() } }) { Text("撤销 Epoch 并重建卡片宿主") }
+                Button(onClick = { scope.launch { vm.rebuildSandbox() } }) { Text("重置卡片宿主") }
             }
             else -> Column {
                 OutlinedTextField(ui.script, vm::setScript, Modifier.fillMaxWidth(), label = { Text("STscript") })

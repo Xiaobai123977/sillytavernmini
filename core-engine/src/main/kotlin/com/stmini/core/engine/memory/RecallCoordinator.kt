@@ -38,7 +38,7 @@ class RecallCoordinator(
                         }
                     }
                 }
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { /* lexical fallback */ }
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* lexical fallback */ }
         }
         val ranked = scorer.rank(query, atoms, vectorScores, topK, budgetChars)
         return DomainResult.Ok(ranked.map { MemoryRecallHit(it.atom.id, it.fusedScore, it.atom.text) })
@@ -76,7 +76,7 @@ class RecallCoordinator(
         val committed = try {
             store.commitDistillation(parsed.profile, profile.version, atoms + globalAtoms, parsed.upsertAtoms, parsed.deleteAtomIds, checkpoint,
                 expectedCheckpointRevision, parsed.globalProfile, globalProfile?.version, parsed.globalUpsertAtoms, parsed.globalDeleteAtomIds)
-        } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Throwable) {
+        } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
             return DomainResult.Err(DomainError.IntegrityFailed("memory_commit_failed", failure.message ?: "Memory commit failed"))
         }
         if (committed is DomainResult.Err) return committed
@@ -117,7 +117,7 @@ class RecallCoordinator(
     }
 
     private suspend fun safeIndex(block: suspend () -> DomainResult<VectorIndexBatchResult>) {
-        try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { /* durable commit remains authoritative */ }
+        try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* durable commit remains authoritative */ }
     }
     private fun scopeKind(scope: String) = when { scope == "global" -> MemoryScopeKind.GLOBAL; scope.startsWith("character:") -> MemoryScopeKind.CHARACTER; else -> MemoryScopeKind.CHAT }
     private fun scopeId(scope: String) = when { scope == "global" -> "global"; scope.startsWith("character:") -> scope.removePrefix("character:"); scope.startsWith("chat:") -> scope.removePrefix("chat:"); else -> scope }

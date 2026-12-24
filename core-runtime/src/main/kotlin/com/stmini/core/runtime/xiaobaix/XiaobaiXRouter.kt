@@ -28,14 +28,11 @@ class XiaobaiXRouter(
         val method = request.method.lowercase()
         val methodTail = method.removePrefix("xiaobaix.").removePrefix("xiaobai.")
         val eventId = ((request.params.root as? kotlinx.serialization.json.JsonObject)?.get("eventId") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-        val eventKey = eventId?.takeIf { it.isNotBlank() && it.length <= 128 }?.let { "${auth.runtimeId}:${auth.frameId}:$it" }
+        val eventKey = eventId?.takeIf { it.isNotBlank() }?.let { "${auth.runtimeId}:${auth.frameId}:$it" }
         val excluded = EXCLUDED.firstOrNull { methodTail == it || methodTail.startsWith("$it.") }
         if (excluded != null) {
             val error = CapabilityUnsupportedError(excluded, "Permanently excluded XiaobaiX capability: $excluded")
             return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED, errorCode = error.code, errorMessage = error.message)
-        }
-        if (methodTail !in ALLOWED_METHODS && ALLOWED_METHODS.none { methodTail.startsWith("$it.") }) {
-            return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED, errorCode = "capability_unsupported", errorMessage = "Unsupported XiaobaiX method: ${request.method}")
         }
         val canonicalMethod = "xiaobai.$methodTail"
         val handler = handlers[method] ?: handlers[canonicalMethod] ?: return BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.DENIED,
@@ -73,7 +70,6 @@ class XiaobaiXRouter(
     }
 
     companion object {
-        private val ALLOWED_METHODS = setOf("context", "worldbook", "generate", "state", "vars", "resolve", "varevent")
         private val EXCLUDED = setOf("ebook", "os", "agent", "cloud", "xiaobai_os", "assistant_agent", "cloud_tasks")
     }
 }
