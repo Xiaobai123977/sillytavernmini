@@ -74,7 +74,7 @@ object RegexEngine {
         return regex.replace(input) { match ->
             if (!global && replacements++ > 0) return@replace match.value
             replacements++
-            val replacement = Regex("""(?i)\{\{match}}|\$(\d+)|\$<([^>]+)>""").replace(script.replaceString) { token ->
+            val replacement = MATCH_REPLACEMENT_REGEX.replace(script.replaceString) { token ->
                 if (token.value.equals("{{match}}", ignoreCase = true)) match.value
                 else {
                     val index = token.groupValues[1].toIntOrNull()
@@ -102,10 +102,10 @@ object RegexEngine {
     }
 
     private fun substituteEscapedMacros(source: String, macroSubstitution: (String) -> String): String =
-        Regex("\\{\\{.*?}}")
+        MACRO_TOKEN_REGEX
             .replace(source) { match -> sanitizeRegexMacro(macroSubstitution(match.value)) }
 
-    private fun sanitizeRegexMacro(value: String): String = Regex("[\\n\\r\\t\\u000B\\u000C\\u0000.^$*+?{}\\[\\]\\\\/|()]")
+    private fun sanitizeRegexMacro(value: String): String = REGEX_SPECIAL_CHARS
         .replace(value) { match ->
             when (match.value) {
                 "\\n" -> "\\n"
@@ -135,9 +135,9 @@ object RegexEngine {
         }
         return null
     }
-    private fun translateJsPattern(p: String): String = p.replace(Regex("\\(\\?<([A-Za-z_$][A-Za-z0-9_$]*)>"), "(?<$1>")
+    private fun translateJsPattern(p: String): String = JsRegexTranslator.toAndroidIcuPattern(p)
     private fun namedGroup(source: String, match: MatchResult, name: String): String? {
-        val names = Regex("\\(\\?<([A-Za-z_$][A-Za-z0-9_$]*)>").findAll(source).map { it.groupValues[1] }.toList()
+        val names = NAMED_GROUP_REGEX.findAll(source).map { it.groupValues[1] }.toList()
         return names.indexOf(name).takeIf { it >= 0 }?.let { index -> match.groups.getOrNullSafe(index + 1)?.value }
     }
     private fun MatchGroupCollection.getOrNullSafe(index: Int): MatchGroup? = if (index in 0 until size) this[index] else null
@@ -145,4 +145,9 @@ object RegexEngine {
         val actual = if (characterOverride != null) trim.replace("{{char}}", characterOverride) else trim
         text.replace(actual, "")
     }
+
+    private val MATCH_REPLACEMENT_REGEX = Regex("""(?i)\{\{match\}\}|\$(\d+)|\$<([^>]+)>""")
+    private val MACRO_TOKEN_REGEX = Regex("\\{\\{.*?\\}\\}")
+    private val REGEX_SPECIAL_CHARS = Regex("[\\n\\r\\t\\u000B\\u000C\\u0000.^$*+?{}\\[\\]\\\\/|()]")
+    private val NAMED_GROUP_REGEX = Regex("\\(\\?<([A-Za-z_$][A-Za-z0-9_$]*)>")
 }

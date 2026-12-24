@@ -34,21 +34,15 @@ class CapabilityManifestDetector {
                 is JsonArray -> element.forEach(::inspect)
                 is JsonPrimitive -> if (element.isString) {
                     val text = element.content
-                    if (Regex("<\\s*(html|script|iframe)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
-                        if (Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "varevent" else markup = true
+                    if (HTML_SCRIPT_TAG_REGEX.containsMatchIn(text) || VAREVENT_TAG_REGEX.containsMatchIn(text)) {
+                        if (VAREVENT_TAG_REGEX.containsMatchIn(text)) caps += "varevent" else markup = true
                     }
-                    if (Regex("\\bxbgetvar(?:\\s*::|\\s*\\()", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "LittleWhiteBox"
-                    if (Regex("\\[(?:initvar|mvu_update|mvu\\b)[^]]*]", RegexOption.IGNORE_CASE).containsMatchIn(text) || Regex("\\bmvu_update\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) caps += "mvu"
-                    if (Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).any { it.value.startsWith("https://", true) }) {
-                        val externalResource = listOf(
-                        Regex("<\\s*link\\b(?=[^>]*\\bhref\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-                        Regex("<\\s*script\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-                        Regex("<\\s*img\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-                        Regex("@font-face\\s*\\{[^}]*url\\(\\s*['\"]?https://", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-                    ).any { it.containsMatchIn(text) }
-                        if (externalResource) caps += "external_https_resources"
+                    if (XB_GETVAR_REGEX.containsMatchIn(text)) caps += "LittleWhiteBox"
+                    if (MVU_BRACKET_TAG_REGEX.containsMatchIn(text) || MVU_UPDATE_TOKEN_REGEX.containsMatchIn(text)) caps += "mvu"
+                    if (URL_REGEX.findAll(text).any { it.value.startsWith("https://", true) }) {
+                        if (EXTERNAL_RESOURCE_REGEXES.any { it.containsMatchIn(text) }) caps += "external_https_resources"
                     }
-                    Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE).findAll(text).forEach { urls += it.value }
+                    URL_REGEX.findAll(text).forEach { urls += it.value }
                 }
             }
         }
@@ -76,5 +70,20 @@ class CapabilityManifestDetector {
             } }.toSet()
             when { types.isEmpty() -> "array_empty"; types.size > 1 -> "array_mixed"; else -> "array_${types.single()}" }
         }
+    }
+
+    private companion object {
+        val HTML_SCRIPT_TAG_REGEX = Regex("<\\s*(html|script|iframe)\\b", RegexOption.IGNORE_CASE)
+        val VAREVENT_TAG_REGEX = Regex("<\\s*varevent\\b", RegexOption.IGNORE_CASE)
+        val XB_GETVAR_REGEX = Regex("\\bxbgetvar(?:\\s*::|\\s*\\()", RegexOption.IGNORE_CASE)
+        val MVU_BRACKET_TAG_REGEX = Regex("\\[(?:initvar|mvu_update|mvu\\b)[^\\]]*\\]", RegexOption.IGNORE_CASE)
+        val MVU_UPDATE_TOKEN_REGEX = Regex("\\bmvu_update\\b", RegexOption.IGNORE_CASE)
+        val URL_REGEX = Regex("https?://[^\\\"\\s<>]+", RegexOption.IGNORE_CASE)
+        val EXTERNAL_RESOURCE_REGEXES = listOf(
+            Regex("<\\s*link\\b(?=[^>]*\\bhref\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+            Regex("<\\s*script\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+            Regex("<\\s*img\\b(?=[^>]*\\bsrc\\s*=\\s*['\"]https://)[^>]*>", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+            Regex("@font-face\\s*\\{[^}]*url\\(\\s*['\"]?https://", options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        )
     }
 }

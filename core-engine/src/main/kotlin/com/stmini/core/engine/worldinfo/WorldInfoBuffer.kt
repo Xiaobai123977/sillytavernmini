@@ -1,5 +1,7 @@
 package com.stmini.core.engine.worldinfo
 
+import com.stmini.core.engine.regex.JsRegexTranslator
+
 /** Holds scan text and applies the same literal/`/pattern/flags` key rules as SillyTavern. */
 class WorldInfoBuffer(private val text: String) {
     fun matches(key: String, entry: WorldInfoEntry, globalCaseSensitive: Boolean = false, globalWholeWords: Boolean = false): Boolean {
@@ -27,7 +29,7 @@ class WorldInfoBuffer(private val text: String) {
         if ('i' in flags) options += RegexOption.IGNORE_CASE
         if ('m' in flags) options += RegexOption.MULTILINE
         if ('s' in flags) options += RegexOption.DOT_MATCHES_ALL
-        return runCatching { Regex(key.substring(1, close), options) to flags.toSet() }.getOrNull()
+        return runCatching { Regex(JsRegexTranslator.toAndroidIcuPattern(key.substring(1, close)), options) to flags.toSet() }.getOrNull()
     }
 
     fun matchingKeyCount(keys: List<String>, entry: WorldInfoEntry, globalCaseSensitive: Boolean = false, globalWholeWords: Boolean = false): Int =

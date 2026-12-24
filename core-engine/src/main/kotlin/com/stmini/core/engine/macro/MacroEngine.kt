@@ -26,7 +26,7 @@ class MacroEngine {
     ): MacroResult {
         val local = localVariables.toMutableMap()
         val global = globalVariables.toMutableMap()
-        val output = render(source, context, local, global, 0, source, context.macroOffset).replace(Regex("(?:\\\\r?\\\\n)*\\{\\{trim}}(?:\\\\r?\\\\n)*", RegexOption.IGNORE_CASE), "")
+        val output = render(source, context, local, global, 0, source, context.macroOffset).replace(TRIM_MACRO_REGEX, "")
         return MacroResult(output, local.toMap(), global.toMap())
     }
 
@@ -165,12 +165,16 @@ class MacroEngine {
     }
     private fun formatNumber(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
     private fun roll(spec: String, random: Random): String {
-        val match = Regex("^(\\d+)[dD](\\d+)([+-]\\d+)?$").matchEntire(spec.trim()) ?: return ""
+        val match = ROLL_SPEC_REGEX.matchEntire(spec.trim()) ?: return ""
         val count = match.groupValues[1].toIntOrNull()?.coerceIn(0, 1000) ?: return ""
         val sides = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: return ""
         val modifier = match.groupValues[3].toIntOrNull() ?: 0
         return (repeat(count) { random.nextInt(1, sides + 1) }.sum() + modifier).toString()
     }
     private fun repeat(count: Int, block: () -> Int): List<Int> = List(count) { block() }
-    private companion object { const val MAX_NESTING = 64 }
+    private companion object {
+        const val MAX_NESTING = 64
+        val TRIM_MACRO_REGEX = Regex("(?:\\r?\\n)*\\{\\{trim\\}\\}(?:\\r?\\n)*", RegexOption.IGNORE_CASE)
+        val ROLL_SPEC_REGEX = Regex("^(\\d+)[dD](\\d+)([+-]\\d+)?$")
+    }
 }

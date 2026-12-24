@@ -350,11 +350,18 @@ class ByafCardCodec : CardCodec {
     }
 
     private fun replaceMacros(value: String): String = value
-        .replace(Regex("#\\{user\\}:", RegexOption.IGNORE_CASE), "{{user}}:")
-        .replace(Regex("#\\{character\\}:", RegexOption.IGNORE_CASE), "{{char}}:")
-        .replace(Regex("\\{character\\}(?!})", RegexOption.IGNORE_CASE), "{{char}}")
-        .replace(Regex("\\{user\\}(?!})", RegexOption.IGNORE_CASE), "{{user}}")
+        .replace(USER_COLON_MACRO_REGEX, "{{user}}:")
+        .replace(CHAR_COLON_MACRO_REGEX, "{{char}}:")
+        .replace(CHAR_MACRO_REGEX, "{{char}}")
+        .replace(USER_MACRO_REGEX, "{{user}}")
 
     private fun buildJsonObjectCompat(vararg fields: Pair<String, JsonElement>): JsonObject = JsonObject(linkedMapOf(*fields))
     private class ByafValidationException(val code: String, override val message: String) : Exception(message)
+
+    private companion object {
+        val USER_COLON_MACRO_REGEX = Regex("#\\{user\\}:", RegexOption.IGNORE_CASE)
+        val CHAR_COLON_MACRO_REGEX = Regex("#\\{character\\}:", RegexOption.IGNORE_CASE)
+        val CHAR_MACRO_REGEX = Regex("\\{character\\}(?!\\})", RegexOption.IGNORE_CASE)
+        val USER_MACRO_REGEX = Regex("\\{user\\}(?!\\})", RegexOption.IGNORE_CASE)
+    }
 }

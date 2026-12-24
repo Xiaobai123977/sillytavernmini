@@ -26,12 +26,12 @@ class VareventEngine {
     data class Evaluation(val event: EventDescriptor, val matched: Boolean, val display: String?)
 
     fun parse(source: String): ParsedVarevents {
-        val blocks = Regex("<varevent\\b[^>]*>([\\s\\S]*?)</varevent>", RegexOption.IGNORE_CASE).findAll(source)
+        val blocks = VAREVENT_BLOCK_REGEX.findAll(source)
         val output = mutableListOf<VareventBlock>()
         var order = 0
         blocks.forEachIndexed { blockIndex, block ->
             val body = block.groupValues[1]
-            val sections = Regex("(?m)^\\s*\\[event\\.([^]]+)]\\s*$").findAll(body).toList()
+            val sections = EVENT_SECTION_REGEX.findAll(body).toList()
             val events = mutableListOf<EventDescriptor>()
             sections.forEachIndexed { index, heading ->
                 val start = heading.range.last + 1
@@ -46,7 +46,7 @@ class VareventEngine {
                         fields[key] = unquote(value)
                     }
                 }
-                val targets = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)")
+                val targets = VAR_CALL_REGEX
                     .findAll(fields["condition"].orEmpty()).map { it.groupValues[1] }.distinct().toList()
                 events += EventDescriptor(order++, heading.groupValues[1], fields["condition"], targets,
                     fields.filterKeys { it !in setOf("condition", "once", "trigger") }, raw, blockIndex)
@@ -87,7 +87,7 @@ class VareventEngine {
     private fun unquote(value: String): String = if (value.length >= 2 && value.first() in "\"'" && value.last() == value.first()) value.substring(1, value.length - 1) else value
 
     private class ConditionParser(private val source: String, private val readPath: (String) -> JsonElement?) {
-        private val tokens = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)(?:\\.length)?|&&|\\|\\||>=|<=|==|!=|>|<|\\(|\\)|-?\\d+(?:\\.\\d+)?|true|false|'[^']*'|\\\"[^\\\"]*\\\"", RegexOption.IGNORE_CASE)
+        private val tokens = CONDITION_TOKEN_REGEX
             .findAll(source).map { it.value }.toList()
         private var index = 0
         fun parse(): Boolean {
@@ -116,7 +116,7 @@ class VareventEngine {
             if (index >= tokens.size) throw IllegalArgumentException("Incomplete varevent condition")
             val token = tokens[index++]
             if (token.startsWith("var")) {
-                val path = Regex("[`'\"]([^`'\"]+)[`'\"]").find(token)?.groupValues?.get(1) ?: throw IllegalArgumentException("Invalid var() expression")
+                val path = QUOTED_VAR_PATH_REGEX.find(token)?.groupValues?.get(1) ?: throw IllegalArgumentException("Invalid var() expression")
                 val value = readPath(path)
                 return if (token.endsWith(".length")) when (value) {
                     is kotlinx.serialization.json.JsonArray -> value.size
@@ -140,5 +140,13 @@ class VareventEngine {
         }
         private fun truth(value: Any?): Boolean = when (value) { is Boolean -> value; is Number -> value.toDouble() != 0.0; null -> false; else -> value.toString().isNotEmpty() }
         private fun number(value: Any?): Double = (value as? Number)?.toDouble() ?: value?.toString()?.toDoubleOrNull() ?: Double.NaN
+    }
+
+    private companion object {
+        val VAREVENT_BLOCK_REGEX = Regex("<varevent\\b[^>]*>([\\s\\S]*?)</varevent>", RegexOption.IGNORE_CASE)
+        val EVENT_SECTION_REGEX = Regex("(?m)^\\s*\\[event\\.([^\\]]+)\\]\\s*$")
+        val VAR_CALL_REGEX = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)")
+        val CONDITION_TOKEN_REGEX = Regex("var\\s*\\(\\s*[`'\"]([^`'\"]+)[`'\"]\\s*\\)(?:\\.length)?|&&|\\|\\||>=|<=|==|!=|>|<|\\(|\\)|-?\\d+(?:\\.\\d+)?|true|false|'[^']*'|\\\"[^\\\"]*\\\"", RegexOption.IGNORE_CASE)
+        val QUOTED_VAR_PATH_REGEX = Regex("[`'\"]([^`'\"]+)[`'\"]")
     }
 }

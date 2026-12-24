@@ -20,15 +20,14 @@ class ImagePromptPlanner {
     }
     private fun Boolean?.orFalse()=this==true
     fun renderTemplate(template:String,nlEnabled:Boolean):String {
-        val pattern=Regex("\\{\\{([#^])nl}}([\\s\\S]*?)\\{\\{/nl}}")
-        return pattern.replace(template) { match ->
+        return NL_SECTION_REGEX.replace(template) { match ->
             val enabled=match.groupValues[1]=="#"
             if(enabled==nlEnabled) match.groupValues[2] else ""
         }.replace("{{nl}}",if(nlEnabled) "natural language" else "")
     }
     fun parse(raw:String):Plan? {
-        val clean=raw.replace(Regex("(?s)<think>.*?</think>"),"").trim()
-        val candidates=Regex("```(?:json)?\\s*([\\s\\S]*?)```",RegexOption.IGNORE_CASE).findAll(clean).map{it.groupValues[1].trim()} + sequenceOf(clean)
+        val clean=raw.replace(THINK_BLOCK_REGEX,"").trim()
+        val candidates=FENCE_JSON_REGEX.findAll(clean).map{it.groupValues[1].trim()} + sequenceOf(clean)
         for(candidate in candidates) try {
             val root=Json.parseToJsonElement(candidate).jsonObject
             val images=root["images"]?.jsonArray.orEmpty().mapNotNull { el -> runCatching {
@@ -43,4 +42,10 @@ class ImagePromptPlanner {
         return null
     }
     fun replaceCharacterFallback(text:String,names:Map<String,String>):String = names.entries.fold(text){s,(name,tags)->s.replace("@$name",tags)}
+
+    private companion object {
+        val NL_SECTION_REGEX = Regex("\\{\\{([#^])nl\\}\\}([\\s\\S]*?)\\{\\{/nl\\}\\}")
+        val THINK_BLOCK_REGEX = Regex("(?s)<think>.*?</think>")
+        val FENCE_JSON_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+    }
 }

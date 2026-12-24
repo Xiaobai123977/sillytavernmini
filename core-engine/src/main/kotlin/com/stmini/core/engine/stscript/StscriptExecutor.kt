@@ -1,5 +1,6 @@
 package com.stmini.core.engine.stscript
 
+import com.stmini.core.engine.regex.JsRegexTranslator
 import com.stmini.core.model.CapabilityUnsupportedError
 import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
@@ -157,7 +158,7 @@ class StscriptExecutor(
             "split" -> return Outcome((args.getOrElse(0) { input.orEmpty() }).split(args.getOrElse(1) { "," }).joinToString("\n"))
             "join" -> return Outcome(args.drop(1).joinToString(args.firstOrNull() ?: ","))
             "array-wrap" -> return Outcome(if (args.firstOrNull()?.trim()?.startsWith('[') == true) args.first() else "[${args.joinToString(",") { JsonPrimitive(it).toString() }}]")
-            "array-unwrap" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).removePrefix("[").removeSuffix("]").replace(Regex("^\\\"|\\\"$"), ""))
+            "array-unwrap" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).removePrefix("[").removeSuffix("]").replace(UNWRAP_QUOTE_REGEX, ""))
             "add", "sub", "mul", "div", "mod", "pow", "max", "min" -> return Outcome(math(name, if (input != null) listOf(input) + args else args))
             "round" -> return Outcome(round(args.firstOrNull()?.toDoubleOrNull() ?: 0.0).toLong().toString())
             "abs" -> return Outcome(formatNumber(abs(args.firstOrNull()?.toDoubleOrNull() ?: 0.0)))
@@ -167,7 +168,15 @@ class StscriptExecutor(
             "or" -> return Outcome(args.any(::truthy).toString())
             "xor" -> return Outcome((args.count(::truthy) == 1).toString())
             "test" -> return Outcome(test(args).toString())
-            "match", "regex" -> return Outcome((args.getOrNull(1)?.let { Regex(it).containsMatchIn(args.firstOrNull().orEmpty()) } ?: false).toString())
+            "match", "regex" -> {
+                val pattern = args.getOrNull(1) ?: return Outcome("false")
+                val compiled = try {
+                    Regex(JsRegexTranslator.toAndroidIcuPattern(pattern))
+                } catch (e: java.util.regex.PatternSyntaxException) {
+                    throw IllegalArgumentException("Invalid regex pattern: ${e.message}", e)
+                }
+                return Outcome(compiled.containsMatchIn(args.firstOrNull().orEmpty()).toString())
+            }
             "delay" -> { kotlinx.coroutines.delay((args.firstOrNull()?.toLongOrNull() ?: 0L).coerceIn(0, 60_000)); return Outcome(input ?: "") }
             "fuzzy" -> return Outcome(args.firstOrNull() ?: input.orEmpty())
             "trimtokens", "prompt-post-processing" -> return Outcome(args.firstOrNull() ?: input.orEmpty())
@@ -197,7 +206,7 @@ class StscriptExecutor(
     private fun closureValue(value: String): StscriptValue? = null
     private fun findClosure(call: StscriptCommandCall, named: String, unnamedIndex: Int): StscriptClosure? =
         (call.namedArguments[named] as? StscriptValue.Closure)?.value ?: (call.unnamedArguments.getOrNull(unnamedIndex) as? StscriptValue.Closure)?.value
-    private fun expand(value: String, scope: StscriptScope): String = Regex("\\{\\{([^{}]+)}}").replace(value) { match ->
+    private fun expand(value: String, scope: StscriptScope): String = TEMPLATE_VAR_REGEX.replace(value) { match ->
         val key = match.groupValues[1]
         when {
             key == "pipe" -> scope.pipe
@@ -262,4 +271,9 @@ class StscriptExecutor(
     }
     private fun unsupportedResult(name: String): Outcome = throw StscriptDomainException(CapabilityUnsupportedError("stscript.$name"))
     private class StscriptDomainException(val error: DomainError) : RuntimeException(error.message)
+
+    private companion object {
+        val UNWRAP_QUOTE_REGEX = Regex("^\\\"|\\\"$")
+        val TEMPLATE_VAR_REGEX = Regex("\\{\\{([^{}]+)\\}\\}")
+    }
 }

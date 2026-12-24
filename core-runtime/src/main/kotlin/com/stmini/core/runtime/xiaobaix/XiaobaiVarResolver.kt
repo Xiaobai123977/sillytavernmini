@@ -42,10 +42,9 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
         resolve(scope, epoch, path).mapValue { value -> if (value == null) "" else toYaml(value, 0, withArrayIndices) }
 
     suspend fun replaceMacros(scope: ScopeKey, epoch: Long, text: String): DomainResult<String> {
-        val pattern = Regex("\\{\\{(xbgetvar|xbgetvar_yaml_idx|xbgetvar_yaml)::([^}]+)}}", RegexOption.IGNORE_CASE)
         val output = StringBuilder()
         var cursor = 0
-        for (match in pattern.findAll(text)) {
+        for (match in XB_GETVAR_MACRO_REGEX.findAll(text)) {
             output.append(text, cursor, match.range.first)
             val resolved = when (match.groupValues[1].lowercase()) {
                 "xbgetvar" -> xbgetvar(scope, epoch, match.groupValues[2])
@@ -61,6 +60,7 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
     }
 
     companion object {
+        private val XB_GETVAR_MACRO_REGEX = Regex("\\{\\{(xbgetvar|xbgetvar_yaml_idx|xbgetvar_yaml)::([^}]+)\\}\\}", RegexOption.IGNORE_CASE)
         private sealed interface PathSegment { data class Key(val value: String) : PathSegment; data class Index(val value: Int) : PathSegment }
 
         private fun parsePath(path: String): List<PathSegment>? {
