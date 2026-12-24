@@ -5,6 +5,7 @@ import com.stmini.core.engine.group.GroupMember
 import com.stmini.core.engine.group.GroupMessage
 import com.stmini.core.engine.group.GroupSettings
 import com.stmini.core.engine.group.GroupActivationStrategy as EngineGroupActivationStrategy
+import com.stmini.core.engine.image.ChatImageHook
 import com.stmini.core.engine.macro.MacroContext
 import com.stmini.core.engine.macro.MacroEngine
 import com.stmini.core.engine.macro.MacroMessage
@@ -79,6 +80,7 @@ class ChatFacadeImpl(
     private val memoryHook: ChatMemoryHook? = null,
     private val chatMemoryCoordinator: ChatMemoryAtomicCoordinator? = null,
     private val mediaAttachmentStore: MediaAttachmentStore? = null,
+    private val imageHook: ChatImageHook? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -165,6 +167,7 @@ class ChatFacadeImpl(
         if (result is DomainResult.Ok) {
             if (!hasActiveGeneration(chatId)) chatMutexes.remove(chatId)
             cleanupUnreferencedAttachments(attachmentIds)
+            runCatching { imageHook?.onChatDeleted(chatId) }
         }
         return result
     }
@@ -497,8 +500,17 @@ class ChatFacadeImpl(
                         memoryHook?.onTurnCompleted(chatId, completedSnapshot.summary.characterId, completedSnapshot)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (failure: Throwable) {
+                    } catch (failure: Exception) {
                         System.err.println("Post-turn memory distillation failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
+                    }
+                }
+                scope.launch {
+                    try {
+                        imageHook?.onAssistantReply(chatId, assistant)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        System.err.println("Post-turn image planning failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
                     }
                 }
             }

@@ -100,11 +100,18 @@ class StminiAppContainer(
         distiller = { chatId, through -> memoryDistiller.distill(chatId, through) },
         turnDistiller = { snapshot -> memoryDistiller.distillAutomatically(snapshot) })
     val chatMemoryAtomicCoordinator: ChatMemoryAtomicCoordinator = JvmChatMemoryAtomicCoordinator(chatRepository, memoryStore, assetTransactionRunner)
+    val imageGenClient: ImageGenClient = OkHttpImageGenClient(secretStore, media = mediaAttachmentStore)
+    val imageGenRepository: ImageGenRepository = com.stmini.core.storage.image.JvmImageGenRepository(blobStore)
+    val imageGenFacade: ImageGenFacade = com.stmini.core.engine.image.ImageGenFacadeImpl(
+        imageGenRepository, imageGenClient, modelConfigResolver, llmClient, mediaAttachmentStore, clock, ids,
+        transcoder = AndroidImageTranscoder(),
+    )
     val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
         chatMemoryCoordinator = chatMemoryAtomicCoordinator,
-        mediaAttachmentStore = mediaAttachmentStore)
+        mediaAttachmentStore = mediaAttachmentStore,
+        imageHook = imageGenFacade as com.stmini.core.engine.image.ChatImageHook)
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
     val scopedVariableRepository = ScopedVariableRepositoryImpl(runtimeStatePersistence)

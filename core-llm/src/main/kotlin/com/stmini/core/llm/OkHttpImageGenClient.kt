@@ -1,0 +1,319 @@
+package com.stmini.core.llm
+
+import com.stmini.core.model.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.zip.ZipInputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Native NovelAI and ComfyUI client. Every response image is capped before buffering. */
+class OkHttpImageGenClient(
+    private val secrets: SecretStore,
+    private val http: OkHttpClient = OkHttpClient.Builder().build(),
+    private val media: MediaAttachmentStore? = null,
+) : ImageGenClient {
+    private val gates = ConcurrentHashMap<String, Semaphore>()
+
+    override suspend fun generate(request: ImageGenRequest): DomainResult<GeneratedImage> = when (request.config.backend) {
+        ImageBackendKind.NAI -> generateNai(request)
+        ImageBackendKind.COMFYUI -> generateComfy(request)
+    }
+
+    private suspend fun generateNai(r: ImageGenRequest): DomainResult<GeneratedImage> {
+        val plan = r.config.naiPlans.firstOrNull() ?: return fail("No NovelAI plan configured")
+        val endpoint = r.config.naiEndpoints.firstOrNull { it.id == plan.endpointId } ?: return fail("NovelAI endpoint not found")
+        val gate = gates.computeIfAbsent("nai:${endpoint.id}") { Semaphore(endpoint.maxConcurrency.coerceAtLeast(1)) }
+        gate.acquireCancellable()
+        try {
+            val secret = endpoint.secretRef?.let { secrets.get(it)?.unsafeReveal() }.orEmpty()
+            val model = plan.model
+            val v5Medium = model == "nai-diffusion-5-full-medium"
+            val isV4 = model.startsWith("nai-diffusion-4-5") || model.startsWith("nai-diffusion-5")
+            val artist = plan.artistPresetId?.let { id -> r.config.artistPresets.firstOrNull { it.id == id } }
+            val prompt = listOf(r.prompt, r.nl.takeIf(String::isNotBlank), artist?.positiveTags, artist?.qualityTags)
+                .filterNotNull().filter(String::isNotBlank).joinToString(", ")
+            val negative = listOf(r.negative, plan.negativeOverride ?: artist?.negativeTags.orEmpty()).filter(String::isNotBlank).joinToString(", ")
+            val precise = if (v5Medium) emptyList() else plan.activePreciseRefs.take(16).mapNotNull { active ->
+                val item = r.config.preciseReferences.firstOrNull { it.id == active.referenceId } ?: return@mapNotNull null
+                val bytes = (media?.get(item.mediaId) as? DomainResult.Ok)?.value ?: return@mapNotNull null
+                if (bytes.size > MAX_IMAGE) throw IOException("Precise reference exceeds 32 MiB")
+                val caption = when (item.type) {
+                    PreciseReferenceType.CHARACTER -> "character"
+                    PreciseReferenceType.STYLE -> "style"
+                    PreciseReferenceType.CHARACTER_AND_STYLE -> "character and style"
+                }
+                PreciseRef(item, active, bytes, caption)
+            }
+            val activeVibes = if (precise.isEmpty() && isV4 && !model.startsWith("nai-diffusion-5")) plan.activeVibes.mapNotNull { ref ->
+                val vibe = r.config.vibes.firstOrNull { it.id == ref.vibeId } ?: return@mapNotNull null
+                if (vibe.encodedByModel[vibeModelKey(model)].isNullOrBlank()) null else ref to vibe
+            } else emptyList()
+            val parameters = buildJsonObject {
+                val dimensions = if (r.orientation == ImageOrientation.PORTRAIT) plan.portraitSize else plan.landscapeSize
+                put("width", dimensions.substringBefore('x').toIntOrNull() ?: 832)
+                put("height", dimensions.substringAfter('x').toIntOrNull() ?: 1216)
+                put("seed", r.seed); put("steps", if (v5Medium) 14 else plan.steps)
+                put("sampler", if (v5Medium) "k_euler_ancestral" else plan.sampler)
+                put("noise_schedule", plan.noiseSchedule); put("scale", plan.scale)
+                put("cfg_rescale", if (v5Medium) 0 else plan.cfgRescale)
+                put("n_samples", 1); put("ucPreset", 3); put("qualityToggle", true)
+                put("negative_prompt", negative)
+                if (isV4) {
+                    val chars = buildJsonArray { r.characters.forEach { add(charCaption(it.tag)) } }
+                    put("v4_prompt", buildJsonObject { put("caption", buildJsonObject { put("base_caption", prompt); put("char_captions", chars) }); put("use_coords", false); put("use_order", true) })
+                    put("v4_negative_prompt", buildJsonObject { put("caption", buildJsonObject { put("base_caption", negative); put("char_captions", buildJsonArray { r.characters.forEach { add(charCaption("")) } }) }); put("legacy_uc", false) })
+                    put("reference_image_multiple_cached", buildJsonArray {})
+                } else put("prompt", prompt)
+                if (!isV4) {
+                    put("reference_image_multiple", buildJsonArray {})
+                    put("reference_information_extracted_multiple", buildJsonArray {})
+                    put("reference_strength_multiple", buildJsonArray {})
+                }
+                if (activeVibes.isNotEmpty()) {
+                    put("reference_image_multiple_cached", buildJsonArray {
+                        activeVibes.forEach { (_, vibe) ->
+                            val encoded = vibe.encodedByModel.getValue(vibeModelKey(model))
+                            add(buildJsonObject { put("cache_secret_key", "${vibe.id}:${vibeModelKey(model)}"); put("data", encoded) })
+                        }
+                    })
+                    put("reference_strength_multiple", buildJsonArray { activeVibes.forEach { (ref, _) -> add(ref.strength.coerceIn(0.0, 1.0)) } })
+                }
+                if (precise.isNotEmpty()) {
+                    put("director_reference_descriptions", buildJsonArray { precise.forEach { ref -> add(buildJsonObject { put("caption", buildJsonObject { put("base_caption", ref.caption); put("char_captions", buildJsonArray {}) }); put("legacy_uc", false) }) } })
+                    put("director_reference_information_extracted", buildJsonArray { precise.forEach { add(1) } })
+                    put("director_reference_strength_values", buildJsonArray { precise.forEach { add(refStrength(it).coerceIn(0.0, if (model.startsWith("nai-diffusion-5")) 5.0 else 1.0)) } })
+                    put("director_reference_secondary_strength_values", buildJsonArray { precise.forEach { add(if (model.startsWith("nai-diffusion-5")) 0.0 else (1 - it.active.fidelity).coerceIn(0.0, 1.0)) } })
+                    put("director_reference_images_cached", buildJsonArray { precise.forEachIndexed { i, _ -> add(buildJsonObject { put("cache_secret_key", "director:$i"); put("data", "director_ref_$i") }) } })
+                }
+            }
+            val bodyJson = buildJsonObject { put("input", prompt); put("model", model); put("action", "generate"); put("parameters", parameters) }.toString()
+            val body = if (precise.isEmpty()) bodyJson.toRequestBody(JSON) else MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("request", null, bodyJson.toRequestBody("application/json".toMediaType()))
+                .also { builder -> precise.forEachIndexed { i, ref -> builder.addFormDataPart("director_ref_$i", "ref_$i.png", ref.bytes.toRequestBody("image/png".toMediaType())) } }.build()
+            for (attempt in 0 until MAX_ATTEMPTS) {
+                try {
+                    val req = Request.Builder().url(naiEndpoint(endpoint.baseUrl, "generate-image")).post(body)
+                        .apply { if (secret.isNotBlank()) header("Authorization", "Bearer $secret") }.build()
+                    executeCancellable(req).use { response ->
+                        if (!response.isSuccessful) {
+                            val message = "NovelAI HTTP ${response.code}: ${readError(response.body?.byteStream())}"
+                            if (response.code != 429 || attempt == MAX_ATTEMPTS - 1) return fail(message, response.code)
+                            delay(retryDelay(response.header("Retry-After"), attempt))
+                            return@use
+                        }
+                        val bytes = readLimited(response.body?.byteStream() ?: throw IOException("Empty NovelAI response"))
+                        return DomainResult.Ok(unzipFirst(bytes))
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (io: IOException) {
+                    if (attempt == MAX_ATTEMPTS - 1) return fail(io.message ?: "NovelAI network failure")
+                    delay(500L shl attempt)
+                }
+            }
+            return fail("NovelAI request failed")
+        } finally { gate.release() }
+    }
+
+    override suspend fun encodeVibe(endpoint: NaiEndpoint, model: String, image: ByteArray): DomainResult<String> {
+        if (image.size > MAX_IMAGE) return fail("Image exceeds 32 MiB")
+        val gate = gates.computeIfAbsent("nai:${endpoint.id}") { Semaphore(endpoint.maxConcurrency.coerceAtLeast(1)) }
+        gate.acquireCancellable()
+        try {
+            val secret = endpoint.secretRef?.let { secrets.get(it)?.unsafeReveal() }.orEmpty()
+            val payload = buildJsonObject { put("image", java.util.Base64.getEncoder().encodeToString(image)); put("information_extracted", 1); put("model", model) }.toString().toRequestBody(JSON)
+            repeat(MAX_ATTEMPTS) { attempt ->
+                try {
+                    val req = Request.Builder().url(naiEndpoint(endpoint.baseUrl, "encode-vibe")).post(payload).apply { if(secret.isNotBlank()) header("Authorization", "Bearer $secret") }.build()
+                    executeCancellable(req).use { response ->
+                        if (!response.isSuccessful) {
+                            val message = "NovelAI vibe HTTP ${response.code}: ${readError(response.body?.byteStream())}"
+                            if (response.code != 429 || attempt == MAX_ATTEMPTS - 1) return fail(message, response.code)
+                            delay(retryDelay(response.header("Retry-After"), attempt))
+                            return@use
+                        }
+                        val bytes = readLimited(response.body?.byteStream() ?: throw IOException("Empty vibe response"))
+                        if (bytes.size < 100) return fail("Vibe encoding data is unexpectedly short")
+                        return DomainResult.Ok(java.util.Base64.getEncoder().encodeToString(bytes))
+                        delay(retryDelay(response.header("Retry-After"), attempt))
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (error: IOException) { if(attempt == MAX_ATTEMPTS - 1) return fail(error.message ?: "Vibe encoding failed"); delay(500L shl attempt) }
+            }
+            return fail("Vibe encoding failed")
+        } finally { gate.release() }
+    }
+
+    override suspend fun comfyObjectInfo(server: ComfyServer): DomainResult<String> = getText(endpointUrl(server.baseUrl, "object_info"))
+
+    private suspend fun generateComfy(r: ImageGenRequest): DomainResult<GeneratedImage> {
+        val server = r.config.comfyServers.firstOrNull() ?: return fail("No ComfyUI server configured")
+        val preset = r.config.comfyPresets.firstOrNull { it.serverId == server.id } ?: return fail("No ComfyUI preset configured")
+        val gate = gates.computeIfAbsent("comfy:${server.id}") { Semaphore(server.maxConcurrency.coerceAtLeast(1)) }
+        gate.acquireCancellable()
+        try {
+            val dimensions = if (r.orientation == ImageOrientation.PORTRAIT) preset.portraitSize else preset.landscapeSize
+            val width = dimensions.substringBefore('x').toIntOrNull() ?: 832
+            val height = dimensions.substringAfter('x').toIntOrNull() ?: 1216
+            val comicLayout = r.comicLayout
+            val prompt = if (preset.kind == ComfyPresetKind.COMIC && comicLayout != null)
+                buildMossPrompt(comicLayout, width, height, r.prompt) else r.prompt
+            val workflow = renderWorkflowTemplate(preset.workflowJson, prompt, r.negative, r.seed, width, height, r.nl)
+            val submitted = requestJson(endpointUrl(server.baseUrl, "prompt"), buildJsonObject { put("prompt", Json.parseToJsonElement(workflow)) }.toString())
+            val id = (submitted as? DomainResult.Ok)?.value?.let { Json.parseToJsonElement(it).jsonObject["prompt_id"]?.jsonPrimitive?.content }
+                ?: return (submitted as? DomainResult.Err) ?: fail("ComfyUI response missing prompt_id")
+            val deadline = System.currentTimeMillis() + 600_000
+            while (System.currentTimeMillis() < deadline) {
+                delay(500)
+                val history = getText(endpointUrl(server.baseUrl, "history/$id"))
+                if (history is DomainResult.Err) return history
+                val root = runCatching { Json.parseToJsonElement((history as DomainResult.Ok).value).jsonObject[id]?.jsonObject }.getOrNull()
+                val out = root?.get("outputs")?.jsonObject?.values?.firstNotNullOfOrNull { node ->
+                    val obj = node.jsonObject
+                    (obj["images"] as? JsonArray)?.firstOrNull() ?: (obj["gifs"] as? JsonArray)?.firstOrNull()
+                }?.jsonObject
+                if (out != null) {
+                    val filename = out["filename"]?.jsonPrimitive?.content ?: continue
+                    val subfolder = out["subfolder"]?.jsonPrimitive?.content.orEmpty()
+                    val type = out["type"]?.jsonPrimitive?.content ?: "output"
+                    val url = endpointUrl(server.baseUrl, "view").toHttpUrl().newBuilder()
+                        .addQueryParameter("filename", filename).addQueryParameter("subfolder", subfolder).addQueryParameter("type", type).build()
+                    return getImage(url.toString())
+                }
+            }
+            return fail("ComfyUI timed out")
+        } finally { gate.release() }
+    }
+
+    private suspend fun requestJson(url: String, json: String, secretRef: String? = null): DomainResult<String> {
+        val secret = secretRef?.let { secrets.get(it)?.unsafeReveal() }.orEmpty()
+        val request = Request.Builder().url(url).post(json.toRequestBody(JSON)).apply { if (secret.isNotBlank()) header("Authorization", "Bearer $secret") }.build()
+        return executeText(request)
+    }
+    private suspend fun getText(url: String): DomainResult<String> = executeText(Request.Builder().url(url).get().build())
+    private suspend fun getImage(url: String): DomainResult<GeneratedImage> = try {
+        executeCancellable(Request.Builder().url(url).get().build()).use { response ->
+            if (!response.isSuccessful) fail("ComfyUI HTTP ${response.code}: ${readError(response.body?.byteStream())}", response.code)
+            else {
+                val bytes = readLimited(response.body?.byteStream() ?: throw IOException("Empty ComfyUI image response"))
+                DomainResult.Ok(GeneratedImage(bytes, response.header("Content-Type")?.substringBefore(';') ?: "image/png"))
+            }
+        }
+    } catch (cancelled: CancellationException) { throw cancelled } catch (error: IOException) { fail(error.message ?: "ComfyUI request failed") }
+    private suspend fun executeText(request: Request): DomainResult<String> = try {
+        executeCancellable(request).use { response ->
+            if (!response.isSuccessful) fail("HTTP ${response.code}: ${readError(response.body?.byteStream())}", response.code)
+            else {
+                val bytes = readLimited(response.body?.byteStream() ?: throw IOException("Empty response"))
+                DomainResult.Ok(bytes.toString(Charsets.UTF_8))
+            }
+        }
+    } catch (cancelled: CancellationException) { throw cancelled } catch (error: IOException) { fail(error.message ?: "Image request failed") }
+
+    private suspend fun executeCancellable(request: Request): Response = suspendCancellableCoroutine { continuation ->
+        val call = http.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isActive) continuation.resume(response) else response.close()
+            }
+        })
+    }
+
+    fun renderWorkflowTemplate(raw: String, prompt: String, negative: String, seed: Long, width: Int, height: Int, nl: String = ""): String {
+        fun replace(element: JsonElement): JsonElement = when (element) {
+            is JsonObject -> JsonObject(element.mapValues { replace(it.value) })
+            is JsonArray -> JsonArray(element.map(::replace))
+            is JsonPrimitive -> {
+                val value = element.contentOrNull
+                when (value) {
+                    "%seed%" -> JsonPrimitive(seed); "%width%" -> JsonPrimitive(width); "%height%" -> JsonPrimitive(height)
+                    else -> JsonPrimitive((value ?: "").replace("%prompt%", prompt).replace("%negative_prompt%", negative).replace("%nl%", nl).replace("%seed%", seed.toString()).replace("%width%", width.toString()).replace("%height%", height.toString()))
+                }
+            }
+        }
+        return replace(Json.parseToJsonElement(raw)).toString()
+    }
+
+    /** Port of mossLayout.ts buildMossPrompt / toAbsCentralized. */
+    fun buildMossPrompt(layout: ComicLayout, width: Int, height: Int, prefix: String = ""): String {
+        val caption = listOf(prefix.trim(), layout.summary.trim()).filter(String::isNotEmpty).joinToString(", ")
+        if (layout.items.isEmpty()) return caption
+        val items = buildJsonArray {
+            layout.items.forEach { item ->
+                val box = item.bbox
+                require(box.size == 4) { "Comic bbox must contain y0,x0,y1,x1" }
+                val y0 = minOf(box[0], box[2]); val y1 = maxOf(box[0], box[2])
+                val x0 = minOf(box[1], box[3]); val x1 = maxOf(box[1], box[3])
+                val halfH = height / 2; val halfW = width / 2
+                add(buildJsonObject {
+                    put("label", item.label); put("caption", item.caption)
+                    if (item.label == "text") put("text", item.text)
+                    put("bbox", buildJsonArray { add(kotlin.math.floor(y0 * height / 1000.0).toInt() - halfH); add(kotlin.math.floor(x0 * width / 1000.0).toInt() - halfW); add(kotlin.math.ceil(y1 * height / 1000.0).toInt() - halfH); add(kotlin.math.ceil(x1 * width / 1000.0).toInt() - halfW) })
+                })
+            }
+        }
+        return buildJsonObject { put("summary", buildJsonObject { put("caption", caption) }); put("items", items); put("bbox_coord_space", "abs_centralized"); put("bbox_format", "yxyx") }.toString()
+    }
+
+    private fun charCaption(tag: String) = buildJsonObject { put("char_caption", tag); put("centers", buildJsonArray { add(buildJsonObject { put("x", 0.5); put("y", 0.5) }) }) }
+    private fun refStrength(ref: PreciseRef) = ref.active.strength
+    private data class PreciseRef(val item: NaiPreciseRefItem, val active: NaiPreciseRefConfig, val bytes: ByteArray, val caption: String)
+    private fun vibeModelKey(model: String) = when {
+        model.contains("nai-diffusion-5-full") -> "v5full"; model.contains("nai-diffusion-5-curated") -> "v5curated"
+        model.contains("4-5-curated") -> "v4-5curated"; model.contains("4-5-full") -> "v4-5full"
+        else -> "v4-5full"
+    }
+    private suspend fun Semaphore.acquireCancellable() {
+        while (!tryAcquire()) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); delay(25) }
+    }
+    private fun endpointUrl(base: String, path: String) = "${base.trim().trimEnd('/')}/${path.trimStart('/')}"
+    private fun naiEndpoint(base: String, path: String): String {
+        val clean = base.trim().trimEnd('/')
+        val suffix = "ai/${path.trimStart('/')}"
+        return if (clean.endsWith("/$suffix") || clean.endsWith("/${path.trimStart('/')}")) clean else "$clean/$suffix"
+    }
+    private fun readError(input: java.io.InputStream?): String = input?.use { stream ->
+        val buffer = ByteArray(1024); val out = ByteArrayOutputStream()
+        while (out.size() < 4096) { val n = stream.read(buffer, 0, minOf(buffer.size, 4096 - out.size())); if (n < 0) break; out.write(buffer, 0, n) }
+        out.toString(Charsets.UTF_8.name()).take(500)
+    }.orEmpty()
+    private fun readLimited(input: java.io.InputStream): ByteArray = input.use { stream ->
+        val out = ByteArrayOutputStream(); val buffer = ByteArray(8192)
+        while (true) { val n = stream.read(buffer); if (n < 0) break; if (out.size() + n > MAX_IMAGE) throw IOException("Image response exceeds 32 MiB"); out.write(buffer, 0, n) }
+        out.toByteArray()
+    }
+    private fun unzipFirst(zip: ByteArray): GeneratedImage = ZipInputStream(zip.inputStream()).use { input ->
+        while (true) { val entry = input.nextEntry ?: break; if (!entry.isDirectory) {
+            val bytes = readLimited(input)
+            return@use GeneratedImage(bytes, if (entry.name.endsWith(".jpg", true)) "image/jpeg" else "image/png")
+        } }
+        throw IOException("NovelAI ZIP contains no image")
+    }
+    private fun retryDelay(header: String?, attempt: Int): Long {
+        val millis = header?.trim()?.toLongOrNull()?.times(1000)
+        val date = if (millis == null) runCatching { ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis() }.getOrNull() else null
+        return (millis ?: date ?: (500L shl attempt)).coerceIn(0, 30_000)
+    }
+    private fun fail(message: String, status: Int? = null) = DomainResult.Err(DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, status, false, false, message))
+
+    companion object { const val MAX_IMAGE = 32 * 1024 * 1024; private const val MAX_ATTEMPTS = 3; private val JSON = "application/json".toMediaType() }
+}
