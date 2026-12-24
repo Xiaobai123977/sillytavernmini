@@ -116,7 +116,7 @@ fun QuickReplyEditorScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = name.ifBlank { "编辑快捷回复" },
-            kicker = "Quick Reply · ${items.size} 个按钮",
+            kicker = "快捷回复 · ${items.size} 个按钮",
             onBack = onBack,
             useDisplayStyle = false,
             trailing = { SecondaryOutlineButton("保存", onClick = ::save) },
@@ -172,9 +172,9 @@ fun QuickReplyEditorScreen(
                 title = { Text("编辑快捷按钮", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
                 text = {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EditorialTextField(draft.label, { draft = draft.copy(label = it) }, label = "标签 (label)")
+                        EditorialTextField(draft.label, { draft = draft.copy(label = it) }, label = "按钮标签")
                         EditorialTextField(draft.message, { draft = draft.copy(message = it) }, label = "执行内容（文本或 /STscript）", singleLine = false, minLines = 3, maxLines = 8)
-                        EditorialTextField(draft.title, { draft = draft.copy(title = it) }, label = "提示 (title)")
+                        EditorialTextField(draft.title, { draft = draft.copy(title = it) }, label = "悬停提示")
                         EditorialSwitchRow("隐藏按钮 (isHidden)", draft.isHidden, { draft = draft.copy(isHidden = it) })
                         EditorialSwitchRow("显示标签 (showLabel)", draft.showLabel, { draft = draft.copy(showLabel = it) })
                         EditorialSwitchRow("不自动发送 (disableSend)", draft.disableSend, { draft = draft.copy(disableSend = it) })

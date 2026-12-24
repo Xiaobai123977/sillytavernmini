@@ -129,12 +129,12 @@ internal fun RegexScriptFormFields(
     var testOutput by remember { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        EditorialTextField(value.scriptName, { onChange(value.copy(scriptName = it)) }, label = "名称 (scriptName)")
-        EditorialTextField(value.findRegex, { onChange(value.copy(findRegex = it)) }, label = "匹配正则 (findRegex)", placeholder = "/pattern/gi")
-        EditorialTextField(value.replaceString, { onChange(value.copy(replaceString = it)) }, label = "替换文本 (replaceString)", singleLine = false, minLines = 3, maxLines = 8)
-        EditorialTextField(value.trimStrings, { onChange(value.copy(trimStrings = it)) }, label = "Trim Strings（每行一条）", singleLine = false, minLines = 2, maxLines = 5)
+        EditorialTextField(value.scriptName, { onChange(value.copy(scriptName = it)) }, label = "规则名称")
+        EditorialTextField(value.findRegex, { onChange(value.copy(findRegex = it)) }, label = "匹配规则", placeholder = "/pattern/gi")
+        EditorialTextField(value.replaceString, { onChange(value.copy(replaceString = it)) }, label = "替换文本", singleLine = false, minLines = 3, maxLines = 8)
+        EditorialTextField(value.trimStrings, { onChange(value.copy(trimStrings = it)) }, label = "裁剪词条（每行一条）", singleLine = false, minLines = 2, maxLines = 5)
 
-        Text("作用位置 (placement)", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+        Text("作用位置", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
         val placementItems = listOf(
             RegexPlacement.USER_INPUT.value to "1 用户输入",
             RegexPlacement.AI_OUTPUT.value to "2 AI输出",
@@ -152,7 +152,7 @@ internal fun RegexScriptFormFields(
             }
         }
 
-        Text("宏替换模式 (substituteRegex)", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+        Text("宏替换模式", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
         SunkenSegmentedBar(
             items = listOf("0 不替换", "1 原文", "2 转义"),
             selectedIndex = value.substituteRegex.coerceIn(0, 2),
@@ -160,8 +160,8 @@ internal fun RegexScriptFormFields(
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            EditorialTextField(value.minDepth, { onChange(value.copy(minDepth = it)) }, label = "minDepth", placeholder = "不限", modifier = Modifier.weight(1f))
-            EditorialTextField(value.maxDepth, { onChange(value.copy(maxDepth = it)) }, label = "maxDepth", placeholder = "不限", modifier = Modifier.weight(1f))
+            EditorialTextField(value.minDepth, { onChange(value.copy(minDepth = it)) }, label = "最小深度", placeholder = "不限", modifier = Modifier.weight(1f))
+            EditorialTextField(value.maxDepth, { onChange(value.copy(maxDepth = it)) }, label = "最大深度", placeholder = "不限", modifier = Modifier.weight(1f))
         }
 
         EditorialSwitchRow("禁用 (disabled)", value.disabled, { onChange(value.copy(disabled = it)) })
@@ -261,7 +261,7 @@ fun CharacterRegexScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = "内置正则",
-            kicker = "${detail?.summary?.name.orEmpty()} · regex_scripts",
+            kicker = "${detail?.summary?.name.orEmpty()} · 内置正则",
             onBack = onBack,
             useDisplayStyle = false,
             trailing = { SecondaryOutlineButton("保存", onClick = ::saveAll) },

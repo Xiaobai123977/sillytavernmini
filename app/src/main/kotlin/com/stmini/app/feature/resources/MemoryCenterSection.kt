@@ -227,7 +227,7 @@ internal fun MemoryCenterSection(
 
         // RecallProfile form
         EditorialCard(contentPadding = PaddingValues(14.dp)) {
-            Text("RecallProfile 配置", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Text("记忆召回配置", style = MaterialTheme.typography.titleSmall, color = palette.ink)
             Spacer(Modifier.height(8.dp))
             Text("访问策略", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
             SunkenSegmentedBar(

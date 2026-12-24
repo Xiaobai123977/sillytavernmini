@@ -754,4 +754,88 @@ class ChatAttachmentE2ETest {
         assertTrue(llm.lastRequest!!.messages.none { it.attachments.isNotEmpty() })
         assertEquals("kept", ((chats.get(legacyId) as DomainResult.Ok).value.messages.first().extra.root as JsonObject)["futureField"]?.jsonPrimitive?.content)
     }
+
+    @Test fun `phase76 respects explicit worldinfo false empty draft force recommended stream and sampling`() = runBlocking {
+        val character = makeCharacter()
+        val explicitOffBook = WorldbookDetail(
+            WorldbookSummary(WorldbookId("wb-off"), "ExplicitOff", 2, 0, 0),
+            RawJsonDocument.fromJsonString("""{
+                "scan_depth": 1,
+                "recursive_scanning": false,
+                "entries": {
+                    "e1": {"uid": "e1", "key": ["trigger-a"], "content": "Mentions chain-key", "position": 0},
+                    "e2": {"uid": "e2", "key": ["chain-key"], "content": "RECURSIVE_HIT", "position": 0}
+                }
+            }"""),
+        )
+        val settings = TestSettings()
+        val preset = PresetDetail(
+            PresetSummary(PresetId("p-samp"), "PresetSamp", PresetKind.OPENAI, true, 0, 0),
+            RawJsonDocument.fromJsonString("""{"temperature": 0.42, "openai_max_tokens": 321, "prompts": [{"identifier": "worldInfoBefore", "name": "WI", "role": "system", "content": "", "system_prompt": true}, {"identifier": "chatHistory", "name": "CH", "role": "system", "content": "", "marker": true, "system_prompt": true}], "prompt_order": [{"character_id": 100001, "order": [{"identifier": "worldInfoBefore", "enabled": true}, {"identifier": "chatHistory", "enabled": true}]}]}"""),
+        )
+        settings.configureActivePreset(preset.summary.id)
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        var lastResolve: PlanResolveRequest? = null
+        val capturingResolver = object : ModelConfigResolver {
+            override suspend fun resolvePlan(request: PlanResolveRequest): DomainResult<GenerationPlan> {
+                lastResolve = request
+                return TestResolver().resolvePlan(request)
+            }
+        }
+        var forceRecommended = false
+        val prefs = ChatGenPreferences(
+            streamEnabled = false,
+            maxContextTokens = 4096,
+            defaultMaxResponseTokens = 777,
+            defaultTemperature = 0.88,
+            defaultTopP = 0.91,
+            worldInfoRecursive = true,
+            worldInfoScanDepth = 4,
+            worldInfoMaxRecursionSteps = 4,
+        )
+        val facade = ChatFacadeImpl(
+            TestCharacterRepository(character),
+            TestWorldbookRepository(explicitOffBook),
+            TestPresetRepository(preset),
+            TestRegexRepository(),
+            TestPersonaRepository(),
+            TestGroupRepository(),
+            chats,
+            settings,
+            capturingResolver,
+            llm,
+            TestClock,
+            TestIds(),
+            CoroutineScope(Dispatchers.Default),
+            preferencesProvider = { prefs },
+            forceRecommendedWorldbookProvider = { forceRecommended },
+        )
+        val created = (facade.createSession(character.summary.id) as DomainResult.Ok).value
+        val bound = (facade.bindSessionResources(created.summary.id, created.summary.revision, OptionalField.Unset, OptionalField.Explicit.ofList(listOf(explicitOffBook.summary.id))) as DomainResult.Ok).value
+        val msg = ChatMessage.of(MessageId("u1"), "user", "You", null, "trigger-a", listOf("trigger-a"), 0, false, 1L, RawJsonDocument.empty())
+        assertTrue(chats.save(ChatSessionSnapshot.of(bound.summary.copy(messageCount = 1), listOf(msg), null, bound.boundWorldbookIds), bound.summary.revision) is DomainResult.Ok)
+
+        // With explicit recursive_scanning=false and scan_depth=1, empty draft must NOT consume depth slot,
+        // and global worldInfoRecursive=true must NOT override explicit false.
+        val previewOff = (facade.previewPrompt(created.summary.id, "") as DomainResult.Ok).value
+        assertTrue(previewOff.systemMessages.any { it.content.contains("Mentions chain-key") }, "empty draft should not consume scan_depth=1 slot")
+        assertFalse(previewOff.systemMessages.any { it.content.contains("RECURSIVE_HIT") }, "explicit recursive_scanning=false must win over global true")
+
+        // forceRecommendedWorldbookProvider overrides recursive & depth >= 4
+        forceRecommended = true
+        val previewForced = (facade.previewPrompt(created.summary.id, "") as DomainResult.Ok).value
+        assertTrue(previewForced.systemMessages.any { it.content.contains("RECURSIVE_HIT") }, "forceRecommended should force recursion on")
+
+        // Generation passes streamEnabled=false, preset sampling, and global default sampling
+        val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.sendUserMessage(created.summary.id, "hello", "p76-gen") is DomainResult.Ok)
+        withTimeout(5000) { completed.await() }
+        assertFalse(llm.lastRequest!!.stream)
+        assertEquals(0.42, lastResolve?.presetSamplingOverride?.temperature)
+        assertEquals(321, lastResolve?.presetSamplingOverride?.maxOutputTokens)
+        assertEquals(0.88, lastResolve?.globalDefaultSampling?.temperature)
+        assertEquals(0.91, lastResolve?.globalDefaultSampling?.topP)
+        assertEquals(777, lastResolve?.globalDefaultSampling?.maxOutputTokens)
+    }
 }

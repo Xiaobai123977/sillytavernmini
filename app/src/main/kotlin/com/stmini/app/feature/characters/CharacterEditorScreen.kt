@@ -182,7 +182,7 @@ fun CharacterEditorScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = name.ifBlank { "编辑角色" },
-            kicker = if (isV2V3) "V2/V3 无损编辑" else "V1 无损编辑",
+            kicker = if (isV2V3) "角色卡编辑" else "旧版角色卡编辑",
             onBack = onBack,
             useDisplayStyle = false,
             trailing = {
@@ -298,17 +298,17 @@ fun CharacterEditorScreen(
                 )
             }
 
-            EditorialTextField(name, { name = it }, label = "角色名称 (name)")
-            EditorialTextField(creator, { creator = it }, label = "作者 (creator)")
+            EditorialTextField(name, { name = it }, label = "角色名称")
+            EditorialTextField(creator, { creator = it }, label = "作者")
             EditorialTextField(tagsText, { tagsText = it }, label = "标签（逗号分隔）", placeholder = "奇幻, 治愈, 原创")
-            EditorialTextField(description, { description = it }, label = "角色设定 (description)", singleLine = false, minLines = 4, maxLines = 12)
-            EditorialTextField(personality, { personality = it }, label = "性格 (personality)", singleLine = false, minLines = 2, maxLines = 8)
-            EditorialTextField(scenario, { scenario = it }, label = "场景 (scenario)", singleLine = false, minLines = 2, maxLines = 8)
-            EditorialTextField(firstMes, { firstMes = it }, label = "开场白 (first_mes)", singleLine = false, minLines = 3, maxLines = 12)
-            EditorialTextField(mesExample, { mesExample = it }, label = "对话示例 (mes_example)", singleLine = false, minLines = 3, maxLines = 12)
-            EditorialTextField(systemPrompt, { systemPrompt = it }, label = "系统提示 (system_prompt)", singleLine = false, minLines = 2, maxLines = 8)
-            EditorialTextField(postHistory, { postHistory = it }, label = "后置指令 (post_history_instructions)", singleLine = false, minLines = 2, maxLines = 8)
-            EditorialTextField(creatorNotes, { creatorNotes = it }, label = "作者备注 (creator_notes)", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(description, { description = it }, label = "角色设定", singleLine = false, minLines = 4, maxLines = 12)
+            EditorialTextField(personality, { personality = it }, label = "性格", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(scenario, { scenario = it }, label = "场景", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(firstMes, { firstMes = it }, label = "开场白", singleLine = false, minLines = 3, maxLines = 12)
+            EditorialTextField(mesExample, { mesExample = it }, label = "对话示例", singleLine = false, minLines = 3, maxLines = 12)
+            EditorialTextField(systemPrompt, { systemPrompt = it }, label = "系统提示", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(postHistory, { postHistory = it }, label = "后置指令", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(creatorNotes, { creatorNotes = it }, label = "作者备注", singleLine = false, minLines = 2, maxLines = 8)
 
             // Alternate greetings
             EditorialCard(verticalArrangementSafePadding = 14.dp) {

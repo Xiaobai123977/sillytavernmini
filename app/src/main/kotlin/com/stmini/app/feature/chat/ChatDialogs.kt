@@ -131,7 +131,7 @@ internal fun SessionResourcesDialog(
                 Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("当前会话人设（Persona）", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Text("当前会话人设", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -214,7 +214,7 @@ internal fun PromptPreviewDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
         shape = RoundedCornerShape(20.dp),
-        title = { Text("Prompt 预览", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        title = { Text("提示词预览", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(
                 Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
@@ -225,7 +225,7 @@ internal fun PromptPreviewDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.secondary,
                 )
-                Text("System 段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Text("系统段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.systemMessages.forEach { msg ->
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
@@ -233,7 +233,7 @@ internal fun PromptPreviewDialog(
                         Text(msg.content.ifBlank { "（空）" }, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.ink)
                     }
                 }
-                Text("Conversation 段（${snapshot.conversationMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Text("对话段（${snapshot.conversationMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.conversationMessages.forEach { msg ->
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
@@ -318,7 +318,7 @@ internal fun ScopedVariablesDialog(
         title = {
             Text(
                 if (selectedKind == VariableScopeKind.MESSAGE && initialMessage != null)
-                    "楼层变量 · Swipe #${initialMessage.activeSwipeIndex + 1}"
+                    "楼层变量 · 候选 #${initialMessage.activeSwipeIndex + 1}"
                 else "快捷变量",
                 style = MaterialTheme.typography.headlineSmall,
                 color = palette.ink,

@@ -124,7 +124,7 @@ fun GroupEditorScreen(
                 Text("发言激活策略", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 Spacer(Modifier.height(8.dp))
                 SunkenSegmentedBar(
-                    items = GroupActivationStrategy.entries.map { it.name },
+                    items = GroupActivationStrategy.entries.map { it.labelZh() },
                     selectedIndex = strategy.ordinal,
                     onSelect = { strategy = GroupActivationStrategy.entries[it] },
                 )

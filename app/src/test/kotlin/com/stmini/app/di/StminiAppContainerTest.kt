@@ -629,4 +629,77 @@ js_execute: "alert(1)"
             assertEquals("embed-custom", reloaded.embeddingSelection.value.modelId)
         } finally { directory.deleteRecursively() }
     } }
+
+    @Test
+    fun `phase76 custom font blob backup dynamic switches and namespace preference`() = runBlocking { withTimeout(10_000) {
+        val srcDir = Files.createTempDirectory("stmini-p76-src-").toFile()
+        val dstDir = Files.createTempDirectory("stmini-p76-dst-").toFile()
+        try {
+            val fontBytes = byteArrayOf(0x00, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04)
+            val src = StminiAppContainer(srcDir, fontValidator = { it.length() == fontBytes.size.toLong() })
+            val imported = (src.importCustomFont("WarmSerif.ttf", fontBytes) as DomainResult.Ok).value
+            src.updateDisplayPreferences { it.copy(chatFontId = imported.id, uiFontId = imported.id, chatFontSizeSp = 18f, displayScale = 1.1f) }
+            src.updateChatGenPreferences { it.copy(streamEnabled = false, maxContextTokens = 6144, defaultTemperature = 0.72, worldInfoScanDepth = 7) }
+            assertNotNull(src.resolveFontFile(imported.id))
+
+            // Export full backup
+            val backupBytes = java.io.ByteArrayOutputStream().also { out ->
+                assertTrue(src.backupService.export(out) is DomainResult.Ok)
+            }.toByteArray()
+
+            // Wipe source font & verify fallback
+            assertTrue(src.deleteCustomFont(imported.id) is DomainResult.Ok)
+            assertEquals(null, src.displayPreferences.value.chatFontId)
+            assertEquals(null, src.displayPreferences.value.uiFontId)
+            assertEquals(null, src.resolveFontFile(imported.id))
+            assertEquals(null, src.blobStore.read("${StminiAppContainer.CUSTOM_FONT_BLOB_PREFIX}${imported.id}"))
+
+            // Restore into clean destination container
+            val dst = StminiAppContainer(dstDir, fontValidator = { true })
+            assertTrue(dst.backupService.restore(java.io.ByteArrayInputStream(backupBytes), BackupRestoreMode.OVERWRITE) is DomainResult.Ok)
+            assertEquals(imported.id, dst.displayPreferences.value.chatFontId)
+            assertEquals(18f, dst.displayPreferences.value.chatFontSizeSp)
+            assertEquals(false, dst.chatGenPreferences.value.streamEnabled)
+            assertEquals(6144, dst.chatGenPreferences.value.maxContextTokens)
+            assertEquals(0.72, dst.chatGenPreferences.value.defaultTemperature)
+            val restoredFontFile = dst.resolveFontFile(imported.id)
+            assertNotNull(restoredFontFile)
+            assertTrue(fontBytes.contentEquals(restoredFontFile!!.readBytes()))
+
+            // Dynamic extension switches and xiaobaiVariablesVersion default namespace
+            val bridge = dst.webViewBridge
+            val spec = FrameRegistration.of("p76-frame", FrameKind.MESSAGE_FRAME, "https://appassets.androidplatform.net", 11, runtimeId = "p76-rt")
+            val handle = (bridge.registerFrame(spec) as DomainResult.Ok).value
+            assertTrue(bridge.bindWindowProxy(spec.frameId, "p76-proxy"))
+            val auth = BridgeAuthContext.of("p76-proxy", spec.runtimeId, spec.frameId, handle.frameToken, "https://appassets.androidplatform.net", handle.tokenGeneration)
+            suspend fun call(method: String, params: String = "{}") =
+                bridge.handleAuthenticatedMessage(auth, """{"requestId":"r-$method","frameId":"${spec.frameId}","scopeEpoch":11,"method":"$method","params":$params}""".toByteArray())
+
+            // Disable MVU -> blocks tavern.mvu.* while tavern.variables.get still works
+            assertTrue(dst.updateExtensionRuntimeConfig { it.copy(mvuEnabled = false, xiaobaiVariablesVersion = "2.0") } is DomainResult.Ok)
+            val mvuBlocked = call("tavern.mvu.get", "{}")
+            assertEquals(BridgeResponseStatus.DENIED, mvuBlocked.status)
+            assertEquals("extension_disabled", mvuBlocked.errorCode)
+            assertEquals(BridgeResponseStatus.OK, call("tavern.variables.get", """{"scope":"global"}""").status)
+
+            // Disable TavernHelper -> blocks all tavern.*
+            assertTrue(dst.updateExtensionRuntimeConfig { it.copy(tavernHelperEnabled = false) } is DomainResult.Ok)
+            val thBlocked = call("tavern.variables.get", """{"scope":"global"}""")
+            assertEquals(BridgeResponseStatus.DENIED, thBlocked.status)
+            assertEquals("extension_disabled", thBlocked.errorCode)
+
+            // XiaobaiX default namespace follows version "2.0" -> state2
+            assertEquals(BridgeResponseStatus.OK, call("xiaobai.state.set", """{"value":{"v":2}}""").status)
+            val s2 = (dst.xiaobaiStateService.readNamespace("p76-rt", XiaobaiStateService.STATE2_NAMESPACE, 11) as DomainResult.Ok).value
+            assertTrue(s2.value.toString().contains("2"))
+
+            // Disable XiaobaiX -> blocks xiaobai.* and xiaobaix.*
+            assertTrue(dst.updateExtensionRuntimeConfig { it.copy(xiaobaiEnabled = false) } is DomainResult.Ok)
+            assertEquals("extension_disabled", call("xiaobai.context.get").errorCode)
+            assertEquals("extension_disabled", call("xiaobaix.context.get").errorCode)
+        } finally {
+            srcDir.deleteRecursively()
+            dstDir.deleteRecursively()
+        }
+    } }
 }

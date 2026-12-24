@@ -361,6 +361,7 @@ private fun chatMessageJson(message: ChatMessage): JsonObject {
     values["swipes"] = stringArray(message.swipes)
     values["activeSwipeIndex"] = JsonPrimitive(message.activeSwipeIndex)
     values["isSystem"] = JsonPrimitive(message.isSystem)
+    values["isHidden"] = JsonPrimitive(message.isHidden)
     values["createdAtEpochMs"] = JsonPrimitive(message.createdAtEpochMs)
     values["name"] = JsonPrimitive(message.speakerName)
     values["is_user"] = JsonPrimitive(message.role.equals("user", ignoreCase = true))
@@ -380,7 +381,7 @@ private fun encodeChat(record: ChatRecord): ByteArray {
 
 private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
     val root = element as? JsonObject ?: throw IllegalArgumentException("Chat message must be an object")
-    val known = setOf("id", "role", "speakerName", "speakerCharacterId", "text", "swipes", "activeSwipeIndex", "isSystem", "createdAtEpochMs", "name", "is_user", "mes", "send_date", "swipe_id", "is_system")
+    val known = setOf("id", "role", "speakerName", "speakerCharacterId", "text", "swipes", "activeSwipeIndex", "isSystem", "isHidden", "createdAtEpochMs", "name", "is_user", "mes", "send_date", "swipe_id", "is_system")
     val unknown = LinkedHashMap<String, JsonElement>()
     root.forEach { (key, value) -> if (key !in known) unknown[key] = value }
     val role = root.optionalString("role") ?: if (root["is_user"].isJsTruthy()) "user" else "assistant"
@@ -403,6 +404,7 @@ private fun chatMessage(element: JsonElement, ordinal: Int): ChatMessage {
         isSystem = (root["is_system"] ?: root["isSystem"]).isJsTruthy(),
         createdAtEpochMs = createdAt,
         extra = RawJsonDocument.fromJsonObject(JsonObject(unknown)),
+        isHidden = root["isHidden"].isJsTruthy(),
     )
 }
 

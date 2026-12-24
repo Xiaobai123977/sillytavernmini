@@ -1,6 +1,7 @@
 package com.stmini.core.runtime
 
 import com.stmini.core.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,8 +52,16 @@ class ExtensionFacadeImpl(
         val applied = patch.applyTo(RevisionedDocument(settingsRevision, settings), "extension_settings", "runtime")
         if (applied is DomainResult.Err) return@withLock applied
         val next = (applied as DomainResult.Ok).value
+        try {
+            persistence?.save("extension-settings", next.document.root.toString().toByteArray())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Error) {
+            throw error
+        } catch (failure: Exception) {
+            return@withLock DomainResult.Err(DomainError.IntegrityFailed("extension_settings_save_failed", failure.message ?: "Failed to persist extension settings"))
+        }
         settingsRevision = next.revision; settings = next.document
-        persistence?.save("extension-settings", settings.root.toString().toByteArray())
         publish(); DomainResult.Ok(mutableState.value)
         }
     }

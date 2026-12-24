@@ -54,6 +54,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -82,6 +83,8 @@ class ChatFacadeImpl(
     private val chatMemoryCoordinator: ChatMemoryAtomicCoordinator? = null,
     private val mediaAttachmentStore: MediaAttachmentStore? = null,
     private val imageHook: ChatImageHook? = null,
+    private val preferencesProvider: () -> ChatGenPreferences = { ChatGenPreferences() },
+    private val forceRecommendedWorldbookProvider: () -> Boolean = { false },
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -97,7 +100,15 @@ class ChatFacadeImpl(
 
     private enum class TerminalState { COMPLETED, FAILED, CANCELLED }
     private data class ActiveGeneration(val requestId: String, val terminal: AtomicReference<TerminalState?> = AtomicReference(null), var job: Job? = null)
-    private data class PromptBuild(val assembled: AssembledPrompt, val worldbookIds: List<WorldbookId>, val character: CharacterDetail?, val speaker: CharacterDetail?, val squashSystemMessages: Boolean)
+    private data class PromptBuild(
+        val assembled: AssembledPrompt,
+        val worldbookIds: List<WorldbookId>,
+        val character: CharacterDetail?,
+        val speaker: CharacterDetail?,
+        val squashSystemMessages: Boolean,
+        val presetSampling: SamplingConfig,
+        val preferences: ChatGenPreferences,
+    )
 
     private fun chatMutex(chatId: ChatId): Mutex = chatMutexes.computeIfAbsent(chatId) { Mutex() }
     private suspend fun reserveGeneration(chatId: ChatId): ActiveGeneration? = activeMutex.withLock {
@@ -449,7 +460,21 @@ class ChatFacadeImpl(
                     System.err.println("Memory recall failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
                 }
             }
-            val plan = when (val result = resolver.resolvePlan(PlanResolveRequest(sessionKey = chatId.value))) {
+            val globalDefaultSampling = SamplingConfig.of(
+                temperature = built.preferences.defaultTemperature,
+                topP = built.preferences.defaultTopP,
+                topK = built.preferences.defaultTopK,
+                maxOutputTokens = built.preferences.defaultMaxResponseTokens,
+                presencePenalty = built.preferences.defaultPresencePenalty,
+                frequencyPenalty = built.preferences.defaultFrequencyPenalty,
+            )
+            val plan = when (val result = resolver.resolvePlan(
+                PlanResolveRequest(
+                    sessionKey = chatId.value,
+                    presetSamplingOverride = built.presetSampling,
+                    globalDefaultSampling = globalDefaultSampling,
+                ),
+            )) {
                 is DomainResult.Err -> { finishFailure(generation, chatId, result.error); return }
                 is DomainResult.Ok -> result.value
             }
@@ -466,7 +491,7 @@ class ChatFacadeImpl(
                 built.assembled.messages
             }
             val requestedMessages = requestedPrompt.map { it.toLlmMessage() }
-            llm.stream(plan, LlmRequest.of(chatId.value, requestedMessages, SamplingConfig.of(), true)).collect { event ->
+            llm.stream(plan, LlmRequest.of(chatId.value, requestedMessages, SamplingConfig.of(), built.preferences.streamEnabled)).collect { event ->
                 when (event) {
                     is LlmStreamEvent.TextDelta -> raw.append(event.text)
                     is LlmStreamEvent.ThinkingDelta -> thinking.append(event.text)
@@ -576,11 +601,12 @@ class ChatFacadeImpl(
         }
         val entries = mutableListOf<WorldInfoEntry>()
         character?.let { entries += WorldInfoParser.parse(it.rawDocument, "character:${it.summary.id.value}") }
+        val prefs = preferencesProvider()
         var scanDepthOpt: Int? = null
         var tokenBudgetOpt: Int? = null
-        var recursiveOpt = false
-        var caseSensitiveOpt = false
-        var matchWholeWordsOpt = false
+        var recursiveOpt: Boolean? = null
+        var caseSensitiveOpt: Boolean? = null
+        var matchWholeWordsOpt: Boolean? = null
         for (id in activeIds) {
             when (val result = worldbooks.get(id)) {
                 is DomainResult.Err -> return result
@@ -593,31 +619,49 @@ class ChatFacadeImpl(
                         if (sd != null && sd >= 0) scanDepthOpt = if (scanDepthOpt == null) sd else maxOf(scanDepthOpt, sd)
                         val tb = (wbRoot["token_budget"] ?: wbRoot["tokenBudget"])?.let { it as? JsonPrimitive }?.intOrNull
                         if (tb != null && tb > 0) tokenBudgetOpt = if (tokenBudgetOpt == null) tb else minOf(tokenBudgetOpt, tb)
-                        if ((wbRoot["recursive_scanning"] ?: wbRoot["recursiveScanning"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) recursiveOpt = true
-                        if ((wbRoot["case_sensitive"] ?: wbRoot["caseSensitive"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) caseSensitiveOpt = true
-                        if ((wbRoot["match_whole_words"] ?: wbRoot["matchWholeWords"])?.let { it as? JsonPrimitive }?.booleanOrNull == true) matchWholeWordsOpt = true
+                        val rec = (wbRoot["recursive_scanning"] ?: wbRoot["recursiveScanning"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (rec != null) recursiveOpt = if (recursiveOpt == true) true else rec
+                        val cs = (wbRoot["case_sensitive"] ?: wbRoot["caseSensitive"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (cs != null) caseSensitiveOpt = if (caseSensitiveOpt == true) true else cs
+                        val mww = (wbRoot["match_whole_words"] ?: wbRoot["matchWholeWords"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (mww != null) matchWholeWordsOpt = if (matchWholeWordsOpt == true) true else mww
                     }
                 }
             }
         }
+        val forceRecommended = forceRecommendedWorldbookProvider()
+        var effectiveRecursive = recursiveOpt ?: prefs.worldInfoRecursive
+        var effectiveScanDepth = scanDepthOpt ?: prefs.worldInfoScanDepth.coerceAtLeast(0)
+        var effectiveMaxRecursionSteps = prefs.worldInfoMaxRecursionSteps.coerceAtLeast(0)
+        if (forceRecommended) {
+            effectiveRecursive = true
+            effectiveScanDepth = maxOf(effectiveScanDepth, 4)
+            effectiveMaxRecursionSteps = maxOf(effectiveMaxRecursionSteps, 4)
+        }
         val wiSettings = WorldInfoSettings(
-            recursive = recursiveOpt,
-            budget = tokenBudgetOpt ?: Int.MAX_VALUE,
-            caseSensitive = caseSensitiveOpt,
-            matchWholeWords = matchWholeWordsOpt,
+            recursive = effectiveRecursive,
+            maxRecursionSteps = effectiveMaxRecursionSteps,
+            budget = tokenBudgetOpt ?: prefs.worldInfoTokenBudget.coerceAtLeast(1),
+            caseSensitive = caseSensitiveOpt ?: prefs.worldInfoCaseSensitive,
+            matchWholeWords = matchWholeWordsOpt ?: prefs.worldInfoMatchWholeWords,
         )
-        val scanChat = (snapshot.messages.map { message ->
+        val chatForScan = snapshot.messages.map { message ->
             val visible = visibleTextWithoutReasoning(message.text)
             applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro)
-        } + listOf(applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro))).reversed()
+        }
+        val scannedDraft = if (draft.isNotEmpty()) applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro) else ""
+        val scanChat = (if (scannedDraft.isNotEmpty()) chatForScan + scannedDraft else chatForScan).reversed()
         val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro)) }
         val wi = worldInfoEngine.activate(WorldInfoActivationRequest(
             entries = scanEntries, chat = scanChat, turn = snapshot.messages.count { it.role.equals("user", true) },
-            settings = wiSettings, scanDepth = scanDepthOpt ?: 2,
+            settings = wiSettings, scanDepth = effectiveScanDepth,
             personaDescription = persona?.description.orEmpty(), characterDescription = character?.description.orEmpty(), characterPersonality = character?.personality.orEmpty(),
             scenario = character?.scenario.orEmpty(), creatorNotes = character?.creatorNotes.orEmpty(),
         ))
-        val preset = presetWithMacros(activePreset(), macro)
+        val rawPreset = activePreset()
+        val presetSampling = extractPresetSampling(rawPreset)
+        val effectiveMaxResponse = (presetSampling.maxOutputTokens ?: prefs.defaultMaxResponseTokens ?: 0).coerceAtLeast(0)
+        val preset = presetWithMacros(rawPreset, macro)
         val values = linkedMapOf(
             "system" to macro("You are {{char}}."),
             "charName" to (speaker?.summary?.name ?: character?.summary?.name.orEmpty()), "userName" to "You", "description" to macro(character?.description.orEmpty()),
@@ -632,8 +676,24 @@ class ChatFacadeImpl(
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "")
-        val assembled = promptManager.assemble(preset, inputs)
-        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true))
+        val assembled = promptManager.assemble(preset, inputs, maxContext = prefs.maxContextTokens.coerceAtLeast(1), maxResponse = effectiveMaxResponse)
+        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true, presetSampling, prefs))
+    }
+
+    private fun extractPresetSampling(preset: OpenAiPreset): SamplingConfig {
+        val raw = preset.raw
+        fun numDouble(key: String): Double? = (raw[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+            ?: (raw[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+        fun numInt(key: String): Int? = (raw[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ?: (raw[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        return SamplingConfig.of(
+            temperature = numDouble("temperature"),
+            topP = numDouble("top_p"),
+            topK = numInt("top_k"),
+            maxOutputTokens = numInt("openai_max_tokens"),
+            presencePenalty = numDouble("presence_penalty"),
+            frequencyPenalty = numDouble("frequency_penalty"),
+        )
     }
 
     private fun presetWithMacros(preset: OpenAiPreset, macro: (String) -> String): OpenAiPreset = preset.copy(

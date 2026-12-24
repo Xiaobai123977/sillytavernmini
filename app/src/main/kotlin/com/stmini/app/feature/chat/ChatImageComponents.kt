@@ -27,6 +27,8 @@ import com.stmini.app.ui.ConfirmDeleteDialog
 import com.stmini.app.ui.EditorialTextField
 import com.stmini.app.ui.SecondaryOutlineButton
 import com.stmini.app.ui.StminiIcons
+import com.stmini.app.ui.formatDecimal
+import com.stmini.app.ui.labelZh
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.FloorImageRecord
 import com.stmini.core.model.ImageGenConfig
@@ -202,7 +204,7 @@ internal fun ImageLightboxDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("配图详情 · Swipe #${record.swipeIndex + 1}", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                    Text("配图详情 · 候选 #${record.swipeIndex + 1}", style = MaterialTheme.typography.titleMedium, color = palette.ink)
                     IconButton(onClick = onDismiss) {
                         Icon(StminiIcons.Close, contentDescription = "关闭", tint = palette.ink)
                     }
@@ -234,7 +236,7 @@ internal fun ImageLightboxDialog(
                         SecondaryOutlineButton("删除单图", onClick = { confirmDelete = true }, destructive = true)
                     }
                     if (editing) {
-                        EditorialTextField(promptDraft, { promptDraft = it }, label = "Prompt (Tags)", singleLine = false, minLines = 3, maxLines = 8)
+                        EditorialTextField(promptDraft, { promptDraft = it }, label = "正向提示词", singleLine = false, minLines = 3, maxLines = 8)
                         EditorialTextField(nlDraft, { nlDraft = it }, label = "Natural Language", singleLine = false, minLines = 2, maxLines = 6)
                         Button(
                             onClick = { onEditAndRegenerate(record, promptDraft, nlDraft); onDismiss() },
@@ -254,18 +256,18 @@ internal fun ImageLightboxDialog(
                         Text("配方信息", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
                         val meta = record.meta
                         if (meta != null) {
-                            Text("后端：${meta.backend.name} · 模型：${meta.model.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                            Text("采样：${meta.sampler.ifBlank { "-" }} · 步数：${meta.steps} · Scale/CFG：${meta.scale}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            Text("后端：${meta.backend.labelZh()} · 模型：${meta.model.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            Text("采样：${meta.sampler.ifBlank { "-" }} · 步数：${meta.steps} · 引导系数：${formatDecimal(meta.scale)}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         }
-                        Text("Seed：${record.seed} · 画幅：${record.orientation.name}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                        Text("Prompt", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                        Text("随机种子：${record.seed} · 画幅：${record.orientation.labelZh()}", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Text("正向提示词", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                         Text(record.prompt.ifBlank { "（空）" }, style = MaterialTheme.typography.bodySmall, color = palette.ink)
                         if (record.nl.isNotBlank()) {
                             Text("NL", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                             Text(record.nl, style = MaterialTheme.typography.bodySmall, color = palette.ink)
                         }
                         if (record.negative.isNotBlank()) {
-                            Text("Negative", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                            Text("负面提示词", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                             Text(record.negative, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         }
                     }

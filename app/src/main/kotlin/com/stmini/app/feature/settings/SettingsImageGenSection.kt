@@ -63,13 +63,14 @@ internal fun SettingsImageGenSection(
             EditorialSwitchRow("规划后自动出图", config.autoGenerateImages, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoGenerateImages = v)) } })
             EditorialSwitchRow("沉浸式大图展示", config.immersiveDisplay, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(immersiveDisplay = v)) } })
             Spacer(Modifier.height(6.dp))
-            Text("展示尺寸 (displaySize)", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            Text("展示尺寸", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
             Spacer(Modifier.height(4.dp))
+            val sizeKeys = listOf("small", "medium", "large")
             SunkenSegmentedBar(
-                items = listOf("small", "medium", "large"),
-                selectedIndex = listOf("small", "medium", "large").indexOf(config.displaySize.lowercase()).coerceAtLeast(1),
+                items = sizeKeys.map(::displaySizeLabelZh),
+                selectedIndex = sizeKeys.indexOf(config.displaySize.lowercase()).coerceAtLeast(1),
                 onSelect = { idx ->
-                    val size = listOf("small", "medium", "large")[idx]
+                    val size = sizeKeys[idx]
                     scope.launch { container.imageGenFacade.saveConfig(config.copy(displaySize = size)) }
                 },
             )
@@ -90,8 +91,8 @@ internal fun SettingsImageGenSection(
                     val isActive = idx == 0
                     HairlineListRow(
                         title = plan.name + if (isActive) " · 当前生效" else "",
-                        subtitle = "${plan.model} · ${plan.sampler} · ${plan.steps}步 · scale=${plan.scale}",
-                        meta = "竖 ${plan.portraitSize} / 横 ${plan.landscapeSize} · Vibes=${plan.activeVibes.size} · Refs=${plan.activePreciseRefs.size}",
+                        subtitle = "${plan.model} · ${plan.sampler} · ${plan.steps}步 · 引导系数 ${formatDecimal(plan.scale)}",
+                        meta = "竖屏 ${plan.portraitSize} / 横屏 ${plan.landscapeSize} · 风格参考 ${plan.activeVibes.size} · 精准参考 ${plan.activePreciseRefs.size}",
                         onClick = { editingPlan = plan },
                     ) {
                         if (!isActive) {
@@ -123,7 +124,7 @@ internal fun SettingsImageGenSection(
                     HairlineListRow(
                         title = ep.name,
                         subtitle = ep.baseUrl,
-                        meta = if (ep.secretRef.isNullOrBlank()) "未设置 Key" else "已绑定 Key (${ep.secretRef})",
+                        meta = if (ep.secretRef.isNullOrBlank()) "未设置密钥" else "已绑定密钥",
                         onClick = { editingEndpoint = ep },
                     ) {
                         if (config.naiEndpoints.size > 1) {
@@ -148,7 +149,7 @@ internal fun SettingsImageGenSection(
                     val isActive = idx == 0
                     HairlineListRow(
                         title = preset.name + if (isActive) " · 当前生效" else "",
-                        subtitle = "${preset.kind.name} · ${preset.mode.name} · ${preset.simpleConfig.checkpoint.ifBlank { "工作流" }}",
+                        subtitle = "${preset.kind.labelZh()} · ${preset.mode.labelZh()} · ${preset.simpleConfig.checkpoint.ifBlank { "工作流" }}",
                         onClick = { editingPreset = preset },
                     ) {
                         if (!isActive) {
@@ -298,8 +299,8 @@ internal fun SettingsImageGenSection(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorialTextField(name, { name = it }, label = "名称")
-                    EditorialTextField(baseUrl, { baseUrl = it }, label = "Base URL")
-                    EditorialTextField(apiKey, { apiKey = it }, label = "API Token（留空保持不变）", placeholder = "pst-...")
+                    EditorialTextField(baseUrl, { baseUrl = it }, label = "接口地址")
+                    EditorialTextField(apiKey, { apiKey = it }, label = "访问令牌（留空保持不变）", placeholder = "粘贴令牌")
                 }
             },
             confirmButton = {
@@ -367,15 +368,15 @@ internal fun SettingsImageGenSection(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialTextField(steps, { steps = it }, label = "步数", modifier = Modifier.weight(1f))
-                        EditorialTextField(scale, { scale = it }, label = "Scale", modifier = Modifier.weight(1f))
-                        EditorialTextField(rescale, { rescale = it }, label = "Rescale", modifier = Modifier.weight(1f))
+                        EditorialTextField(scale, { scale = it }, label = "引导系数", modifier = Modifier.weight(1f))
+                        EditorialTextField(rescale, { rescale = it }, label = "重缩放", modifier = Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialTextField(portrait, { portrait = it }, label = "竖版尺寸", modifier = Modifier.weight(1f))
                         EditorialTextField(landscape, { landscape = it }, label = "横版尺寸", modifier = Modifier.weight(1f))
                     }
                     EditorialSwitchRow("锁定竖版画幅", lockOrient, { lockOrient = it })
-                    EditorialSwitchRow("启用自然语言 (NL)", enableNl, { enableNl = it })
+                    EditorialSwitchRow("启用自然语言描述", enableNl, { enableNl = it })
                     if (config.artistPresets.isNotEmpty()) {
                         Text("画师串", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                         val artistItems = listOf("无") + config.artistPresets.map { it.name }
@@ -385,7 +386,7 @@ internal fun SettingsImageGenSection(
                     EditorialTextField(qualOverride, { qualOverride = it }, label = "质量词覆盖（可选）")
                     EditorialTextField(negOverride, { negOverride = it }, label = "负面词覆盖（可选）", singleLine = false, minLines = 2, maxLines = 4)
                     if (config.vibes.isNotEmpty()) {
-                        Text("启用 Vibes", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        Text("启用风格参考", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             config.vibes.forEach { v ->
                                 val sel = v.id in activeVibeIds
@@ -503,28 +504,28 @@ internal fun SettingsImageGenSection(
                             onSelect = { serverId = config.comfyServers[it].id },
                         )
                     }
-                    SunkenSegmentedBar(ComfyPresetKind.entries.map { it.name }, kind.ordinal, { kind = ComfyPresetKind.entries[it] })
-                    SunkenSegmentedBar(ComfyPresetMode.entries.map { it.name }, mode.ordinal, { mode = ComfyPresetMode.entries[it] })
+                    SunkenSegmentedBar(ComfyPresetKind.entries.map { it.labelZh() }, kind.ordinal, { kind = ComfyPresetKind.entries[it] })
+                    SunkenSegmentedBar(ComfyPresetMode.entries.map { it.labelZh() }, mode.ordinal, { mode = ComfyPresetMode.entries[it] })
                     if (mode == ComfyPresetMode.SIMPLE) {
-                        EditorialTextField(ckpt, { ckpt = it }, label = "Checkpoint")
-                        EditorialTextField(vae, { vae = it }, label = "VAE（可选）")
-                        EditorialTextField(lora, { lora = it }, label = "LoRA（可选）")
+                        EditorialTextField(ckpt, { ckpt = it }, label = "主模型文件")
+                        EditorialTextField(vae, { vae = it }, label = "色彩编码器（可选）")
+                        EditorialTextField(lora, { lora = it }, label = "微调模型（可选）")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EditorialTextField(steps, { steps = it }, label = "steps", modifier = Modifier.weight(1f))
-                            EditorialTextField(cfg, { cfg = it }, label = "cfg", modifier = Modifier.weight(1f))
+                            EditorialTextField(steps, { steps = it }, label = "步数", modifier = Modifier.weight(1f))
+                            EditorialTextField(cfg, { cfg = it }, label = "引导系数", modifier = Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EditorialTextField(sampler, { sampler = it }, label = "sampler", modifier = Modifier.weight(1f))
-                            EditorialTextField(scheduler, { scheduler = it }, label = "scheduler", modifier = Modifier.weight(1f))
+                            EditorialTextField(sampler, { sampler = it }, label = "采样器", modifier = Modifier.weight(1f))
+                            EditorialTextField(scheduler, { scheduler = it }, label = "调度器", modifier = Modifier.weight(1f))
                         }
                     } else {
-                        EditorialTextField(workflowJson, { workflowJson = it }, label = "工作流 JSON", singleLine = false, minLines = 6, maxLines = 14)
+                        EditorialTextField(workflowJson, { workflowJson = it }, label = "工作流配置", singleLine = false, minLines = 6, maxLines = 14)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialTextField(portrait, { portrait = it }, label = "竖版尺寸", modifier = Modifier.weight(1f))
                         EditorialTextField(landscape, { landscape = it }, label = "横版尺寸", modifier = Modifier.weight(1f))
                     }
-                    EditorialSwitchRow("启用自然语言 (NL)", enableNl, { enableNl = it })
+                    EditorialSwitchRow("启用自然语言描述", enableNl, { enableNl = it })
                 }
             },
             confirmButton = {

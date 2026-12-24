@@ -1,5 +1,6 @@
 package com.stmini.app
 
+import android.graphics.Typeface
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,11 +17,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.AppBootstrapState
 import com.stmini.app.navigation.StminiNavGraph
+import com.stmini.app.platform.DisplayPreferences
 import com.stmini.app.theme.StminiTheme
 import com.stmini.app.theme.StminiThemeTokens
 
@@ -34,14 +38,41 @@ class MainActivity : ComponentActivity() {
         val holder = (application as StminiApplication).bootstrapHolder
         setContent {
             val state by holder.bootstrapState.collectAsState()
-            StminiTheme {
-                when (val current = state) {
-                    AppBootstrapState.Loading -> BootstrapMessage("正在准备纸页…", null)
-                    is AppBootstrapState.Failed -> BootstrapMessage(
+            when (val current = state) {
+                AppBootstrapState.Loading -> StminiTheme {
+                    BootstrapMessage("正在准备纸页…", null)
+                }
+                is AppBootstrapState.Failed -> StminiTheme {
+                    BootstrapMessage(
                         "启动失败",
                         "${current.error::class.java.simpleName}: ${current.error.message ?: current.error.cause?.message.orEmpty()}",
                     )
-                    is AppBootstrapState.Ready -> StminiNavGraph(current.container)
+                }
+                is AppBootstrapState.Ready -> {
+                    val displayPrefs by current.container.displayPreferences.collectAsState()
+                    val fontCache = remember(current.container) { mutableMapOf<String, FontFamily?>() }
+                    val resolveFont: (String) -> FontFamily? = remember(current.container, displayPrefs.importedFonts) {
+                        { fontId ->
+                            val validIds = displayPrefs.importedFonts.mapTo(mutableSetOf()) { it.id }
+                            fontCache.keys.retainAll(validIds)
+                            if (fontId !in validIds) {
+                                null
+                            } else {
+                                fontCache.getOrPut(fontId) {
+                                    runCatching {
+                                        val file = current.container.resolveFontFile(fontId) ?: return@runCatching null
+                                        FontFamily(Typeface.createFromFile(file))
+                                    }.getOrNull()
+                                }
+                            }
+                        }
+                    }
+                    StminiTheme(
+                        displayPreferences = displayPrefs,
+                        resolveFontFamily = resolveFont,
+                    ) {
+                        StminiNavGraph(current.container)
+                    }
                 }
             }
         }

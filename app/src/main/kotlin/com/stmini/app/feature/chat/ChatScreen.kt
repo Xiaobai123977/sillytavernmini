@@ -28,14 +28,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.platform.CodeBlockCollapseMode
+import com.stmini.app.platform.ExtensionRuntimeConfig
+import com.stmini.app.theme.LocalSystemDensity
 import com.stmini.app.theme.StminiThemeTokens
+import kotlin.math.roundToInt
 import com.stmini.app.ui.*
 import com.stmini.app.webview.HostLifecycleState
 import com.stmini.app.webview.StminiWebViewHost
@@ -110,6 +118,11 @@ fun ChatRoomScreen(
     val quickReplySummaries by container.resourceFacade.quickReplySets.collectAsState()
     val groups by container.groupFacade.groups.collectAsState()
     val characters by container.characterFacade.characters.collectAsState()
+    val chatGenPrefs by container.chatGenPreferences.collectAsState()
+    val extRuntimeState by container.extensionFacade.runtimeState.collectAsState()
+    val extCfg = remember(extRuntimeState.settings) { ExtensionRuntimeConfig.fromDocument(extRuntimeState.settings) }
+    val renderersActive = extCfg.tavernRendererEnabled || extCfg.xiaobaiCodeBlockRenderEnabled
+    val collapseAllCodeBlocks = extCfg.tavernCodeBlockCollapseMode == CodeBlockCollapseMode.ALL
 
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -306,14 +319,26 @@ fun ChatRoomScreen(
         )
     }
 
-    val latestHtmlEntry = remember(routeChat?.messages) {
-        routeChat?.messages?.asReversed()?.firstNotNullOfOrNull { msg ->
+    val eligibleAutoMountIds = remember(routeChat?.messages, extCfg.tavernRenderDepth, extCfg.tavernIgnoreHiddenFloors, renderersActive) {
+        val msgs = routeChat?.messages.orEmpty()
+        if (!renderersActive || msgs.isEmpty()) emptySet()
+        else {
+            val filtered = if (extCfg.tavernIgnoreHiddenFloors) msgs.filterNot { it.isHidden } else msgs
+            val slice = if (extCfg.tavernRenderDepth <= 0) filtered else filtered.takeLast(extCfg.tavernRenderDepth)
+            slice.mapTo(mutableSetOf()) { it.id }
+        }
+    }
+    val latestHtmlEntry = remember(routeChat?.messages, renderersActive, eligibleAutoMountIds) {
+        if (!renderersActive) null
+        else routeChat?.messages?.asReversed()?.firstNotNullOfOrNull { msg ->
+            if (msg.id !in eligibleAutoMountIds) return@firstNotNullOfOrNull null
             val extracted = extractMessageHtml(msg)
             if (extracted.htmlBlocks.isNotEmpty()) msg to extracted else null
         }
     }
-    LaunchedEffect(routeChat?.summary?.id, latestHtmlEntry?.first?.id, latestHtmlEntry?.first?.activeSwipeIndex, latestHtmlEntry?.first?.text) {
+    LaunchedEffect(routeChat?.summary?.id, latestHtmlEntry?.first?.id, latestHtmlEntry?.first?.activeSwipeIndex, latestHtmlEntry?.first?.text, renderersActive) {
         val current = routeChat ?: return@LaunchedEffect
+        if (!renderersActive) { cardPanelExpanded = false; return@LaunchedEffect }
         val (msg, extracted) = latestHtmlEntry ?: return@LaunchedEffect
         if (current.summary.id != chatId) return@LaunchedEffect
         val key = chatId to "${msg.id.value}:${msg.activeSwipeIndex}:${msg.text.hashCode()}"
@@ -339,8 +364,10 @@ fun ChatRoomScreen(
                 when (val result = vm.send(chatId, content, UUID.randomUUID().toString())) {
                     is DomainResult.Ok -> {
                         if (textOverride == null) { input = ""; ChatDraftStore.clear(chatId) }
-                        val nextIdx = routeChat.messages.size.coerceAtLeast(0)
-                        listState.animateScrollToItem(nextIdx)
+                        if (chatGenPrefs.autoScrollOnSend) {
+                            val nextIdx = routeChat.messages.size.coerceAtLeast(0)
+                            listState.animateScrollToItem(nextIdx)
+                        }
                     }
                     is DomainResult.Err -> { bannerText = result.error.message; bannerError = true }
                 }
@@ -366,7 +393,7 @@ fun ChatRoomScreen(
     val summaryFallback = remember(sessions, chatId) { sessions.firstOrNull { it.id == chatId } }
     val headerTitle = routeChat?.summary?.title ?: summaryFallback?.title ?: "对话"
     val headerSub = when {
-        activeGroup != null -> "群聊 · ${activeGroup.activationStrategy.name} · ${activeGroup.memberIds.size}人"
+        activeGroup != null -> "群聊 · ${activeGroup.activationStrategy.labelZh()} · ${activeGroup.memberIds.size}人"
         activeCharacter != null -> activeCharacter.name
         else -> "对话"
     }
@@ -385,6 +412,8 @@ fun ChatRoomScreen(
                 hasRouteChat = routeChat != null,
                 searchOpen = searchOpen,
                 cardPanelExpanded = cardPanelExpanded,
+                showVariableShortcut = extCfg.xiaobaiShowVarEntryInChat,
+                developerMode = extCfg.developerMode,
                 onBack = onBack,
                 onAvatarClick = { avatarOwner?.let { avatarLightbox = it } },
                 onEditCharacter = onEditCharacter,
@@ -500,6 +529,14 @@ fun ChatRoomScreen(
                 cardPanelExpanded = cardPanelExpanded,
                 activeCardMessageId = activeCardMessageId,
                 showCardSource = showCardSource,
+                characters = characters,
+                sessionCharacter = activeCharacter,
+                renderersActive = renderersActive,
+                collapseAllCodeBlocks = collapseAllCodeBlocks,
+                collapseThinkingByDefault = chatGenPrefs.collapseThinkingByDefault,
+                compactBorder = extCfg.xiaobaiCompactBorder,
+                maxCardHeightDp = extCfg.tavernMaxCardHeightDp,
+                developerMode = extCfg.developerMode,
                 onToggleActions = { msgId ->
                     expandedActionMsgId = if (expandedActionMsgId == msgId) null else msgId
                 },
@@ -528,7 +565,7 @@ fun ChatRoomScreen(
                 },
                 onPlanImage = { msg ->
                     scope.launch {
-                        bannerText = "正在为本楼 Swipe #${msg.activeSwipeIndex + 1} 规划配图…"
+                        bannerText = "正在为本楼候选 #${msg.activeSwipeIndex + 1} 规划配图…"
                         bannerError = false
                         when (val planned = container.imageGenFacade.plan(
                             chatId = chatId,
@@ -578,6 +615,7 @@ fun ChatRoomScreen(
                 canContinue = input.isBlank() && vmState.pendingAttachments.isEmpty() &&
                     !isStreaming && routeChat != null && routeChat.messages.isNotEmpty(),
                 isGroup = activeGroup != null,
+                enterToSend = chatGenPrefs.enterToSend,
                 onInputChange = { input = it },
                 onQuickReplyClick = { qr ->
                     when {
@@ -702,6 +740,8 @@ private fun ChatTopBar(
     hasRouteChat: Boolean,
     searchOpen: Boolean,
     cardPanelExpanded: Boolean,
+    showVariableShortcut: Boolean = false,
+    developerMode: Boolean = false,
     onBack: () -> Unit,
     onAvatarClick: () -> Unit,
     onEditCharacter: ((CharacterId) -> Unit)?,
@@ -744,9 +784,9 @@ private fun ChatTopBar(
             name = headerTitle,
             revision = avatarOwner?.revision ?: 0L,
             hasAvatar = avatarOwner?.hasAvatar ?: false,
-            size = 36.dp,
-            shape = RoundedCornerShape(10.dp),
-            targetPx = 144,
+            size = 42.dp,
+            shape = RoundedCornerShape(12.dp),
+            targetPx = 168,
             onClick = onAvatarClick,
         )
         Box(Modifier.weight(1f)) {
@@ -811,15 +851,17 @@ private fun ChatTopBar(
                 modifier = Modifier.size(18.dp),
             )
         }
-        Text(
-            "变量",
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.secondary,
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(onClick = onOpenVariables)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        )
+        if (showVariableShortcut) {
+            Text(
+                "变量",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.secondary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpenVariables)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
         Box {
             IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(36.dp)) {
                 Icon(StminiIcons.More, contentDescription = "更多操作", tint = palette.ink, modifier = Modifier.size(18.dp))
@@ -836,10 +878,12 @@ private fun ChatTopBar(
                         text = { Text("会话资源绑定") },
                         onClick = { showOverflowMenu = false; onOpenResourceDialog() },
                     )
-                    DropdownMenuItem(
-                        text = { Text("预览 Prompt") },
-                        onClick = { showOverflowMenu = false; onPreviewPrompt() },
-                    )
+                    if (developerMode) {
+                        DropdownMenuItem(
+                            text = { Text("查看提示词") },
+                            onClick = { showOverflowMenu = false; onPreviewPrompt() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("蒸馏当前记忆") },
                         onClick = { showOverflowMenu = false; onDistillMemory() },
@@ -849,10 +893,12 @@ private fun ChatTopBar(
                     text = { Text(if (cardPanelExpanded) "收起交互卡片" else "展开交互卡片") },
                     onClick = { showOverflowMenu = false; onToggleCardPanel() },
                 )
-                DropdownMenuItem(
-                    text = { Text("重建卡片宿主") },
-                    onClick = { showOverflowMenu = false; onRebuildHost() },
-                )
+                if (developerMode) {
+                    DropdownMenuItem(
+                        text = { Text("重建卡片宿主") },
+                        onClick = { showOverflowMenu = false; onRebuildHost() },
+                    )
+                }
             }
             DropdownMenu(showGroupTurnMenu, { showGroupTurnMenu = false }) {
                 DropdownMenuItem(
@@ -941,6 +987,14 @@ private fun ChatMessageList(
     cardPanelExpanded: Boolean,
     activeCardMessageId: MessageId?,
     showCardSource: Boolean,
+    characters: List<CharacterSummary> = emptyList(),
+    sessionCharacter: CharacterSummary? = null,
+    renderersActive: Boolean = true,
+    collapseAllCodeBlocks: Boolean = false,
+    collapseThinkingByDefault: Boolean = true,
+    compactBorder: Boolean = false,
+    maxCardHeightDp: Int = 720,
+    developerMode: Boolean = false,
     onToggleActions: (MessageId) -> Unit,
     onCopy: (String) -> Unit,
     onEdit: (ChatMessage) -> Unit,
@@ -973,11 +1027,13 @@ private fun ChatMessageList(
                 )
             }
         } else {
+            val horizPad = if (compactBorder) 8.dp else 20.dp
+            val characterById = remember(characters) { characters.associateBy { it.id } }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(start = horizPad, end = horizPad, top = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactBorder) 14.dp else 20.dp),
             ) {
                 itemsIndexed(routeChat.messages, key = { _, m -> m.id.value }) { index, message ->
                     val isUser = message.role.equals("user", ignoreCase = true)
@@ -985,10 +1041,16 @@ private fun ChatMessageList(
                     val isHighlighted = index == highlightedIndex
                     val showActions = isLast || expandedActionMsgId == message.id
                     val parsed = remember(message.text, message.extra) { extractThinkingAndBody(message) }
-                    val extracted = remember(parsed.body) { extractHtmlCardBlocks(parsed.body) }
+                    val extracted = remember(parsed.body, renderersActive) {
+                        if (renderersActive) extractHtmlCardBlocks(parsed.body)
+                        else ExtractedHtmlContent(visibleMarkdown = parsed.body, htmlBlocks = emptyList())
+                    }
                     val joinedHtml = remember(extracted.htmlBlocks) { extracted.htmlBlocks.joinToString("\n") }
-                    val hasInlineCard = cardPanelExpanded && activeCardMessageId == message.id && extracted.htmlBlocks.isNotEmpty()
+                    val hasInlineCard = renderersActive && cardPanelExpanded && activeCardMessageId == message.id && extracted.htmlBlocks.isNotEmpty()
                     val floorId = floorIdForMessage(message.id)
+                    val speakerAvatar = remember(message.speakerCharacterId, sessionCharacter, characterById) {
+                        message.speakerCharacterId?.let { characterById[it] } ?: sessionCharacter
+                    }
                     val highlightMod = if (isHighlighted) {
                         Modifier
                             .fillMaxWidth()
@@ -1017,8 +1079,11 @@ private fun ChatMessageList(
                             AssistantVoiceBlock(
                                 container = container,
                                 message = message,
+                                speakerAvatar = speakerAvatar,
                                 thinking = parsed.thinking,
                                 visibleMarkdown = extracted.visibleMarkdown,
+                                collapseThinkingByDefault = collapseThinkingByDefault,
+                                collapseAllCodeBlocks = collapseAllCodeBlocks,
                                 hasHtmlCard = extracted.htmlBlocks.isNotEmpty(),
                                 isCardMounted = hasInlineCard,
                                 imageConfig = imageConfig,
@@ -1051,13 +1116,15 @@ private fun ChatMessageList(
                                 hostStatus = hostStatus,
                                 rawHtmlSource = joinedHtml,
                                 reportedHeightDp = cardHeightsDp[floorId],
-                                showSource = showCardSource,
+                                maxCardHeightDp = maxCardHeightDp,
+                                showSource = showCardSource && developerMode,
+                                developerMode = developerMode,
                                 onToggleSource = onToggleCardSource,
                                 onRefresh = { onRenderCard(message, joinedHtml) },
                                 onRebuild = onRebuildHost,
                                 onCollapse = onCollapseCard,
                             )
-                        } else if (extracted.htmlBlocks.isNotEmpty()) {
+                        } else if (renderersActive && extracted.htmlBlocks.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
@@ -1080,9 +1147,9 @@ private fun ChatMessageList(
                     item(key = "streaming_draft") {
                         val draftExtracted = remember(streamingDraftText) { extractHtmlCardBlocks(streamingDraftText) }
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CollapsibleThinkingBlock(streamingDraftThinking, defaultExpanded = false)
+                            CollapsibleThinkingBlock(streamingDraftThinking, defaultExpanded = !collapseThinkingByDefault)
                             if (draftExtracted.visibleMarkdown.isNotBlank()) {
-                                EditorialMarkdownText(draftExtracted.visibleMarkdown)
+                                EditorialMarkdownText(draftExtracted.visibleMarkdown, collapseAllCodeBlocks = collapseAllCodeBlocks)
                             }
                             if (draftExtracted.htmlBlocks.isNotEmpty()) {
                                 Box(
@@ -1127,14 +1194,22 @@ private fun ChatInlineCardBox(
     hostStatus: WebViewHostStatus,
     rawHtmlSource: String,
     reportedHeightDp: Int?,
+    maxCardHeightDp: Int = 720,
     showSource: Boolean,
+    developerMode: Boolean = false,
     onToggleSource: () -> Unit,
     onRefresh: () -> Unit,
     onRebuild: () -> Unit,
     onCollapse: () -> Unit,
 ) {
     val palette = StminiThemeTokens.palette
-    val cardHeightDp = (reportedHeightDp?.coerceIn(160, 760) ?: 260).dp
+    val systemDensity = LocalSystemDensity.current
+    val currentDensity = LocalDensity.current
+    val safeMaxHeight = maxCardHeightDp.coerceIn(240, 2000)
+    val scaledHeightDp = reportedHeightDp?.let { cssPx ->
+        (cssPx * systemDensity.density / currentDensity.density).roundToInt()
+    }
+    val cardHeightDp = (scaledHeightDp?.coerceIn(160, safeMaxHeight) ?: 260).dp
     val statusDotColor = if (hostStatus.state == HostLifecycleState.READY) palette.clay else palette.tertiary
     val statusLabel = when (hostStatus.state) {
         HostLifecycleState.READY -> "交互卡片"
@@ -1159,24 +1234,28 @@ private fun ChatInlineCardBox(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                if (showSource) "隐藏源码" else "源码",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (showSource) palette.clay else palette.secondary,
-                modifier = Modifier.clickable(onClick = onToggleSource),
-            )
+            if (developerMode) {
+                Text(
+                    if (showSource) "隐藏源码" else "源码",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (showSource) palette.clay else palette.secondary,
+                    modifier = Modifier.clickable(onClick = onToggleSource),
+                )
+            }
             Text(
                 "刷新",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.secondary,
                 modifier = Modifier.clickable(onClick = onRefresh),
             )
-            Text(
-                "重建",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary,
-                modifier = Modifier.clickable(onClick = onRebuild),
-            )
+            if (developerMode) {
+                Text(
+                    "重建",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.secondary,
+                    modifier = Modifier.clickable(onClick = onRebuild),
+                )
+            }
             Text(
                 "收起",
                 style = MaterialTheme.typography.labelMedium,
@@ -1226,6 +1305,7 @@ private fun ChatBottomComposer(
     isStreaming: Boolean,
     canContinue: Boolean,
     isGroup: Boolean,
+    enterToSend: Boolean = false,
     onInputChange: (String) -> Unit,
     onQuickReplyClick: (QuickReplyChipItem) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -1330,6 +1410,8 @@ private fun ChatBottomComposer(
                 },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
                 maxLines = 5,
+                keyboardOptions = if (enterToSend) KeyboardOptions(imeAction = ImeAction.Send) else KeyboardOptions.Default,
+                keyboardActions = if (enterToSend) KeyboardActions(onSend = { if (hasDraft) onSend() }) else KeyboardActions.Default,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
@@ -1595,8 +1677,11 @@ private fun UserMessageBubble(
 private fun AssistantVoiceBlock(
     container: StminiAppContainer,
     message: ChatMessage,
+    speakerAvatar: CharacterSummary?,
     thinking: String,
     visibleMarkdown: String,
+    collapseThinkingByDefault: Boolean = true,
+    collapseAllCodeBlocks: Boolean = false,
     hasHtmlCard: Boolean,
     isCardMounted: Boolean,
     imageConfig: ImageGenConfig,
@@ -1623,14 +1708,33 @@ private fun AssistantVoiceBlock(
     var showMoreActions by remember(message.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (message.speakerName.isNotBlank()) {
-            Text(
-                message.speakerName,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.tertiary,
-            )
+        if (message.speakerName.isNotBlank() || speakerAvatar != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CharacterAvatar(
+                    container = container,
+                    characterId = speakerAvatar?.id,
+                    name = message.speakerName.ifBlank { speakerAvatar?.name.orEmpty() },
+                    revision = speakerAvatar?.revision ?: 0L,
+                    hasAvatar = speakerAvatar?.hasAvatar ?: false,
+                    size = 28.dp,
+                    shape = RoundedCornerShape(8.dp),
+                    targetPx = 112,
+                )
+                if (message.speakerName.isNotBlank()) {
+                    Text(
+                        message.speakerName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
-        CollapsibleThinkingBlock(thinking, defaultExpanded = false)
+        CollapsibleThinkingBlock(thinking, defaultExpanded = !collapseThinkingByDefault)
         val bodyToShow = when {
             visibleMarkdown.isNotBlank() -> visibleMarkdown
             thinking.isBlank() && !hasHtmlCard -> "（空回复）"
@@ -1638,7 +1742,7 @@ private fun AssistantVoiceBlock(
         }
         if (bodyToShow.isNotEmpty()) {
             Box(Modifier.fillMaxWidth().clickable(onClick = onToggleActions)) {
-                EditorialMarkdownText(bodyToShow)
+                EditorialMarkdownText(bodyToShow, collapseAllCodeBlocks = collapseAllCodeBlocks)
             }
         }
 

@@ -98,7 +98,6 @@ fun ChatsListScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = "聊天",
-            kicker = "CONVERSATIONS",
             subtitle = if (sessions.isEmpty()) "暖纸书页，待你落笔" else "${sessions.size} 段进行中的对话",
             trailing = {
                 SecondaryOutlineButton(
@@ -327,7 +326,7 @@ fun ChatsListScreen(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(ch.name, style = MaterialTheme.typography.bodyLarge, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${ch.specVersion} · ${ch.containerFormat}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                    Text("${ch.specVersion.name} · ${ch.containerFormat.name}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                                 }
                             }
                         }
@@ -365,7 +364,7 @@ fun ChatsListScreen(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(g.name, style = MaterialTheme.typography.bodyLarge, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${g.memberIds.size} 名成员 · ${g.activationStrategy.name}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                    Text("${g.memberIds.size} 名成员 · ${g.activationStrategy.labelZh()}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                                 }
                             }
                         }

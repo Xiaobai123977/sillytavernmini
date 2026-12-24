@@ -213,7 +213,7 @@ internal fun BaiBaiCenterSection(
                 val currentModelKey = naiVibeModelKey(currentModel)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
-                        Text("NAI Vibe 参考图 (${imageConfig.vibes.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        Text("NAI 风格参考图 (${imageConfig.vibes.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                         Text("当前模型：$currentModel ($currentModelKey)", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                     }
                     SecondaryOutlineButton("添加 Vibe", onClick = { pickTarget = "vibe"; refImageLauncher.launch(arrayOf("image/*")) })
@@ -326,7 +326,7 @@ internal fun BaiBaiCenterSection(
                                     Image(bmp, rec.prompt, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(150.dp))
                                 } else {
                                     Box(Modifier.fillMaxWidth().height(150.dp).background(palette.surfaceSunk), contentAlignment = Alignment.Center) {
-                                        Text(rec.status.name, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                        Text(rec.status.labelZh(), style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                                     }
                                 }
                                 Text(
@@ -368,18 +368,18 @@ internal fun BaiBaiCenterSection(
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorialTextField(name, { name = it }, label = "角色名")
-                    EditorialTextField(fandom, { fandom = it }, label = "作品 (fandom)")
+                    EditorialTextField(fandom, { fandom = it }, label = "所属作品")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EditorialTextField(sex, { sex = it }, label = "性别 (sex)", modifier = Modifier.weight(1f))
-                        EditorialTextField(skin, { skin = it }, label = "肤色 (skin)", modifier = Modifier.weight(1f))
+                        EditorialTextField(sex, { sex = it }, label = "性别", modifier = Modifier.weight(1f))
+                        EditorialTextField(skin, { skin = it }, label = "肤色", modifier = Modifier.weight(1f))
                     }
-                    EditorialTextField(hair, { hair = it }, label = "发型发色 (hair)")
-                    EditorialTextField(eyes, { eyes = it }, label = "瞳色 (eyes)")
-                    EditorialTextField(body, { body = it }, label = "体型 (body)")
-                    EditorialTextField(outfit, { outfit = it }, label = "服装 (outfit)")
-                    EditorialTextField(extra, { extra = it }, label = "附加特征 (extra)")
-                    EditorialTextField(raw, { raw = it }, label = "完整 Tag 覆盖 (raw)", singleLine = false, minLines = 2, maxLines = 5)
-                    EditorialTextField(nl, { nl = it }, label = "自然语言描述 (nl)", singleLine = false, minLines = 2, maxLines = 5)
+                    EditorialTextField(hair, { hair = it }, label = "发型发色")
+                    EditorialTextField(eyes, { eyes = it }, label = "瞳色")
+                    EditorialTextField(body, { body = it }, label = "体型")
+                    EditorialTextField(outfit, { outfit = it }, label = "服装")
+                    EditorialTextField(extra, { extra = it }, label = "附加特征")
+                    EditorialTextField(raw, { raw = it }, label = "完整标签覆盖", singleLine = false, minLines = 2, maxLines = 5)
+                    EditorialTextField(nl, { nl = it }, label = "自然语言描述", singleLine = false, minLines = 2, maxLines = 5)
                     EditorialSwitchRow("锁定（禁止 AI 修改）", locked, { locked = it })
                 }
             },
@@ -480,8 +480,8 @@ internal fun BaiBaiCenterSection(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorialTextField(name, { name = it }, label = "名称")
                     EditorialTextField(pos, { pos = it }, label = "正面画师 Tags", singleLine = false, minLines = 2, maxLines = 5)
-                    EditorialTextField(qual, { qual = it }, label = "质量词 (qualityTags)", singleLine = false, minLines = 2, maxLines = 4)
-                    EditorialTextField(neg, { neg = it }, label = "负面词 (negativeTags)", singleLine = false, minLines = 2, maxLines = 4)
+                    EditorialTextField(qual, { qual = it }, label = "质量词", singleLine = false, minLines = 2, maxLines = 4)
+                    EditorialTextField(neg, { neg = it }, label = "负面词", singleLine = false, minLines = 2, maxLines = 4)
                 }
             },
             confirmButton = {

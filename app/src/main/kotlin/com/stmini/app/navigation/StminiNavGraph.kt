@@ -38,12 +38,17 @@ import com.stmini.app.feature.editors.QuickReplyEditorScreen
 import com.stmini.app.feature.editors.RegexEditorScreen
 import com.stmini.app.feature.editors.WorldbookEditorScreen
 import com.stmini.app.feature.resources.ResourcesScreen
+import com.stmini.app.feature.settings.SettingsAiProviderEditorScreen
 import com.stmini.app.feature.settings.SettingsAiScreen
 import com.stmini.app.feature.settings.SettingsAppearanceScreen
 import com.stmini.app.feature.settings.SettingsBackupScreen
+import com.stmini.app.feature.settings.SettingsChatGenScreen
+import com.stmini.app.feature.settings.SettingsDeveloperScreen
 import com.stmini.app.feature.settings.SettingsImageGenScreen
 import com.stmini.app.feature.settings.SettingsScreen
 import com.stmini.app.feature.settings.SettingsSpeechScreen
+import com.stmini.app.feature.settings.SettingsTavernHelperScreen
+import com.stmini.app.feature.settings.SettingsXiaobaiXScreen
 import com.stmini.app.theme.AppearancePreference
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.HairlineDivider
@@ -173,16 +178,22 @@ fun StminiNavGraph(container: StminiAppContainer) {
                     onOpenRegex = { id -> navController.navigate("editor/regex/${encodeArg(id.value)}") },
                     onOpenPersona = { id -> navController.navigate("editor/persona/${encodeArg(id.value)}") },
                     onOpenQuickReply = { id -> navController.navigate("editor/quickreply/${encodeArg(id.value)}") },
+                    onOpenTavernHelperSettings = { navController.navigate("settings/tavern_helper") },
+                    onOpenXiaobaiXSettings = { navController.navigate("settings/xiaobaix") },
                 )
             }
             composable("settings") {
                 SettingsScreen(
                     container = container,
                     onOpenAi = { navController.navigate("settings/ai") },
-                    onOpenImageGen = { navController.navigate("settings/imagegen") },
+                    onOpenChatGen = { navController.navigate("settings/chat_gen") },
                     onOpenSpeech = { navController.navigate("settings/speech") },
-                    onOpenBackup = { navController.navigate("settings/backup") },
+                    onOpenImageGen = { navController.navigate("settings/imagegen") },
+                    onOpenTavernHelper = { navController.navigate("settings/tavern_helper") },
+                    onOpenXiaobaiX = { navController.navigate("settings/xiaobaix") },
                     onOpenAppearance = { navController.navigate("settings/appearance") },
+                    onOpenBackup = { navController.navigate("settings/backup") },
+                    onOpenDeveloper = { navController.navigate("settings/developer") },
                 )
             }
 
@@ -207,9 +218,29 @@ fun StminiNavGraph(container: StminiAppContainer) {
                 )
             }
 
-            // Layered Settings sub-screens
+            // Layered Settings sub-screens (0 -> 1 -> 2)
             composable("settings/ai") {
-                SettingsAiScreen(container = container, onBack = { navController.popBackStack() })
+                SettingsAiScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    onOpenProvider = { providerId ->
+                        navController.navigate("settings/ai/provider/${encodeArg(providerId.value)}")
+                    },
+                )
+            }
+            composable(
+                "settings/ai/provider/{providerId}",
+                arguments = listOf(navArgument("providerId") { type = NavType.StringType }),
+            ) { entry ->
+                val providerId = ProviderId(decodeArg(entry.arguments?.getString("providerId")))
+                SettingsAiProviderEditorScreen(
+                    container = container,
+                    providerId = providerId,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("settings/chat_gen") {
+                SettingsChatGenScreen(container = container, onBack = { navController.popBackStack() })
             }
             composable("settings/imagegen") {
                 SettingsImageGenScreen(container = container, onBack = { navController.popBackStack() })
@@ -217,11 +248,30 @@ fun StminiNavGraph(container: StminiAppContainer) {
             composable("settings/speech") {
                 SettingsSpeechScreen(container = container, onBack = { navController.popBackStack() })
             }
+            composable("settings/tavern_helper") {
+                SettingsTavernHelperScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    onOpenExtensions = {
+                        navController.navigate("resources") {
+                            popUpTo(navController.graph.startDestinationId) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                )
+            }
+            composable("settings/xiaobaix") {
+                SettingsXiaobaiXScreen(container = container, onBack = { navController.popBackStack() })
+            }
             composable("settings/backup") {
                 SettingsBackupScreen(container = container, onBack = { navController.popBackStack() })
             }
             composable("settings/appearance") {
                 SettingsAppearanceScreen(container = container, onBack = { navController.popBackStack() })
+            }
+            composable("settings/developer") {
+                SettingsDeveloperScreen(container = container, onBack = { navController.popBackStack() })
             }
 
             // All 9 existing editor routes preserved

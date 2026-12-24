@@ -2,8 +2,10 @@ package com.stmini.core.llm
 
 import com.stmini.core.model.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.Call
 import okhttp3.Callback
@@ -15,6 +17,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
@@ -26,6 +30,8 @@ class OkHttpLlmClient(
     private val clock: Clock = object : Clock { override fun nowEpochMs() = System.currentTimeMillis() },
     private val mediaAttachmentStore: MediaAttachmentStore? = null,
     private val modelCatalogRegistry: ModelCatalogRegistry = ModelCatalogRegistry.defaultOffline(),
+    private val requestLogRepository: RequestLogRepository? = null,
+    private val recordRequestsProvider: () -> Boolean = { true },
 ) : LlmClient {
     private val httpClient = okHttpClient
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -41,14 +47,22 @@ class OkHttpLlmClient(
         for (target in plan.targets) {
             if (attempts++ >= max(1, plan.routingConfig.maxFailoverAttempts)) break
             var call: Call? = null
+            val attemptStart = clock.nowEpochMs()
+            var status: Int? = null
+            var succeeded = false
+            var errorCode: String? = null
+            var requestPath = ""
             try {
                 val prepared = prepareRequest(target, request)
-                call = httpClient.newCall(prepared)
+                requestPath = prepared.url.encodedPath
+                call = clientForRouting(plan.routingConfig).newCall(prepared)
                 val response = executeCancellable(call)
                 response.use {
+                    status = response.code
                     if (!response.isSuccessful) {
                         val failure = mapHttpFailure(response.code, response.body?.string())
                         lastFailure = failure
+                        errorCode = failure.llmCode.name
                         if (!emittedObservable && failure.retryable) return@use
                         emit(LlmStreamEvent.Failed(failure))
                         return@flow
@@ -67,58 +81,72 @@ class OkHttpLlmClient(
                     if (result != null) {
                         if (result is LlmStreamEvent.Failed) {
                             lastFailure = result.error
+                            errorCode = result.error.llmCode.name
                             if (!emittedObservable && result.error.retryable) return@use
                             emit(result)
                             return@flow
                         }
+                        succeeded = result is LlmStreamEvent.Completed
                         emit(result)
+                    } else {
+                        succeeded = true
                     }
                     return@flow
                 }
             } catch (cancelled: CancellationException) {
+                errorCode = LlmErrorCode.CANCELLED.name
                 throw cancelled
             } catch (error: Throwable) {
                 val failure = mapException(error)
                 lastFailure = failure
+                errorCode = failure.llmCode.name
                 if (emittedObservable || !failure.retryable) {
                     emit(LlmStreamEvent.Failed(failure))
                     return@flow
                 }
             } finally {
                 call?.cancel()
+                recordAttemptLog(target, requestPath, request.stream, status, attemptStart, succeeded, errorCode)
             }
         }
         emit(LlmStreamEvent.Failed(lastFailure ?: DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = false, allowCredentialFailover = false, message = "All LLM targets failed")))
     }
 
-    override suspend fun fetchModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>> {
+    override suspend fun fetchModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>> = withContext(Dispatchers.IO) {
         val provider = configRepository.providers.value.firstOrNull { it.id == providerId }
-            ?: return DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
+            ?: return@withContext DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
         val key = secretStore.get(provider.secretRef)
-        return try {
+        try {
             val remoteModels = fetchModelsInternal(provider, key?.unsafeReveal().orEmpty())
             DomainResult.Ok(remoteModels.map { modelCatalogRegistry.enrich(it, provider.id.value) })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Error) {
             throw error
+        } catch (error: IllegalArgumentException) {
+            DomainResult.Err(DomainError.Validation("invalid_url", error.message ?: "Invalid provider base URL"))
         } catch (error: Throwable) {
             DomainResult.Err(mapException(error))
         }
     }
 
-    override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?): DomainResult<ConnectivityDiagnosticReport> {
+    override suspend fun runDiagnostics(providerId: ProviderId, modelId: String?): DomainResult<ConnectivityDiagnosticReport> = withContext(Dispatchers.IO) {
         val provider = configRepository.providers.value.firstOrNull { it.id == providerId }
-            ?: return DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
+            ?: return@withContext DomainResult.Err(DomainError.NotFound("provider", providerId.value, "Provider not found"))
+        val dnsHost = try {
+            provider.baseUrl.toHttpUrl().host
+        } catch (error: IllegalArgumentException) {
+            return@withContext DomainResult.Err(DomainError.Validation("invalid_url", error.message ?: "Invalid provider base URL"))
+        }
+        val activeClient = clientForRouting()
         val steps = ArrayList<DiagnosticStepResult>()
-        val dnsHost = provider.baseUrl.toHttpUrl().host
         val dnsStart = clock.nowEpochMs()
         try {
-            httpClient.dns.lookup(dnsHost)
+            activeClient.dns.lookup(dnsHost)
             steps += DiagnosticStepResult("dns", true, clock.nowEpochMs() - dnsStart, "DNS resolved")
         } catch (error: Throwable) {
             steps += DiagnosticStepResult("dns", false, clock.nowEpochMs() - dnsStart, (error.message ?: "DNS failed"), "Check DNS or host configuration")
-            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+            return@withContext DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
         }
 
         val key = secretStore.get(provider.secretRef)?.unsafeReveal().orEmpty()
@@ -134,13 +162,13 @@ class OkHttpLlmClient(
             steps += DiagnosticStepResult("tcp_tls", httpResponseReceived, clock.nowEpochMs() - modelsStart, if (httpResponseReceived) "Provider returned an HTTP response" else (error.message ?: "Transport failed"), if (httpResponseReceived) null else "Check TLS or connectivity")
             steps += DiagnosticStepResult("auth_models", false, 0, (error.message ?: "Model endpoint failed"), "Verify credentials and provider endpoint")
             steps += DiagnosticStepResult("generation_probe", false, 0, "Skipped because model discovery failed", "Resolve the provider model endpoint before probing generation")
-            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
+            return@withContext DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, modelId, steps, false))
         }
 
         val probeModelId = modelId ?: models.firstOrNull()?.id
         if (probeModelId == null) {
             steps += DiagnosticStepResult("generation_probe", false, 0, "No model is available for the generation probe", "Add or select a provider model before running this probe")
-            return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, null, steps, false))
+            return@withContext DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, null, steps, false))
         }
 
         val probeStart = clock.nowEpochMs()
@@ -154,7 +182,7 @@ class OkHttpLlmClient(
         )
         try {
             val request = prepareRequest(target, probeRequest)
-            httpClient.newCall(request).execute().use { response ->
+            activeClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
                 when (val result = parseStream(target, response) { }) {
                     is LlmStreamEvent.Completed -> steps += DiagnosticStepResult("generation_probe", true, clock.nowEpochMs() - probeStart, "Generation probe completed for $probeModelId")
@@ -165,7 +193,7 @@ class OkHttpLlmClient(
         } catch (error: Throwable) {
             steps += DiagnosticStepResult("generation_probe", false, clock.nowEpochMs() - probeStart, mapException(error).message, "Verify model access and provider connectivity")
         }
-        return DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, probeModelId, steps, steps.all { it.passed }))
+        DomainResult.Ok(ConnectivityDiagnosticReport.of(providerId, probeModelId, steps, steps.all { it.passed }))
     }
 
     private suspend fun fetchModelsInternal(provider: AiProviderConfig, apiKey: String): List<RemoteModelInfo> = when (provider.kind) {
@@ -416,7 +444,7 @@ class OkHttpLlmClient(
     private suspend fun fetchJsonModels(provider: AiProviderConfig, apiKey: String): List<RemoteModelInfo> {
         val url = endpoint(provider.baseUrl, "v1", "models")
         val request = Request.Builder().url(url).get().headers(headers(provider, apiKey, true)).build()
-        httpClient.newCall(request).execute().use { response ->
+        clientForRouting().newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpFailure(response.code, response.body?.string())
             val root = json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
             val array = (root["data"] ?: root["models"])?.jsonArray ?: throw IllegalStateException("invalid models field")
@@ -433,7 +461,54 @@ class OkHttpLlmClient(
             .addQueryParameter("key", apiKey)
             .build()
             .toString()
-        return GoogleModels.fetch(modelsUrl, httpClient, headers(provider, apiKey, includeAuth = false))
+        return GoogleModels.fetch(modelsUrl, clientForRouting(), headers(provider, apiKey, includeAuth = false))
+    }
+
+    private fun clientForRouting(routing: AiRoutingConfig = configRepository.routingConfig.value): OkHttpClient {
+        val connectMs = routing.connectTimeoutMs.coerceAtLeast(1L)
+        val readMs = routing.readTimeoutMs.coerceAtLeast(1L)
+        if (httpClient.connectTimeoutMillis.toLong() == connectMs && httpClient.readTimeoutMillis.toLong() == readMs) {
+            return httpClient
+        }
+        return httpClient.newBuilder()
+            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readMs, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private suspend fun recordAttemptLog(
+        target: ResolvedExecutionTarget,
+        path: String,
+        stream: Boolean,
+        status: Int?,
+        startEpochMs: Long,
+        succeeded: Boolean,
+        errorCode: String?,
+    ) {
+        val repo = requestLogRepository ?: return
+        if (!recordRequestsProvider()) return
+        val now = clock.nowEpochMs()
+        val summary = RequestLogRedactor.redactSummary(
+            "POST ${path.ifBlank { target.baseUrl }} stream=$stream status=${status ?: "none"} model=${target.modelId}",
+            target.additionalSensitiveHeaderNames,
+            listOf(target.apiKey.unsafeReveal()),
+        )
+        runCatching {
+            repo.append(
+                RedactedRequestLog(
+                    id = UUID.randomUUID().toString(),
+                    timestampEpochMs = now,
+                    providerId = target.providerId,
+                    poolEntryId = target.poolEntryId,
+                    modelId = target.modelId,
+                    httpStatus = status,
+                    durationMs = (now - startEpochMs).coerceAtLeast(0L),
+                    succeeded = succeeded,
+                    errorCode = errorCode,
+                    redactedSummary = summary,
+                ),
+            )
+        }
     }
 
     private fun openAiChatBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {

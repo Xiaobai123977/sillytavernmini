@@ -307,6 +307,7 @@ private fun buildInlineMarkdown(
 internal fun EditorialMarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
+    collapseAllCodeBlocks: Boolean = false,
 ) {
     val palette = StminiThemeTokens.palette
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
@@ -353,27 +354,59 @@ internal fun EditorialMarkdownText(
                     }
                 }
                 is MdBlock.CodeBlock -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.surfaceSunk)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (block.lang.isNotBlank()) {
-                            Text(block.lang, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                    var expanded by remember(block.code.hashCode(), collapseAllCodeBlocks) {
+                        mutableStateOf(!collapseAllCodeBlocks)
+                    }
+                    if (!expanded) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.surfaceSunk)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(999.dp))
+                                .clickable { expanded = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                "展开代码块${if (block.lang.isNotBlank()) " · ${block.lang}" else ""}（${block.code.lines().size} 行）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondary,
+                            )
                         }
-                        Text(
-                            block.code,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 19.sp,
-                            ),
-                            color = palette.ink,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceSunk)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(block.lang.ifBlank { "代码" }, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                if (collapseAllCodeBlocks) {
+                                    Text(
+                                        "收起",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondary,
+                                        modifier = Modifier.clickable { expanded = false },
+                                    )
+                                }
+                            }
+                            Text(
+                                block.code,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 19.sp,
+                                ),
+                                color = palette.ink,
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            )
+                        }
                     }
                 }
             }

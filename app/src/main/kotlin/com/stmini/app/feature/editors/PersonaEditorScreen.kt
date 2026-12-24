@@ -88,7 +88,7 @@ fun PersonaEditorScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = name.ifBlank { "编辑人设" },
-            kicker = "Persona 用户人设",
+            kicker = "用户人设",
             onBack = onBack,
             useDisplayStyle = false,
         )
@@ -98,14 +98,14 @@ fun PersonaEditorScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
-            EditorialTextField(name, { name = it }, label = "名称 (name)")
+            EditorialTextField(name, { name = it }, label = "名称")
             EditorialSwitchRow(
                 title = "设为默认人设 (isDefault)",
-                subtitle = "新会话未显式绑定 Persona 时将自动使用默认人设",
+                subtitle = "新会话未单独绑定人设时将自动使用默认人设",
                 checked = isDefault,
                 onCheckedChange = { isDefault = it },
             )
-            EditorialTextField(description, { description = it }, label = "人设描述 (description)", singleLine = false, minLines = 5, maxLines = 14)
+            EditorialTextField(description, { description = it }, label = "人设描述", singleLine = false, minLines = 5, maxLines = 14)
 
             SettingsGroupCard(title = "绑定世界书（worldbookId，随人设自动生效）") {
                 Row(

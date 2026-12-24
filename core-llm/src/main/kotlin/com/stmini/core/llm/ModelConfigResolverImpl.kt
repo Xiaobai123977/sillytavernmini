@@ -39,7 +39,10 @@ class ModelConfigResolverImpl(
                 headers = provider.defaultHeaders,
                 additionalSensitiveHeaderNames = provider.additionalSensitiveHeaderNames,
                 apiKey = key ?: SecretMaterial.of(""),
-                sampling = mergeSampling(entry.sampling, request.presetSamplingOverride),
+                sampling = mergeSampling(
+                    mergeSampling(request.globalDefaultSampling ?: SamplingConfig.of(), entry.sampling),
+                    request.presetSamplingOverride,
+                ),
                 capabilities = ModelCapabilityResolver.resolve(provider.kind, provider.apiWireMode, entry.modelId, provider.id.value, modelCatalogRegistry, entry.capabilities),
             )
         }

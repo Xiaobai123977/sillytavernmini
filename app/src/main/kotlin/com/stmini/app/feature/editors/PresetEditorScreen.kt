@@ -207,7 +207,7 @@ fun PresetEditorScreen(
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
         EditorialHeader(
             title = name.ifBlank { "编辑预设" },
-            kicker = "OpenAI 预设 · ${detail?.summary?.kind?.name.orEmpty()}",
+            kicker = "对话预设",
             onBack = onBack,
             useDisplayStyle = false,
             trailing = {
@@ -235,18 +235,18 @@ fun PresetEditorScreen(
                 Text("采样参数", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(temperature, { temperature = it }, label = "temperature", placeholder = "1.0", modifier = Modifier.weight(1f))
-                    EditorialTextField(topP, { topP = it }, label = "top_p", placeholder = "1.0", modifier = Modifier.weight(1f))
+                    EditorialTextField(temperature, { temperature = it }, label = "温度", placeholder = "1.0", modifier = Modifier.weight(1f))
+                    EditorialTextField(topP, { topP = it }, label = "Top-P", placeholder = "1.0", modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(topK, { topK = it }, label = "top_k", placeholder = "0", modifier = Modifier.weight(1f))
-                    EditorialTextField(maxTokens, { maxTokens = it }, label = "openai_max_tokens", placeholder = "2048", modifier = Modifier.weight(1f))
+                    EditorialTextField(topK, { topK = it }, label = "Top-K", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(maxTokens, { maxTokens = it }, label = "回复上限", placeholder = "2048", modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(presencePenalty, { presencePenalty = it }, label = "presence_penalty", placeholder = "0", modifier = Modifier.weight(1f))
-                    EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "frequency_penalty", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(presencePenalty, { presencePenalty = it }, label = "话题新颖度", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "重复抑制", placeholder = "0", modifier = Modifier.weight(1f))
                 }
             }
 
@@ -314,7 +314,7 @@ fun PresetEditorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Utility Prompts（辅助模板）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Text("辅助模板", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                     Text(if (showUtilities) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 }
                 if (showUtilities) {
@@ -344,7 +344,7 @@ fun PresetEditorScreen(
                 onDismissRequest = { editingPromptId = null },
                 containerColor = palette.surface,
                 shape = RoundedCornerShape(20.dp),
-                title = { Text("编辑 Prompt 块", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+                title = { Text("编辑提示词块", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
                 text = {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialTextField(draft.name, { draft = draft.copy(name = it) }, label = "名称")
@@ -354,11 +354,11 @@ fun PresetEditorScreen(
                             onSelect = { draft = draft.copy(role = listOf("system", "user", "assistant")[it]) },
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EditorialTextField(draft.position.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(position = it) } }, label = "position", modifier = Modifier.weight(1f))
-                            EditorialTextField(draft.depth.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(depth = it) } }, label = "depth", modifier = Modifier.weight(1f))
-                            EditorialTextField(draft.order.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(order = it) } }, label = "order", modifier = Modifier.weight(1f))
+                            EditorialTextField(draft.position.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(position = it) } }, label = "位置", modifier = Modifier.weight(1f))
+                            EditorialTextField(draft.depth.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(depth = it) } }, label = "深度", modifier = Modifier.weight(1f))
+                            EditorialTextField(draft.order.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(order = it) } }, label = "顺序", modifier = Modifier.weight(1f))
                         }
-                        EditorialTextField(draft.content, { draft = draft.copy(content = it) }, label = "正文 (content)", singleLine = false, minLines = 5, maxLines = 12)
+                        EditorialTextField(draft.content, { draft = draft.copy(content = it) }, label = "正文", singleLine = false, minLines = 5, maxLines = 12)
                         SecondaryOutlineButton("删除此块", onClick = {
                             prompts.removeAt(idx)
                             orderRows.removeAll { it.identifier == id }

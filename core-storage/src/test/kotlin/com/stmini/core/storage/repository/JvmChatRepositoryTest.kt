@@ -327,4 +327,20 @@ class JvmChatRepositoryTest {
             assertTrue(repo.get(ChatId("one")) is DomainResult.Ok)
         } finally { directory.deleteRecursively() }
     }
+
+    @Test fun `round trips ChatMessage isHidden flag across reload`() = runBlocking {
+        val directory = Files.createTempDirectory("chat-hidden-roundtrip").toFile()
+        try {
+            val clock = TestClock()
+            val visible = ChatMessage.of(MessageId("vis"), "user", "You", null, "visible text", listOf("visible text"), 0, false, 1L, RawJsonDocument.empty(), isHidden = false)
+            val hidden = ChatMessage.of(MessageId("hid"), "assistant", "Char", CharacterId("char"), "hidden text", listOf("hidden text"), 0, false, 2L, RawJsonDocument.empty(), isHidden = true)
+            val chat = ChatSessionSnapshot.of(ChatSessionSummary(ChatId("hidden-chat"), CharacterId("char"), null, "Hidden Test", 2, 0L, 2L), listOf(visible, hidden), null, emptyList())
+            assertTrue(repository(directory, clock).save(chat, null) is DomainResult.Ok)
+
+            val reloaded = (repository(directory, clock).get(ChatId("hidden-chat")) as DomainResult.Ok).value
+            assertFalse(reloaded.messages.first { it.id == MessageId("vis") }.isHidden)
+            assertTrue(reloaded.messages.first { it.id == MessageId("hid") }.isHidden)
+            assertEquals("visible text", reloaded.summary.lastMessagePreview)
+        } finally { directory.deleteRecursively() }
+    }
 }

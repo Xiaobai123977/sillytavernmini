@@ -336,4 +336,37 @@ class OkHttpLlmClientTest {
         job.cancelAndJoin()
         assertTrue(job.isCancelled)
     }
+
+    @Test fun recordsRedactedChatRequestLogsWhenEnabledAndReturnsValidationOnBadUrl() = runBlocking {
+        val logRepo = JvmRequestLogRepository()
+        val p = provider("p-log", server.url("/v1").toString())
+        store.values[p.secretRef] = SecretMaterial.of("super-secret-log-key")
+        val repo = JvmAiConfigRepository(store, listOf(p), listOf(pool("pool-log", "p-log")))
+        var recordEnabled = true
+        val client = OkHttpLlmClient(repo, store, requestLogRepository = logRepo, recordRequestsProvider = { recordEnabled })
+        val target = ResolvedExecutionTarget.of(PoolEntryId("pool-log"), p.id, p.kind, p.baseUrl, p.apiWireMode, "model", emptyMap(), emptySet(), SecretMaterial.of("super-secret-log-key"), SamplingConfig.of())
+        val plan = GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig(maxFailoverAttempts = 1))
+
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"""))
+        client.stream(plan, request(stream = false)).toList()
+        assertEquals(1, logRepo.recentLogs.value.size)
+        val logged = logRepo.recentLogs.value.single()
+        assertTrue(logged.succeeded)
+        assertEquals(200, logged.httpStatus)
+        assertFalse(logged.redactedSummary.contains("super-secret-log-key"))
+
+        recordEnabled = false
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"choices":[{"message":{"content":"ok2"},"finish_reason":"stop"}]}"""))
+        client.stream(plan, request(stream = false)).toList()
+        assertEquals(1, logRepo.recentLogs.value.size)
+
+        // Malformed URL handled cleanly as Validation instead of uncaught exception
+        val badProvider = AiProviderConfig.of(ProviderId("bad-url"), "Bad", ProviderKind.OPENAI_COMPATIBLE, "https://example.com:999999/v1", OpenAiWireMode.CHAT_COMPLETIONS, secretRef = "s-bad", hasApiKey = false, enabled = true, updatedAtEpochMs = 1)
+        val badRepo = JvmAiConfigRepository(store, listOf(badProvider))
+        val badClient = OkHttpLlmClient(badRepo, store)
+        val fetchResult = badClient.fetchModels(badProvider.id)
+        assertTrue(fetchResult is DomainResult.Err && fetchResult.error is DomainError.Validation)
+        val diagResult = badClient.runDiagnostics(badProvider.id)
+        assertTrue(diagResult is DomainResult.Err && diagResult.error is DomainError.Validation)
+    }
 }

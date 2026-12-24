@@ -65,6 +65,8 @@ fun ResourcesScreen(
     onOpenRegex: ((RegexScriptId) -> Unit)? = null,
     onOpenPersona: ((PersonaId) -> Unit)? = null,
     onOpenQuickReply: ((QuickReplySetId) -> Unit)? = null,
+    onOpenTavernHelperSettings: (() -> Unit)? = null,
+    onOpenXiaobaiXSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -335,7 +337,7 @@ fun ResourcesScreen(
                                 val active = p.id == activePresetId
                                 HairlineListRow(
                                     title = p.name,
-                                    subtitle = "${p.kind.name}${if (active) " · 当前激活" else ""}",
+                                    subtitle = "${when (p.kind) { PresetKind.OPENAI -> "对话补全预设"; PresetKind.TEXT_COMPLETION_LEGACY_READONLY -> "旧版文本预设（只读）"; PresetKind.CONTEXT -> "上下文模板"; PresetKind.INSTRUCT -> "指令模板"; PresetKind.SYS_PROMPT -> "系统提示词" }}${if (active) " · 当前激活" else ""}",
                                     onClick = { onOpenPreset?.invoke(p.id) },
                                 ) {
                                     SunkenChip(if (active) "激活中" else "激活", selected = active, onClick = {
@@ -409,7 +411,12 @@ fun ResourcesScreen(
                             }
                         }
 
-                        ResourceSection.EXTENSIONS -> ExtensionsCenterSection(container, ::notify)
+                        ResourceSection.EXTENSIONS -> ExtensionsCenterSection(
+                            container = container,
+                            onOpenTavernHelperSettings = onOpenTavernHelperSettings,
+                            onOpenXiaobaiXSettings = onOpenXiaobaiXSettings,
+                            onMessage = ::notify,
+                        )
                     }
                     Spacer(Modifier.height(24.dp))
                 }

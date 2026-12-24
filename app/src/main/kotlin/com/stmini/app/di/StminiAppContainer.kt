@@ -3,6 +3,10 @@ package com.stmini.app.di
 import android.content.Context
 import android.util.Log
 import android.webkit.WebView
+import com.stmini.app.platform.AppPrefsCodec
+import com.stmini.app.platform.DisplayPreferences
+import com.stmini.app.platform.ExtensionRuntimeConfig
+import com.stmini.app.platform.ImportedFontMeta
 import com.stmini.app.platform.PersistentSpeechConfigRepository
 import com.stmini.app.platform.AtomicJsonFile
 import com.stmini.app.platform.FileModelCatalogCacheStore
@@ -32,22 +36,28 @@ import com.stmini.core.storage.media.JvmImageSanitizer
 import com.stmini.core.storage.media.JvmOfficeDocumentExtractor
 import com.stmini.core.storage.repository.*
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class EmbeddingSelection(val providerId: String = "", val modelId: String = "")
 
 /** Explicit application composition root. */
 class StminiAppContainer(
-    filesDirectory: File,
+    private val filesDirectory: File,
     modelConfigResolverOverride: ModelConfigResolver? = null,
     llmClientOverride: LlmClient? = null,
     secretStoreOverride: SecretStore? = null,
@@ -55,8 +65,12 @@ class StminiAppContainer(
     aiConfigRepositoryOverride: AiConfigRepository? = null,
     platformContext: Context? = null,
     speechConfigRepositoryOverride: SpeechConfigRepository? = null,
+    private val fontValidator: (File) -> Boolean = { file ->
+        runCatching { android.graphics.Typeface.createFromFile(file) != null }.getOrDefault(false)
+    },
 ) {
     private val appContext = platformContext?.applicationContext
+    private val fontsCacheDir = File(platformContext?.cacheDir ?: File(filesDirectory, "cache"), "fonts")
     private val clock = SystemClock
     private val ids = UuidIdGenerator
     val blobStore = blobStoreOverride ?: RecoverableBlobStore(File(filesDirectory, "storage"), clock)
@@ -79,13 +93,29 @@ class StminiAppContainer(
     private val embeddingSelectionFile = AtomicJsonFile(File(filesDirectory, "embedding-selection.json"))
     private val _embeddingSelection = MutableStateFlow(loadEmbeddingSelection())
     val embeddingSelection: StateFlow<EmbeddingSelection> = _embeddingSelection.asStateFlow()
+    private val chatGenPrefsFile = AtomicJsonFile(File(filesDirectory, "chat-gen-prefs.json"))
+    private val _chatGenPreferences = MutableStateFlow(AppPrefsCodec.decodeChatGen(chatGenPrefsFile.read()))
+    val chatGenPreferences: StateFlow<ChatGenPreferences> = _chatGenPreferences.asStateFlow()
+    private val displayPrefsFile = AtomicJsonFile(File(filesDirectory, "display-prefs.json"))
+    private val _displayPreferences = MutableStateFlow(AppPrefsCodec.decodeDisplay(displayPrefsFile.read()))
+    val displayPreferences: StateFlow<DisplayPreferences> = _displayPreferences.asStateFlow()
+    private val providerModelsFile = AtomicJsonFile(File(filesDirectory, "provider-models.json"))
+    private val _providerModels = MutableStateFlow(AppPrefsCodec.decodeProviderModels(providerModelsFile.read()))
+    val providerModels: StateFlow<Map<ProviderId, List<RemoteModelInfo>>> = _providerModels.asStateFlow()
     val modelCatalogRegistry = ModelCatalogRegistry(catalogCacheStore)
     val mediaAttachmentStore: MediaAttachmentStore = JvmMediaAttachmentStore(blobStore)
     val imageSanitizer: ImageSanitizerPort = JvmImageSanitizer(AndroidImageTranscoder())
     val documentExtractor: DocumentExtractorPort = JvmOfficeDocumentExtractor()
     val attachmentIngestService = AttachmentIngestService(imageSanitizer, documentExtractor)
     val modelConfigResolver: ModelConfigResolver = modelConfigResolverOverride ?: ModelConfigResolverImpl(aiConfigRepository, secretStore, clock, modelCatalogRegistry)
-    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(aiConfigRepository, secretStore, mediaAttachmentStore = mediaAttachmentStore, modelCatalogRegistry = modelCatalogRegistry)
+    val llmClient: LlmClient = llmClientOverride ?: OkHttpLlmClient(
+        aiConfigRepository,
+        secretStore,
+        mediaAttachmentStore = mediaAttachmentStore,
+        modelCatalogRegistry = modelCatalogRegistry,
+        requestLogRepository = requestLogRepository,
+        recordRequestsProvider = { extensionRuntimeConfig().recordChatRequests },
+    )
     val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, AtomicJsonFile(File(filesDirectory, "speech-config.json")))
     val speechClient: SpeechClient = OkHttpSpeechClient(secretStore)
     val speechOutput: SpeechOutputAdapter = platformContext?.let(::AndroidSpeechOutput) ?: NoOpSpeechOutput
@@ -121,7 +151,9 @@ class StminiAppContainer(
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
         chatMemoryCoordinator = chatMemoryAtomicCoordinator,
         mediaAttachmentStore = mediaAttachmentStore,
-        imageHook = imageGenFacade as com.stmini.core.engine.image.ChatImageHook)
+        imageHook = imageGenFacade as com.stmini.core.engine.image.ChatImageHook,
+        preferencesProvider = { _chatGenPreferences.value },
+        forceRecommendedWorldbookProvider = { extensionRuntimeConfig().thForceRecommendedWb })
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
     val scopedVariableRepository = ScopedVariableRepositoryImpl(runtimeStatePersistence)
@@ -168,13 +200,13 @@ class StminiAppContainer(
     val xiaobaiXRouter = XiaobaiXRouter(mapOf(
         "xiaobai.state.get" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
-            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
+            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: defaultXiaobaiStateNamespace()
             xiaobaiStateService.readNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.extensionId ?: request.runtimeId, namespace, request.scopeEpoch)
                 .mapDocument { RawJsonDocument.of(it.value ?: JsonNull) }
         },
         "xiaobai.state.set" to { request ->
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
-            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull ?: XiaobaiStateService.STATE3_NAMESPACE
+            val namespace = params["namespace"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: defaultXiaobaiStateNamespace()
             val write = xiaobaiStateService.writeNamespace(params["extensionId"]?.jsonPrimitive?.contentOrNull ?: request.extensionId ?: request.runtimeId, namespace, request.scopeEpoch,
                 request.baseRevision, RawJsonDocument.of(params["value"] ?: JsonNull))
             when (write) {
@@ -262,13 +294,23 @@ class StminiAppContainer(
     val webViewBridge: WebViewBridgeImpl by lazy {
         WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities }, handler = { auth, request ->
         val frameRegistration = bridgeForGeneration?.frameRegistration(auth.frameId)
-        if (frameRegistration?.chatId != null && chatFacade.activeSession.value?.summary?.id != frameRegistration.chatId) {
-            DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
-        } else if (request.method.startsWith("tavern.")) tavernHelperRouter.route(auth, request)
-        else when (val response = xiaobaiXRouter.route(auth, request)) {
-            else -> if (response.status == BridgeResponseStatus.OK) response.payload?.let { DomainResult.Ok(it) }
-                ?: DomainResult.Err(DomainError.IntegrityFailed("empty_bridge_payload", "Bridge returned an empty success payload"))
+        val extCfg = extensionRuntimeConfig()
+        when {
+            frameRegistration?.chatId != null && chatFacade.activeSession.value?.summary?.id != frameRegistration.chatId ->
+                DomainResult.Err(DomainError.AuthOrConfig("frame_chat_revoked", "The card frame is no longer bound to the active chat"))
+            request.method.startsWith("tavern.mvu.") && (!extCfg.tavernHelperEnabled || !extCfg.mvuEnabled) ->
+                DomainResult.Err(DomainError.AuthOrConfig("extension_disabled", "MVU or TavernHelper is disabled"))
+            request.method.startsWith("tavern.") && !extCfg.tavernHelperEnabled ->
+                DomainResult.Err(DomainError.AuthOrConfig("extension_disabled", "TavernHelper is disabled"))
+            (request.method.startsWith("xiaobai.") || request.method.startsWith("xiaobaix.")) && !extCfg.xiaobaiEnabled ->
+                DomainResult.Err(DomainError.AuthOrConfig("extension_disabled", "XiaobaiX is disabled"))
+            request.method.startsWith("tavern.") -> tavernHelperRouter.route(auth, request)
+            else -> {
+                val response = xiaobaiXRouter.route(auth, request)
+                if (response.status == BridgeResponseStatus.OK) response.payload?.let { DomainResult.Ok(it) }
+                    ?: DomainResult.Err(DomainError.IntegrityFailed("empty_bridge_payload", "Bridge returned an empty success payload"))
                 else DomainResult.Err(CapabilityUnsupportedError(response.errorCode ?: request.method, response.errorMessage ?: "Bridge capability denied"))
+            }
         }
         }, slashCommandPort = deferredStscriptSlashPort).also { bridgeForGeneration = it }
     }
@@ -317,6 +359,9 @@ class StminiAppContainer(
             "ai-config.json" to File(filesDirectory, "ai-config.json"),
             "speech-config.json" to File(filesDirectory, "speech-config.json"),
             "embedding-selection.json" to File(filesDirectory, "embedding-selection.json"),
+            "chat-gen-prefs.json" to File(filesDirectory, "chat-gen-prefs.json"),
+            "display-prefs.json" to File(filesDirectory, "display-prefs.json"),
+            "provider-models.json" to File(filesDirectory, "provider-models.json"),
         ),
         exportSecrets = { (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.exportAll().orEmpty() },
         importSecrets = { entries, overwrite -> (secretStore as? com.stmini.app.platform.PlainFileSecretStore)?.importAll(entries, overwrite) },
@@ -338,6 +383,10 @@ class StminiAppContainer(
             (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
             _embeddingSelection.value = loadEmbeddingSelection()
+            _chatGenPreferences.value = AppPrefsCodec.decodeChatGen(chatGenPrefsFile.read())
+            _displayPreferences.value = AppPrefsCodec.decodeDisplay(displayPrefsFile.read())
+            _providerModels.value = AppPrefsCodec.decodeProviderModels(providerModelsFile.read())
+            runCatching { fontsCacheDir.deleteRecursively() }
             chatFacade.activeSession.value?.summary?.id?.let { activeId -> chatFacade.openSession(activeId) }
         },
         clock = clock,
@@ -371,6 +420,165 @@ class StminiAppContainer(
                 put("providerId", JsonPrimitive(next.providerId))
                 put("modelId", JsonPrimitive(next.modelId))
             }.toString())
+        }
+    }
+
+    fun updateChatGenPreferences(next: ChatGenPreferences) {
+        _chatGenPreferences.value = next
+        runCatching { chatGenPrefsFile.write(AppPrefsCodec.encodeChatGen(next)) }
+    }
+
+    fun updateChatGenPreferences(transform: (ChatGenPreferences) -> ChatGenPreferences) {
+        updateChatGenPreferences(transform(_chatGenPreferences.value))
+    }
+
+    fun updateDisplayPreferences(next: DisplayPreferences) {
+        _displayPreferences.value = next
+        runCatching { displayPrefsFile.write(AppPrefsCodec.encodeDisplay(next)) }
+    }
+
+    fun updateDisplayPreferences(transform: (DisplayPreferences) -> DisplayPreferences) {
+        updateDisplayPreferences(transform(_displayPreferences.value))
+    }
+
+    fun extensionRuntimeConfig(): ExtensionRuntimeConfig =
+        ExtensionRuntimeConfig.fromDocument(extensionFacade.runtimeState.value.settings)
+
+    suspend fun updateExtensionRuntimeConfig(
+        transform: (ExtensionRuntimeConfig) -> ExtensionRuntimeConfig,
+    ): DomainResult<ExtensionRuntimeSnapshot> {
+        (extensionFacade as? ExtensionFacadeImpl)?.recoverSettings()
+        val currentDoc = extensionFacade.runtimeState.value.settings
+        val current = ExtensionRuntimeConfig.fromDocument(currentDoc)
+        val updated = transform(current)
+        return extensionFacade.updateSettings(updated.toPatch(currentDoc))
+    }
+
+    private fun defaultXiaobaiStateNamespace(): String =
+        if (extensionRuntimeConfig().xiaobaiVariablesVersion == "2.0") {
+            XiaobaiStateService.STATE2_NAMESPACE
+        } else {
+            XiaobaiStateService.STATE3_NAMESPACE
+        }
+
+    suspend fun fetchAndCacheModels(providerId: ProviderId): DomainResult<List<RemoteModelInfo>> =
+        when (val result = aiGatewayFacade.fetchModels(providerId)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> {
+                val updated = _providerModels.value.toMutableMap().apply { put(providerId, result.value) }.toMap()
+                _providerModels.value = updated
+                withContext(Dispatchers.IO) {
+                    runCatching { providerModelsFile.write(AppPrefsCodec.encodeProviderModels(updated)) }
+                }
+                result
+            }
+        }
+
+    fun clearProviderModels(providerId: ProviderId) {
+        val updated = _providerModels.value.toMutableMap().apply { remove(providerId) }.toMap()
+        _providerModels.value = updated
+        runCatching { providerModelsFile.write(AppPrefsCodec.encodeProviderModels(updated)) }
+    }
+
+    suspend fun importCustomFont(fileName: String, bytes: ByteArray): DomainResult<ImportedFontMeta> = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) {
+            return@withContext DomainResult.Err(DomainError.Validation("empty_font", "字体文件为空"))
+        }
+        if (bytes.size.toLong() > MAX_CUSTOM_FONT_BYTES) {
+            return@withContext DomainResult.Err(DomainError.Validation("font_too_large", "字体文件超过 32 MiB 限制"))
+        }
+        val cleanName = fileName.replace('\\', '/').substringAfterLast('/').trim().ifBlank { "custom-font.ttf" }
+        val ext = cleanName.substringAfterLast('.', "").lowercase()
+        if (ext != "ttf" && ext != "otf") {
+            return@withContext DomainResult.Err(DomainError.Validation("unsupported_font_format", "仅支持 .ttf / .otf 字体文件"))
+        }
+        val id = ids.nextId("font")
+        fontsCacheDir.mkdirs()
+        val tempFile = File(fontsCacheDir, "tmp-${UUID.randomUUID()}.$ext")
+        try {
+            FileOutputStream(tempFile).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (!fontValidator(tempFile)) {
+                return@withContext DomainResult.Err(DomainError.Validation("invalid_font", "无法解析该字体文件，请确认文件完整有效"))
+            }
+            blobStore.put("$CUSTOM_FONT_BLOB_PREFIX$id", bytes)
+            val cachedFile = File(fontsCacheDir, "$id.$ext")
+            moveFileAtomic(tempFile, cachedFile)
+            val meta = ImportedFontMeta(
+                id = id,
+                displayName = cleanName.substringBeforeLast('.').ifBlank { id },
+                fileName = cleanName,
+                sizeBytes = bytes.size.toLong(),
+                addedAtEpochMs = clock.nowEpochMs(),
+            )
+            updateDisplayPreferences { current -> current.copy(importedFonts = current.importedFonts + meta) }
+            DomainResult.Ok(meta)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Error) {
+            throw error
+        } catch (failure: Exception) {
+            DomainResult.Err(DomainError.IntegrityFailed("font_import_failed", failure.message ?: "导入字体失败"))
+        } finally {
+            runCatching { Files.deleteIfExists(tempFile.toPath()) }
+        }
+    }
+
+    suspend fun deleteCustomFont(fontId: String): DomainResult<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val meta = _displayPreferences.value.importedFonts.firstOrNull { it.id == fontId }
+            blobStore.remove("$CUSTOM_FONT_BLOB_PREFIX$fontId")
+            meta?.let { m ->
+                val ext = m.fileName.substringAfterLast('.', "ttf").lowercase()
+                runCatching { Files.deleteIfExists(File(fontsCacheDir, "${m.id}.$ext").toPath()) }
+            }
+            updateDisplayPreferences { current ->
+                current.copy(
+                    importedFonts = current.importedFonts.filterNot { it.id == fontId },
+                    chatFontId = current.chatFontId?.takeUnless { it == fontId },
+                    uiFontId = current.uiFontId?.takeUnless { it == fontId },
+                )
+            }
+            DomainResult.Ok(Unit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Error) {
+            throw error
+        } catch (failure: Exception) {
+            DomainResult.Err(DomainError.IntegrityFailed("font_delete_failed", failure.message ?: "删除字体失败"))
+        }
+    }
+
+    fun resolveFontFile(fontId: String): File? {
+        val meta = _displayPreferences.value.importedFonts.firstOrNull { it.id == fontId } ?: return null
+        val ext = meta.fileName.substringAfterLast('.', "ttf").lowercase().takeIf { it == "ttf" || it == "otf" } ?: "ttf"
+        val target = File(fontsCacheDir, "${meta.id}.$ext")
+        if (target.isFile && target.length() > 0L) return target
+        return runCatching {
+            val bytes = blobStore.read("$CUSTOM_FONT_BLOB_PREFIX$fontId") ?: return null
+            if (bytes.isEmpty() || bytes.size.toLong() > MAX_CUSTOM_FONT_BYTES) return null
+            fontsCacheDir.mkdirs()
+            val tmp = File(fontsCacheDir, "tmp-${UUID.randomUUID()}.$ext")
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.fd.sync()
+                }
+                moveFileAtomic(tmp, target)
+            } finally {
+                runCatching { Files.deleteIfExists(tmp.toPath()) }
+            }
+            target.takeIf { it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
+
+    private fun moveFileAtomic(source: File, target: File) {
+        try {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -423,7 +631,10 @@ class StminiAppContainer(
         }
     }
 
-    companion object
+    companion object {
+        const val CUSTOM_FONT_BLOB_PREFIX = "custom_font:"
+        const val MAX_CUSTOM_FONT_BYTES = 32L * 1024L * 1024L
+    }
 }
 
 private fun <A, B> DomainResult<A>.mapDocument(transform: (A) -> B): DomainResult<B> = when (this) {

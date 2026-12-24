@@ -362,7 +362,7 @@ fun CharactersScreen(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(group.name, style = MaterialTheme.typography.titleMedium, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${group.memberIds.size} 名成员 · 策略 ${group.activationStrategy.name}${if (groupSessionCount > 0) " · ${groupSessionCount}段对话" else ""}",
+                                    "${group.memberIds.size} 名成员 · ${group.activationStrategy.labelZh()}${if (groupSessionCount > 0) " · ${groupSessionCount}段对话" else ""}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.secondary,
                                     maxLines = 1,

@@ -270,6 +270,35 @@ class RuntimeImplementationsTest {
         assertTrue(hostBWrite.value is VariableCommitResult.Committed)
     }
 
+    @Test fun extensionSettingsUpdateRollsBackWhenPersistenceFails() = run {
+        var shouldFail = false
+        val saved = mutableMapOf<String, ByteArray>()
+        val persistence = object : RuntimeStatePersistencePort {
+            override suspend fun load(key: String): ByteArray? = saved[key]
+            override suspend fun save(key: String, bytes: ByteArray) {
+                if (shouldFail) throw java.io.IOException("disk full")
+                saved[key] = bytes.copyOf()
+            }
+            override suspend fun delete(key: String) { saved.remove(key) }
+        }
+        val bridge = WebViewBridgeImpl(ExtensionApprovalStoreImpl())
+        val facade = ExtensionFacadeImpl(bridge, ExtensionApprovalStoreImpl(), persistence)
+        val firstPatch = FieldPatch.of(0L, listOf(FieldPatchOp.of(listOf("flag"), PatchExpected.Absent(false), PatchValue.Set.of(JsonPrimitive(true)))))
+        assertTrue(facade.updateSettings(firstPatch, expectedRevision = 0L) is DomainResult.Ok)
+        assertEquals("true", facade.runtimeState.value.settings.root.jsonObject["flag"].toString())
+
+        shouldFail = true
+        val secondPatch = FieldPatch.of(1L, listOf(FieldPatchOp.of(listOf("flag"), PatchExpected.Present.of(JsonPrimitive(true)), PatchValue.Set.of(JsonPrimitive(false)))))
+        val failed = facade.updateSettings(secondPatch, expectedRevision = 1L)
+        assertTrue(failed is DomainResult.Err)
+        assertEquals("true", facade.runtimeState.value.settings.root.jsonObject["flag"].toString())
+
+        // Revision was NOT bumped either, so retrying at expectedRevision=1L succeeds once disk recovers.
+        shouldFail = false
+        assertTrue(facade.updateSettings(secondPatch, expectedRevision = 1L) is DomainResult.Ok)
+        assertEquals("false", facade.runtimeState.value.settings.root.jsonObject["flag"].toString())
+    }
+
     private fun BridgeAuthContext.copyFor(windowProxyId: String = this.windowProxyId) = BridgeAuthContext.of(windowProxyId, runtimeId, frameId, frameToken, sourceOrigin, tokenGeneration, authMode)
 
 }

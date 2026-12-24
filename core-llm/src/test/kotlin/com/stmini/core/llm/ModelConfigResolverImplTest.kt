@@ -53,4 +53,28 @@ class ModelConfigResolverImplTest {
         assertEquals(second.id, plan.targets.first().poolEntryId)
         assertEquals(0.8, plan.targets.first().sampling.temperature)
     }
+
+    @Test fun mergesSamplingWithPresetOverPoolOverGlobalDefault() = runBlocking {
+        val p = provider()
+        val entry = AiPoolEntry.of(
+            PoolEntryId("tiered"), p.id, "m", "m", priority = 0,
+            sampling = SamplingConfig.of(temperature = 0.4, topP = 0.85, maxOutputTokens = 1024),
+        )
+        val store = ResolverStore(mapOf(p.secretRef to SecretMaterial.of("key")))
+        val repo = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        val resolver = ModelConfigResolverImpl(repo, store, FixedClock())
+        val global = SamplingConfig.of(
+            temperature = 0.9, topP = 0.95, topK = 40,
+            maxOutputTokens = 512, presencePenalty = 0.3, frequencyPenalty = 0.2,
+        )
+        val preset = SamplingConfig.of(temperature = 0.65, frequencyPenalty = 0.5)
+        val plan = (resolver.resolvePlan(PlanResolveRequest(presetSamplingOverride = preset, globalDefaultSampling = global)) as DomainResult.Ok).value
+        val resolved = plan.targets.single().sampling
+        assertEquals(0.65, resolved.temperature)      // preset wins
+        assertEquals(0.85, resolved.topP)             // pool entry wins over global
+        assertEquals(1024, resolved.maxOutputTokens)  // pool entry wins over global
+        assertEquals(40, resolved.topK)               // global default applies
+        assertEquals(0.3, resolved.presencePenalty)   // global default applies
+        assertEquals(0.5, resolved.frequencyPenalty)  // preset wins over global
+    }
 }

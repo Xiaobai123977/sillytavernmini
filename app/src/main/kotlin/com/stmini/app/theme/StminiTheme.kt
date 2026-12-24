@@ -15,17 +15,23 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.stmini.app.platform.AppThemeMode
+import com.stmini.app.platform.DisplayPreferences
 
+/** Retained for backwards compatibility with SettingsViewModel and unit tests. */
 object AppearancePreference {
     var mode by mutableStateOf("跟随系统")
 }
@@ -81,17 +87,24 @@ val DarkStminiPalette = StminiPalette(
 
 val LocalStminiPalette = staticCompositionLocalOf { LightStminiPalette }
 
+/** System density before displayScale is applied, used to convert WebView CSS px accurately. */
+val LocalSystemDensity = staticCompositionLocalOf { Density(1f, 1f) }
+
+val LocalVoiceTextStyle = staticCompositionLocalOf {
+    TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 17.sp,
+        lineHeight = 27.sp,
+    )
+}
+
 object StminiThemeTokens {
     val palette: StminiPalette
         @Composable get() = LocalStminiPalette.current
 
     val voiceStyle: TextStyle
-        get() = TextStyle(
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Normal,
-            fontSize = 17.sp,
-            lineHeight = 27.sp,
-        )
+        @Composable get() = LocalVoiceTextStyle.current
 
     val kickerStyle: TextStyle
         get() = TextStyle(
@@ -103,77 +116,96 @@ object StminiThemeTokens {
         )
 }
 
-private val EditorialTypography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 30.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.4).sp,
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 21.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp,
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
-        lineHeight = 22.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.4.sp,
-    ),
-)
+private fun resolveFont(
+    fontId: String?,
+    defaultFamily: FontFamily,
+    resolveCustom: (String) -> FontFamily?,
+): FontFamily = when (fontId) {
+    null, "" -> defaultFamily
+    "system_serif" -> FontFamily.Serif
+    "system_sans" -> FontFamily.SansSerif
+    "system_mono" -> FontFamily.Monospace
+    else -> resolveCustom(fontId) ?: defaultFamily
+}
+
+private fun buildEditorialTypography(
+    uiFamily: FontFamily,
+    headingFamily: FontFamily,
+    uiScale: Float,
+): Typography {
+    val s = uiScale.coerceIn(0.9f, 1.2f)
+    return Typography(
+        displayLarge = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (30f * s).sp,
+            lineHeight = (38f * s).sp,
+            letterSpacing = (-0.4).sp,
+        ),
+        headlineSmall = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = (21f * s).sp,
+            lineHeight = (28f * s).sp,
+            letterSpacing = (-0.2).sp,
+        ),
+        titleLarge = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = (20f * s).sp,
+            lineHeight = (26f * s).sp,
+        ),
+        titleMedium = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = (16f * s).sp,
+            lineHeight = (22f * s).sp,
+        ),
+        titleSmall = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (14f * s).sp,
+            lineHeight = (20f * s).sp,
+        ),
+        bodyLarge = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (15.5f * s).sp,
+            lineHeight = (22f * s).sp,
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (15f * s).sp,
+            lineHeight = (22f * s).sp,
+        ),
+        bodySmall = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (13f * s).sp,
+            lineHeight = (18f * s).sp,
+        ),
+        labelLarge = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (14f * s).sp,
+            lineHeight = (18f * s).sp,
+        ),
+        labelMedium = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (12f * s).sp,
+            lineHeight = (16f * s).sp,
+        ),
+        labelSmall = TextStyle(
+            fontFamily = uiFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (11f * s).sp,
+            lineHeight = (14f * s).sp,
+            letterSpacing = 0.4.sp,
+        ),
+    )
+}
 
 private val EditorialShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
@@ -231,12 +263,47 @@ private fun StminiPalette.toDarkScheme() = darkColorScheme(
 
 @Composable
 fun StminiTheme(
-    darkTheme: Boolean = AppearancePreference.mode == "深色" ||
-        (AppearancePreference.mode == "跟随系统" && isSystemInDarkTheme()),
+    displayPreferences: DisplayPreferences = DisplayPreferences(),
+    resolveFontFamily: (String) -> FontFamily? = { null },
+    darkTheme: Boolean = when (displayPreferences.themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    },
     content: @Composable () -> Unit,
 ) {
     val palette = if (darkTheme) DarkStminiPalette else LightStminiPalette
     val colorScheme = if (darkTheme) palette.toDarkScheme() else palette.toLightScheme()
+    val systemDensity = LocalDensity.current
+    val scale = displayPreferences.displayScale.coerceIn(0.85f, 1.20f)
+    val scaledDensity = remember(systemDensity.density, systemDensity.fontScale, scale) {
+        Density(density = systemDensity.density * scale, fontScale = systemDensity.fontScale)
+    }
+
+    val chatFontFamily = remember(displayPreferences.chatFontId, displayPreferences.importedFonts) {
+        resolveFont(displayPreferences.chatFontId, FontFamily.Serif, resolveFontFamily)
+    }
+    val uiFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
+        resolveFont(displayPreferences.uiFontId, FontFamily.SansSerif, resolveFontFamily)
+    }
+    val headingFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
+        if (displayPreferences.uiFontId.isNullOrBlank()) FontFamily.Serif
+        else resolveFont(displayPreferences.uiFontId, FontFamily.Serif, resolveFontFamily)
+    }
+    val typography = remember(uiFontFamily, headingFontFamily, displayPreferences.uiFontScale) {
+        buildEditorialTypography(uiFontFamily, headingFontFamily, displayPreferences.uiFontScale)
+    }
+    val voiceStyle = remember(chatFontFamily, displayPreferences.chatFontSizeSp, displayPreferences.lineHeightMultiplier) {
+        val sizeSp = displayPreferences.chatFontSizeSp.coerceIn(13f, 24f)
+        val lineSp = sizeSp * displayPreferences.lineHeightMultiplier.coerceIn(1.3f, 2.0f)
+        TextStyle(
+            fontFamily = chatFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = sizeSp.sp,
+            lineHeight = lineSp.sp,
+        )
+    }
+
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -253,10 +320,15 @@ fun StminiTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalStminiPalette provides palette) {
+    CompositionLocalProvider(
+        LocalStminiPalette provides palette,
+        LocalSystemDensity provides systemDensity,
+        LocalDensity provides scaledDensity,
+        LocalVoiceTextStyle provides voiceStyle,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = EditorialTypography,
+            typography = typography,
             shapes = EditorialShapes,
             content = content,
         )

@@ -122,13 +122,24 @@ class PersistentAiConfigRepository(
                     DomainError.NotFound("provider", entry.providerId.value, "Provider not found"),
                 )
             }
-            val updates = entry.overrideSecretRef?.let { mapOf(it to overrideSecretUpdate) } ?: emptyMap()
-            val next = poolsState.value.filterNot { it.id == entry.id } + entry
-            val deletes = if (overrideSecretUpdate == SecretUpdate.Clear) {
-                entry.overrideSecretRef?.let(::setOf) ?: emptySet()
-            } else emptySet()
+            val existing = poolsState.value.firstOrNull { it.id == entry.id }
+            val clearRef = if (overrideSecretUpdate == SecretUpdate.Clear) {
+                entry.overrideSecretRef ?: existing?.overrideSecretRef
+            } else null
+            val persistedEntry = if (overrideSecretUpdate == SecretUpdate.Clear) {
+                AiPoolEntry.of(
+                    entry.id, entry.providerId, entry.modelId, entry.displayName,
+                    entry.priority, entry.weight, entry.enabled,
+                    overrideSecretRef = null, hasOverrideApiKey = false,
+                    sampling = entry.sampling, capabilities = entry.capabilities,
+                )
+            } else entry
+            val updates = if (overrideSecretUpdate == SecretUpdate.Clear) emptyMap()
+                else entry.overrideSecretRef?.let { mapOf(it to overrideSecretUpdate) } ?: emptyMap()
+            val deletes = clearRef?.let(::setOf) ?: emptySet()
+            val next = poolsState.value.filterNot { it.id == entry.id } + persistedEntry
             commit(providersState.value, next, routingState.value, updates, deletes)
-            DomainResult.Ok(entry.copyFlags(entry.overrideSecretRef?.let { secretStore.has(it) } ?: false))
+            DomainResult.Ok(persistedEntry.copyFlags(persistedEntry.overrideSecretRef?.let { secretStore.has(it) } ?: false))
         } }
 
     override suspend fun deletePoolEntry(id: PoolEntryId): DomainResult<Unit> = withContext(ioDispatcher) { lock.withLock {

@@ -181,7 +181,7 @@ class WebViewBridgeImpl(
                 outcome is DomainResult.Ok -> BridgeResponseEnvelope(request.requestId, BridgeResponseStatus.OK, outcome.value)
                 outcome is DomainResult.Err -> BridgeResponseEnvelope(request.requestId, when {
                     synchronized(stateLock) { epoch in revokedEpochs || epoch !in activeEpochs } -> BridgeResponseStatus.EXPIRED_EPOCH
-                    outcome.error.code == "frame_chat_revoked" || outcome.error.code == "frame_resource_mismatch" || outcome.error.code == "stscript_command_forbidden" -> BridgeResponseStatus.DENIED
+                    outcome.error.code == "frame_chat_revoked" || outcome.error.code == "frame_resource_mismatch" || outcome.error.code == "stscript_command_forbidden" || outcome.error.code == "extension_disabled" -> BridgeResponseStatus.DENIED
                     outcome.error.code == "conflict" -> BridgeResponseStatus.CONFLICT
                     outcome.error.code == "expired_epoch" -> BridgeResponseStatus.EXPIRED_EPOCH
                     else -> BridgeResponseStatus.INTERNAL_ERROR
