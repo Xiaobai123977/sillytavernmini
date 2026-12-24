@@ -35,6 +35,9 @@ interface CharacterRepository {
     suspend fun exportBytes(id: CharacterId, format: CardContainerFormat, sink: ByteSink): DomainResult<Unit>
     suspend fun patch(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail>
     suspend fun delete(id: CharacterId): DomainResult<Unit>
+    suspend fun getAvatarBytes(id: CharacterId): DomainResult<ByteArray?> = DomainResult.Ok(null)
+    suspend fun setAvatarBytes(id: CharacterId, bytes: ByteArray?): DomainResult<CharacterDetail> =
+        DomainResult.Err(DomainError.Validation("unsupported", "Avatar update unsupported"))
 }
 
 interface WorldbookRepository {

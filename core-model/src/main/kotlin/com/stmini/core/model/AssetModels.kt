@@ -21,7 +21,16 @@ data class PersonaSummary(val id:PersonaId,val name:String,val isDefault:Boolean
 data class PersonaDetail(val summary:PersonaSummary,val description:String,val rawDocument:RawJsonDocument)
 class GroupSummary private constructor(val id:GroupId,val name:String,val memberIds:List<CharacterId>,val activationStrategy:GroupActivationStrategy,val revision:Long,val updatedAtEpochMs:Long) { companion object { fun of(id:GroupId,name:String,memberIds:List<CharacterId>,activationStrategy:GroupActivationStrategy,revision:Long,updatedAtEpochMs:Long)=GroupSummary(id,name,freezeList(memberIds),activationStrategy,revision,updatedAtEpochMs) } }
 class GroupDetail private constructor(val summary:GroupSummary,val disabledMemberIds:Set<CharacterId>,val allowSelfResponses:Boolean,val rawDocument:RawJsonDocument) { companion object { fun of(summary:GroupSummary,disabledMemberIds:Set<CharacterId>,allowSelfResponses:Boolean,rawDocument:RawJsonDocument)=GroupDetail(summary,freezeSet(disabledMemberIds),allowSelfResponses,rawDocument) } }
-data class ChatSessionSummary(val id:ChatId,val characterId:CharacterId?,val groupId:GroupId?,val title:String,val messageCount:Int,val revision:Long,val updatedAtEpochMs:Long)
+data class ChatSessionSummary(
+    val id: ChatId,
+    val characterId: CharacterId?,
+    val groupId: GroupId?,
+    val title: String,
+    val messageCount: Int,
+    val revision: Long,
+    val updatedAtEpochMs: Long,
+    val lastMessagePreview: String = "",
+)
 class ChatMessage private constructor(
     val id: MessageId, val role: String, val speakerName: String, val speakerCharacterId: CharacterId?,
     val text: String, val swipes: List<String>, val activeSwipeIndex: Int, val isSystem: Boolean,

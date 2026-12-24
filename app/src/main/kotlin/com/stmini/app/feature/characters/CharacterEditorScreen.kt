@@ -6,11 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiThemeTokens
@@ -26,7 +28,9 @@ fun CharacterEditorScreen(
     onBack: () -> Unit,
     onOpenEmbeddedWorldbook: (CharacterId) -> Unit,
     onOpenEmbeddedRegex: (CharacterId) -> Unit,
+    onStartNewChat: ((ChatId) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val palette = StminiThemeTokens.palette
     val allWorldbooks by container.resourceFacade.worldbooks.collectAsState()
@@ -52,6 +56,30 @@ fun CharacterEditorScreen(
     var statusError by remember { mutableStateOf(false) }
     var exportMenu by remember { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf<CardContainerFormat?>(null) }
+    var showAvatarLightbox by remember { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val bytes = readUriBytesCapped(context, uri)
+            if (bytes == null) {
+                statusText = "头像读取失败或超过 32 MiB 上限"
+                statusError = true
+                return@launch
+            }
+            when (val r = container.characterFacade.setAvatarBytes(characterId, bytes)) {
+                is DomainResult.Ok -> {
+                    CharacterAvatarCache.invalidate(characterId)
+                    detail = r.value
+                    statusText = "自定义头像已保存"
+                    statusError = false
+                }
+                is DomainResult.Err -> {
+                    statusText = r.error.message
+                    statusError = true
+                }
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val fmt = exportFormat
@@ -189,6 +217,71 @@ fun CharacterEditorScreen(
         ) {
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
 
+            // HD Character Avatar card
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CharacterAvatar(
+                        container = container,
+                        characterId = characterId,
+                        name = name.ifBlank { detail?.summary?.name.orEmpty() },
+                        revision = detail?.summary?.revision ?: 0L,
+                        hasAvatar = detail?.summary?.hasAvatar ?: false,
+                        width = 68.dp,
+                        height = 84.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        targetPx = 320,
+                        onClick = { showAvatarLightbox = true },
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("角色头像", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryOutlineButton(
+                                text = "相册更换",
+                                onClick = { avatarPicker.launch(arrayOf("image/*")) },
+                            )
+                            SecondaryOutlineButton(
+                                text = "恢复默认",
+                                onClick = {
+                                    scope.launch {
+                                        when (val r = container.characterFacade.setAvatarBytes(characterId, null)) {
+                                            is DomainResult.Ok -> {
+                                                CharacterAvatarCache.invalidate(characterId)
+                                                detail = r.value
+                                                statusText = "已恢复默认头像"
+                                                statusError = false
+                                            }
+                                            is DomainResult.Err -> {
+                                                statusText = r.error.message
+                                                statusError = true
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (onStartNewChat != null) {
+                            Text(
+                                "新开一段对话 →",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.clay,
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        when (val s = container.chatFacade.createSession(characterId)) {
+                                            is DomainResult.Ok -> onStartNewChat(s.value.summary.id)
+                                            is DomainResult.Err -> { statusText = s.error.message; statusError = true }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             SettingsGroupCard(title = "内置扩展资产（随卡无损导出）") {
                 SettingsGroupRow(
                     title = "编辑内置世界书（character_book）",
@@ -282,6 +375,32 @@ fun CharacterEditorScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showAvatarLightbox && detail != null) {
+        val d = detail!!
+        CharacterAvatarLightboxDialog(
+            container = container,
+            characterId = characterId,
+            name = name.ifBlank { d.summary.name },
+            revision = d.summary.revision,
+            hasAvatar = d.summary.hasAvatar,
+            onChangeAvatar = { avatarPicker.launch(arrayOf("image/*")) },
+            onClearAvatar = {
+                scope.launch {
+                    when (val r = container.characterFacade.setAvatarBytes(characterId, null)) {
+                        is DomainResult.Ok -> {
+                            CharacterAvatarCache.invalidate(characterId)
+                            detail = r.value
+                            statusText = "已恢复默认头像"
+                            statusError = false
+                        }
+                        is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                    }
+                }
+            },
+            onDismiss = { showAvatarLightbox = false },
+        )
     }
 }
 

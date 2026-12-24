@@ -20,6 +20,8 @@ class CharacterFacadeImpl(
     override suspend fun importCard(source: ByteSource, fileName: String): DomainResult<CardImportResult> = repository.importBytes(source, fileName)
     override suspend fun exportCard(id: CharacterId, format: CardContainerFormat, sink: ByteSink): DomainResult<Unit> = repository.exportBytes(id, format, sink)
     override suspend fun patchCharacter(id: CharacterId, patch: FieldPatch): DomainResult<CharacterDetail> = repository.patch(id, patch)
+    override suspend fun getAvatarBytes(id: CharacterId): DomainResult<ByteArray?> = repository.getAvatarBytes(id)
+    override suspend fun setAvatarBytes(id: CharacterId, bytes: ByteArray?): DomainResult<CharacterDetail> = repository.setAvatarBytes(id, bytes)
     override suspend fun deleteCharacter(id: CharacterId): DomainResult<Unit> = transactionRunner.inTransaction {
         when (val deleted = repository.delete(id)) {
             is DomainResult.Err -> deleted

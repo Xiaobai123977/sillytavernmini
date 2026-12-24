@@ -1,14 +1,16 @@
 package com.stmini.app.feature.chat
 
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,15 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import android.content.ClipData
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiThemeTokens
@@ -53,6 +52,34 @@ private data class QuickReplyChipItem(
 
 @Composable
 fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)? = null) {
+    val active by container.chatFacade.activeSession.collectAsState()
+    val sessions by container.chatFacade.sessions.collectAsState()
+    val targetId = active?.summary?.id ?: sessions.firstOrNull()?.id
+    if (targetId != null) {
+        ChatRoomScreen(
+            container = container,
+            chatId = targetId,
+            onBack = { onSwitchToCharacters?.invoke() },
+            onOpenChat = { },
+        )
+    } else {
+        ChatsListScreen(
+            container = container,
+            onOpenChat = { },
+            onOpenResources = onSwitchToCharacters,
+        )
+    }
+}
+
+@Composable
+fun ChatRoomScreen(
+    container: StminiAppContainer,
+    chatId: ChatId,
+    onBack: () -> Unit,
+    onOpenChat: (ChatId) -> Unit,
+    onEditCharacter: ((CharacterId) -> Unit)? = null,
+    onEditGroup: ((GroupId) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -105,9 +132,13 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     val hostStatus by container.webViewHostCoordinator.status.collectAsState()
     val host = remember(context, container, generation) { container.createWebViewHost(context, generation) }
 
-    var input by remember { mutableStateOf("") }
-    var cardPanelExpanded by remember { mutableStateOf(false) }
-    var hasAutoSubmittedCard by remember { mutableStateOf<Pair<ChatId, String>?>(null) }
+    // Draft persistence bound strictly to route chatId
+    var input by remember(chatId) { mutableStateOf(ChatDraftStore.get(chatId)) }
+    LaunchedEffect(chatId, input) { ChatDraftStore.set(chatId, input) }
+
+    var cardPanelExpanded by remember(chatId) { mutableStateOf(false) }
+    var hasAutoSubmittedCard by remember(chatId) { mutableStateOf<Pair<ChatId, String>?>(null) }
+    var showTitleMenu by remember { mutableStateOf(false) }
     var showSessionSwitcher by remember { mutableStateOf(false) }
     var showResourceDialog by remember { mutableStateOf(false) }
     var showVariableDialog by remember { mutableStateOf(false) }
@@ -117,40 +148,95 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     var showGroupTurnMenu by remember { mutableStateOf(false) }
     var showPromptPreview by remember { mutableStateOf(false) }
     var lightboxRecord by remember { mutableStateOf<FloorImageRecord?>(null) }
+    var avatarLightbox by remember { mutableStateOf<CharacterSummary?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteSwipeTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var quickReplies by remember { mutableStateOf<List<QuickReplyChipItem>>(emptyList()) }
+    var expandedActionMsgId by remember(chatId) { mutableStateOf<MessageId?>(null) }
+
+    // In-chat search state
+    var searchOpen by remember(chatId) { mutableStateOf(false) }
+    var searchQuery by remember(chatId) { mutableStateOf("") }
+    var searchCursor by remember(chatId) { mutableStateOf(0) }
 
     val listState = rememberLazyListState()
-    val isStreaming = stream is GenerationStreamState.Streaming &&
-        (stream as GenerationStreamState.Streaming).chatId == active?.summary?.id
+    var didInitialScroll by remember(chatId) { mutableStateOf(false) }
 
+    // Strict source of truth: only render body & submit WebView cards when active matches route chatId
+    val routeChat = if (active?.summary?.id == chatId) active else null
+    val isStreaming = stream is GenerationStreamState.Streaming &&
+        (stream as GenerationStreamState.Streaming).chatId == chatId
+
+    val activeGroup = remember(routeChat?.summary?.groupId, groups) {
+        routeChat?.summary?.groupId?.let { gid -> groups.firstOrNull { it.id == gid } }
+    }
+    val activeCharacter = remember(routeChat?.summary?.characterId, characters) {
+        routeChat?.summary?.characterId?.let { cid -> characters.firstOrNull { it.id == cid } }
+    }
+    val avatarOwner = remember(activeCharacter, activeGroup, characters) {
+        activeCharacter ?: activeGroup?.memberIds?.firstOrNull()?.let { mid -> characters.firstOrNull { it.id == mid } }
+    }
+    val currentFloorImages = remember(chatId, floorImagesMap) {
+        floorImagesMap[chatId].orEmpty()
+    }
+
+    val searchMatches = remember(routeChat?.messages, searchQuery, searchOpen) {
+        val q = searchQuery.trim().lowercase()
+        if (!searchOpen || q.isEmpty() || routeChat == null) emptyList()
+        else routeChat.messages.mapIndexedNotNull { idx, msg ->
+            if (msg.text.lowercase().contains(q) || msg.speakerName.lowercase().contains(q)) idx else null
+        }
+    }
+    val clampedCursor = if (searchMatches.isEmpty()) 0 else searchCursor.coerceIn(0, searchMatches.lastIndex)
+    val highlightedIndex = if (searchMatches.isEmpty()) -1 else searchMatches[clampedCursor]
+
+    LaunchedEffect(searchQuery) { searchCursor = 0 }
+    LaunchedEffect(searchMatches, clampedCursor) {
+        if (searchMatches.isNotEmpty()) {
+            listState.animateScrollToItem(searchMatches[clampedCursor])
+        }
+    }
+
+    // WebView host attach/detach & speech stop lifecycle
     DisposableEffect(host, generation) {
         container.webViewHostCoordinator.attach(generation, host)
         onDispose { container.webViewHostCoordinator.detach(generation, host) }
     }
-    DisposableEffect(container, active?.summary?.id) {
-        val chatId = active?.summary?.id
-        onDispose { if (chatId != null) container.speechFacade.stopChat(chatId) }
+    DisposableEffect(container, chatId) {
+        onDispose { container.speechFacade.stopChat(chatId) }
     }
-    var previousChatId by remember(container) { mutableStateOf<ChatId?>(active?.summary?.id) }
-    LaunchedEffect(active?.summary?.id) {
-        val nextChatId = active?.summary?.id
-        if (previousChatId != null && nextChatId != previousChatId) {
-            container.webViewHostCoordinator.requestRebuild("chat_switched")
-            cardPanelExpanded = false
-            hasAutoSubmittedCard = null
+
+    // Route chatId is the sole source of truth
+    LaunchedEffect(chatId) {
+        when (val res = vm.switchChat(chatId)) {
+            is DomainResult.Err -> { bannerText = res.error.message; bannerError = true }
+            is DomainResult.Ok -> Unit
         }
-        previousChatId = nextChatId
-        vm.selectChat(nextChatId)
     }
-    LaunchedEffect(stream, active?.summary?.id) { vm.onStream(stream) }
+    LaunchedEffect(stream, chatId) { vm.onStream(stream) }
     LaunchedEffect(vmState.error) {
         vmState.error?.let { bannerText = it; bannerError = true }
     }
 
-    // Load enabled quick replies (respecting top-level enabled != false & item isHidden != true)
+    // Auto-scroll to bottom when opening chatId
+    LaunchedEffect(chatId, routeChat?.messages?.size) {
+        val count = routeChat?.messages?.size ?: return@LaunchedEffect
+        if (!didInitialScroll && count > 0) {
+            didInitialScroll = true
+            listState.scrollToItem(count - 1)
+        }
+    }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible < total - 2
+        }
+    }
+
+    // Load enabled quick replies
     LaunchedEffect(quickReplySummaries) {
         val loaded = mutableListOf<QuickReplyChipItem>()
         quickReplySummaries.forEach { summary ->
@@ -180,13 +266,14 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
         quickReplies = loaded
     }
 
-    // Auto-embed latest community HTML card message
-    val latestHtmlMessage = remember(active?.messages) {
-        active?.messages?.lastOrNull { containsCommunityHtmlCard(it.text) }
+    // Auto-embed latest community HTML card ONLY when active == route chatId
+    val latestHtmlMessage = remember(routeChat?.messages) {
+        routeChat?.messages?.lastOrNull { containsCommunityHtmlCard(it.text) }
     }
-    LaunchedEffect(active?.summary?.id, latestHtmlMessage?.id, latestHtmlMessage?.activeSwipeIndex, latestHtmlMessage?.text) {
-        val chatId = active?.summary?.id ?: return@LaunchedEffect
+    LaunchedEffect(routeChat?.summary?.id, latestHtmlMessage?.id, latestHtmlMessage?.activeSwipeIndex, latestHtmlMessage?.text) {
+        val current = routeChat ?: return@LaunchedEffect
         val msg = latestHtmlMessage ?: return@LaunchedEffect
+        if (current.summary.id != chatId) return@LaunchedEffect
         val key = chatId to "${msg.id.value}:${msg.activeSwipeIndex}:${msg.text.hashCode()}"
         if (hasAutoSubmittedCard != key) {
             hasAutoSubmittedCard = key
@@ -206,129 +293,190 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
 
     fun sendCurrentText(textOverride: String? = null) {
         val content = (textOverride ?: input).trim()
-        val chatId = active?.summary?.id
         scope.launch {
             if (content.startsWith("/")) {
                 when (val result = vm.executeScript(content.drop(1))) {
                     is DomainResult.Ok -> {
-                        if (textOverride == null) input = ""
+                        if (textOverride == null) { input = ""; ChatDraftStore.clear(chatId) }
                         bannerText = result.value.output?.ifBlank { "命令已执行" } ?: "命令已执行"
                         bannerError = false
                     }
                     is DomainResult.Err -> { bannerText = result.error.message; bannerError = true }
                 }
-            } else if (chatId != null && (content.isNotEmpty() || vmState.pendingAttachments.isNotEmpty())) {
+            } else if (routeChat != null && (content.isNotEmpty() || vmState.pendingAttachments.isNotEmpty())) {
                 when (val result = vm.send(chatId, content, UUID.randomUUID().toString())) {
-                    is DomainResult.Ok -> if (textOverride == null) input = ""
+                    is DomainResult.Ok -> {
+                        if (textOverride == null) { input = ""; ChatDraftStore.clear(chatId) }
+                        val nextIdx = (routeChat.messages.size).coerceAtLeast(0)
+                        listState.animateScrollToItem(nextIdx)
+                    }
                     is DomainResult.Err -> { bannerText = result.error.message; bannerError = true }
                 }
-            } else {
-                bannerText = "请先从角色页创建或选择会话"
-                bannerError = true
             }
         }
     }
 
-    val activeChat = active
-    val activeGroup = remember(activeChat?.summary?.groupId, groups) {
-        activeChat?.summary?.groupId?.let { gid -> groups.firstOrNull { it.id == gid } }
+    fun triggerContinue() {
+        val current = routeChat ?: return
+        scope.launch {
+            val lastAssistant = current.messages.lastOrNull { it.role.equals("assistant", true) }
+            if (activeGroup != null) {
+                when (val r = container.chatFacade.triggerGroupTurn(chatId, null)) {
+                    is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                    is DomainResult.Ok -> Unit
+                }
+            } else if (lastAssistant != null) {
+                vm.regenerate(chatId, lastAssistant.id)
+            }
+        }
     }
-    val currentFloorImages = remember(activeChat?.summary?.id, floorImagesMap) {
-        activeChat?.summary?.id?.let { floorImagesMap[it].orEmpty() }.orEmpty()
+
+    val summaryFallback = remember(sessions, chatId) { sessions.firstOrNull { it.id == chatId } }
+    val headerTitle = routeChat?.summary?.title ?: summaryFallback?.title ?: "对话"
+    val headerSub = when {
+        activeGroup != null -> "群聊 · ${activeGroup.activationStrategy.name} · ${activeGroup.memberIds.size}人"
+        activeCharacter != null -> activeCharacter.name
+        else -> "对话"
     }
 
     Box(Modifier.fillMaxSize().background(palette.canvas)) {
-        Column(Modifier.fillMaxSize()) {
-            // Minimal editorial header
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            // Clean BASS-inspired top bar with Back + 36dp Avatar + Title menu + Search + Vars + More
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    Modifier.weight(1f).clickable { showSessionSwitcher = true },
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+                    Icon(StminiIcons.Back, contentDescription = "返回", tint = palette.ink, modifier = Modifier.size(20.dp))
+                }
+                CharacterAvatar(
+                    container = container,
+                    characterId = avatarOwner?.id,
+                    name = headerTitle,
+                    revision = avatarOwner?.revision ?: 0L,
+                    hasAvatar = avatarOwner?.hasAvatar ?: false,
+                    size = 36.dp,
+                    shape = RoundedCornerShape(10.dp),
+                    targetPx = 144,
+                    onClick = { avatarOwner?.let { avatarLightbox = it } },
+                )
+                Box(Modifier.weight(1f)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showTitleMenu = true }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
                         Text(
-                            if (activeGroup != null) "群聊 · ${activeGroup.activationStrategy.name}" else "对话",
-                            style = StminiThemeTokens.kickerStyle,
-                            color = palette.tertiary,
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            activeChat?.summary?.title?.ifBlank { "未命名会话" } ?: "选择会话",
-                            style = MaterialTheme.typography.headlineSmall,
+                            text = headerTitle,
+                            style = MaterialTheme.typography.titleMedium,
                             color = palette.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        Icon(StminiIcons.ChevronRight, contentDescription = null, tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = headerSub,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                }
-                if (activeGroup != null && activeChat != null) {
-                    Box {
-                        SunkenChip("下一轮", selected = false, onClick = { showGroupTurnMenu = true })
-                        DropdownMenu(showGroupTurnMenu, { showGroupTurnMenu = false }) {
+                    DropdownMenu(showTitleMenu, { showTitleMenu = false }) {
+                        if (activeCharacter != null && onEditCharacter != null) {
                             DropdownMenuItem(
-                                text = { Text("自动选择发言者") },
+                                text = { Text("编辑角色卡") },
+                                onClick = { showTitleMenu = false; onEditCharacter(activeCharacter.id) },
+                            )
+                        }
+                        if (activeGroup != null && onEditGroup != null) {
+                            DropdownMenuItem(
+                                text = { Text("配置群聊") },
+                                onClick = { showTitleMenu = false; onEditGroup(activeGroup.id) },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("切换历史会话") },
+                            onClick = { showTitleMenu = false; showSessionSwitcher = true },
+                        )
+                        if (activeCharacter != null || activeGroup != null) {
+                            DropdownMenuItem(
+                                text = { Text("新开一段对话") },
                                 onClick = {
-                                    showGroupTurnMenu = false
+                                    showTitleMenu = false
                                     scope.launch {
-                                        when (val r = container.chatFacade.triggerGroupTurn(activeChat.summary.id, null)) {
-                                            is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
-                                            is DomainResult.Ok -> Unit
+                                        val res = if (activeCharacter != null) {
+                                            container.chatFacade.createSession(activeCharacter.id)
+                                        } else {
+                                            container.chatFacade.createGroupSession(activeGroup!!.id)
+                                        }
+                                        when (res) {
+                                            is DomainResult.Ok -> onOpenChat(res.value.summary.id)
+                                            is DomainResult.Err -> { bannerText = res.error.message; bannerError = true }
                                         }
                                     }
                                 },
                             )
-                            activeGroup.memberIds.forEach { memberId ->
-                                val name = characters.firstOrNull { it.id == memberId }?.name ?: memberId.value
-                                DropdownMenuItem(
-                                    text = { Text("指定：$name") },
-                                    onClick = {
-                                        showGroupTurnMenu = false
-                                        scope.launch {
-                                            when (val r = container.chatFacade.triggerGroupTurn(activeChat.summary.id, memberId)) {
-                                                is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
-                                                is DomainResult.Ok -> Unit
-                                            }
-                                        }
-                                    },
-                                )
-                            }
+                        }
+                        if (routeChat != null) {
+                            DropdownMenuItem(
+                                text = { Text("绑定本会话人设 / 世界书") },
+                                onClick = { showTitleMenu = false; showResourceDialog = true },
+                            )
                         }
                     }
                 }
+                IconButton(
+                    onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(StminiIcons.Search, contentDescription = "聊天内搜索", tint = if (searchOpen) palette.clay else palette.secondary, modifier = Modifier.size(18.dp))
+                }
+                Text(
+                    "变量",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.secondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            varInitialScope = if (routeChat != null) VariableScopeKind.CHAT else VariableScopeKind.GLOBAL
+                            varTargetMessage = null
+                            showVariableDialog = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
                 Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
-                        Icon(StminiIcons.More, contentDescription = "更多操作", tint = palette.ink)
+                    IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(StminiIcons.More, contentDescription = "更多操作", tint = palette.ink, modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(showOverflowMenu, { showOverflowMenu = false }) {
-                        DropdownMenuItem(text = { Text("切换 / 管理会话") }, onClick = { showOverflowMenu = false; showSessionSwitcher = true })
-                        if (activeChat != null) {
-                            DropdownMenuItem(text = { Text("会话资源绑定") }, onClick = { showOverflowMenu = false; showResourceDialog = true })
+                        if (activeGroup != null && routeChat != null) {
+                            DropdownMenuItem(
+                                text = { Text("群聊下一轮") },
+                                onClick = { showOverflowMenu = false; showGroupTurnMenu = true },
+                            )
                         }
-                        DropdownMenuItem(
-                            text = { Text("快捷变量管理") },
-                            onClick = {
-                                showOverflowMenu = false
-                                varInitialScope = if (activeChat != null) VariableScopeKind.CHAT else VariableScopeKind.GLOBAL
-                                varTargetMessage = null
-                                showVariableDialog = true
-                            },
-                        )
-                        if (activeChat != null) {
+                        if (routeChat != null) {
+                            DropdownMenuItem(
+                                text = { Text("会话资源绑定") },
+                                onClick = { showOverflowMenu = false; showResourceDialog = true },
+                            )
                             DropdownMenuItem(
                                 text = { Text("预览 Prompt") },
                                 onClick = {
                                     showOverflowMenu = false
                                     scope.launch {
-                                        when (val r = vm.preview(activeChat.summary.id, input)) {
+                                        when (val r = vm.preview(chatId, input)) {
                                             is DomainResult.Ok -> showPromptPreview = true
                                             is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
                                         }
@@ -340,7 +488,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                                 onClick = {
                                     showOverflowMenu = false
                                     scope.launch {
-                                        when (val r = vm.distill(activeChat.summary.id)) {
+                                        when (val r = vm.distill(chatId)) {
                                             is DomainResult.Ok -> { bannerText = "记忆蒸馏完成"; bannerError = false }
                                             is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
                                         }
@@ -360,6 +508,90 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                             },
                         )
                     }
+                    DropdownMenu(showGroupTurnMenu, { showGroupTurnMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("自动选择发言者") },
+                            onClick = {
+                                showGroupTurnMenu = false
+                                scope.launch {
+                                    when (val r = container.chatFacade.triggerGroupTurn(chatId, null)) {
+                                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                                        is DomainResult.Ok -> Unit
+                                    }
+                                }
+                            },
+                        )
+                        activeGroup?.memberIds?.forEach { memberId ->
+                            val name = characters.firstOrNull { it.id == memberId }?.name ?: memberId.value
+                            DropdownMenuItem(
+                                text = { Text("指定：$name") },
+                                onClick = {
+                                    showGroupTurnMenu = false
+                                    scope.launch {
+                                        when (val r = container.chatFacade.triggerGroupTurn(chatId, memberId)) {
+                                            is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                                            is DomainResult.Ok -> Unit
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // In-chat search bar
+            AnimatedVisibility(visible = searchOpen) {
+                Column {
+                    HairlineDivider()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(palette.surface)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        EditorialTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "搜索当前聊天内容…",
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (searchMatches.isEmpty()) "0 / 0" else "${clampedCursor + 1} / ${searchMatches.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary,
+                        )
+                        IconButton(
+                            onClick = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchCursor = (clampedCursor - 1 + searchMatches.size) % searchMatches.size
+                                }
+                            },
+                            enabled = searchMatches.isNotEmpty(),
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(StminiIcons.ChevronUp, contentDescription = "上一条匹配", tint = palette.ink, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchCursor = (clampedCursor + 1) % searchMatches.size
+                                }
+                            },
+                            enabled = searchMatches.isNotEmpty(),
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(StminiIcons.ChevronDown, contentDescription = "下一条匹配", tint = palette.ink, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { searchOpen = false; searchQuery = "" },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(StminiIcons.Close, contentDescription = "关闭搜索", tint = palette.tertiary, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
             HairlineDivider()
@@ -370,195 +602,234 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                 }
             }
 
-            // Editorial message stream
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                if (activeChat == null) {
-                    item {
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 72.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text("开始一段新对话", style = MaterialTheme.typography.displayLarge, color = palette.ink)
-                            Text("从角色页选择角色卡或群聊，即可打开一页暖纸开始书写。", style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                PrimaryCtaButton("前往角色页", onClick = { onSwitchToCharacters?.invoke() })
-                                if (sessions.isNotEmpty()) {
-                                    SecondaryOutlineButton("切换历史会话", onClick = { showSessionSwitcher = true })
-                                }
-                            }
-                        }
+            // Editorial message stream with scroll-to-bottom FAB
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (routeChat == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.ink,
+                            trackColor = palette.surfaceSunk,
+                        )
                     }
                 } else {
-                    items(activeChat.messages, key = { it.id.value }) { message ->
-                        val isUser = message.role.equals("user", ignoreCase = true)
-                        if (isUser) {
-                            UserMessageBubble(
-                                message = message,
-                                onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", message.text))) }; bannerText = "已复制"; bannerError = false },
-                                onEdit = { editTarget = message },
-                                onFork = { scope.launch { vm.fork(activeChat.summary.id, message.id) } },
-                                onDelete = { deleteTarget = message },
-                            )
-                        } else {
-                            val swipeImages = currentFloorImages.filter {
-                                it.messageId == message.id && it.swipeIndex == message.activeSwipeIndex
-                            }
-                            AssistantVoiceBlock(
-                                container = container,
-                                message = message,
-                                imageConfig = imageConfig,
-                                floorImages = swipeImages,
-                                isSpeaking = speechState.messageId == message.id && (speechState.playing || speechState.loading),
-                                onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", message.text))) }; bannerText = "已复制"; bannerError = false },
-                                onEdit = { editTarget = message },
-                                onRegenerate = { scope.launch { vm.regenerate(activeChat.summary.id, message.id) } },
-                                onSwipe = { targetIdx ->
-                                    scope.launch {
-                                        when (val r = vm.swipe(activeChat.summary.id, message.id, targetIdx)) {
-                                            is DomainResult.Ok -> vm.openSession(activeChat.summary.id)
-                                            is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
-                                        }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        itemsIndexed(routeChat.messages, key = { _, m -> m.id.value }) { index, message ->
+                            val isUser = message.role.equals("user", ignoreCase = true)
+                            val isLast = index == routeChat.messages.lastIndex
+                            val isHighlighted = index == highlightedIndex
+                            val showActions = isLast || expandedActionMsgId == message.id
+                            val highlightMod = if (isHighlighted) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.clay.copy(alpha = 0.09f))
+                                    .border(1.dp, palette.clay.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .padding(10.dp)
+                            } else Modifier.fillMaxWidth()
+
+                            Box(highlightMod) {
+                                if (isUser) {
+                                    UserMessageBubble(
+                                        message = message,
+                                        showActions = showActions,
+                                        onToggleActions = {
+                                            expandedActionMsgId = if (expandedActionMsgId == message.id) null else message.id
+                                        },
+                                        onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", message.text))) }; bannerText = "已复制"; bannerError = false },
+                                        onEdit = { editTarget = message },
+                                        onFork = { scope.launch { vm.fork(chatId, message.id) } },
+                                        onDelete = { deleteTarget = message },
+                                    )
+                                } else {
+                                    val swipeImages = currentFloorImages.filter {
+                                        it.messageId == message.id && it.swipeIndex == message.activeSwipeIndex
                                     }
-                                },
-                                onDeleteSwipe = { deleteSwipeTarget = message },
-                                onToggleSpeech = { scope.launch { vm.toggleSpeech(activeChat.summary.id, message) } },
-                                onFork = { scope.launch { vm.fork(activeChat.summary.id, message.id) } },
-                                onEditFloorVar = {
-                                    varInitialScope = VariableScopeKind.MESSAGE
-                                    varTargetMessage = message
-                                    showVariableDialog = true
-                                },
-                                onPlanImage = {
-                                    scope.launch {
-                                        bannerText = "正在为本楼 Swipe #${message.activeSwipeIndex + 1} 规划配图…"
-                                        bannerError = false
-                                        when (val planned = container.imageGenFacade.plan(
-                                            chatId = activeChat.summary.id,
-                                            messageId = message.id,
-                                            reply = message.text,
-                                            manual = true,
-                                            swipeIndex = message.activeSwipeIndex,
-                                        )) {
-                                            is DomainResult.Err -> { bannerText = planned.error.message; bannerError = true }
-                                            is DomainResult.Ok -> {
-                                                if (planned.value.isEmpty()) {
-                                                    bannerText = "规划器未返回可绘制画面"
-                                                    bannerError = false
-                                                } else {
-                                                    bannerText = "已提交 ${planned.value.size} 张配图任务"
-                                                    bannerError = false
-                                                    planned.value.forEach { rec ->
-                                                        scope.launch { container.imageGenFacade.generate(rec.id) }
+                                    AssistantVoiceBlock(
+                                        container = container,
+                                        message = message,
+                                        imageConfig = imageConfig,
+                                        floorImages = swipeImages,
+                                        isSpeaking = speechState.messageId == message.id && (speechState.playing || speechState.loading),
+                                        showActions = showActions,
+                                        onToggleActions = {
+                                            expandedActionMsgId = if (expandedActionMsgId == message.id) null else message.id
+                                        },
+                                        onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", message.text))) }; bannerText = "已复制"; bannerError = false },
+                                        onEdit = { editTarget = message },
+                                        onRegenerate = { scope.launch { vm.regenerate(chatId, message.id) } },
+                                        onSwipe = { targetIdx ->
+                                            scope.launch {
+                                                when (val r = vm.swipe(chatId, message.id, targetIdx)) {
+                                                    is DomainResult.Ok -> vm.openSession(chatId)
+                                                    is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                                                }
+                                            }
+                                        },
+                                        onDeleteSwipe = { deleteSwipeTarget = message },
+                                        onToggleSpeech = { scope.launch { vm.toggleSpeech(chatId, message) } },
+                                        onFork = { scope.launch { vm.fork(chatId, message.id) } },
+                                        onEditFloorVar = {
+                                            varInitialScope = VariableScopeKind.MESSAGE
+                                            varTargetMessage = message
+                                            showVariableDialog = true
+                                        },
+                                        onPlanImage = {
+                                            scope.launch {
+                                                bannerText = "正在为本楼 Swipe #${message.activeSwipeIndex + 1} 规划配图…"
+                                                bannerError = false
+                                                when (val planned = container.imageGenFacade.plan(
+                                                    chatId = chatId,
+                                                    messageId = message.id,
+                                                    reply = message.text,
+                                                    manual = true,
+                                                    swipeIndex = message.activeSwipeIndex,
+                                                )) {
+                                                    is DomainResult.Err -> { bannerText = planned.error.message; bannerError = true }
+                                                    is DomainResult.Ok -> {
+                                                        if (planned.value.isEmpty()) {
+                                                            bannerText = "规划器未返回可绘制画面"
+                                                            bannerError = false
+                                                        } else {
+                                                            bannerText = "已提交 ${planned.value.size} 张配图任务"
+                                                            bannerError = false
+                                                            planned.value.forEach { rec ->
+                                                                scope.launch { container.imageGenFacade.generate(rec.id) }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                    }
-                                },
-                                onRenderCard = {
-                                    cardPanelExpanded = true
-                                    vm.render(
-                                        WebViewRenderRequest(
-                                            floorId = "message_${message.id.value}",
-                                            html = message.text,
-                                            summary = message.speakerName,
-                                            chatId = activeChat.summary.id,
-                                            messageId = message.id,
-                                            swipeIndex = message.activeSwipeIndex,
-                                        ),
-                                    )
-                                },
-                                onDelete = { deleteTarget = message },
-                                onOpenLightbox = { lightboxRecord = it },
-                                onCancelImage = { recId -> scope.launch { container.imageGenFacade.cancel(recId) } },
-                                onRetryImage = { recId -> scope.launch { container.imageGenFacade.regenerate(recId) } },
-                            )
-                        }
-                    }
-
-                    // Streaming assistant draft
-                    if (vmState.streamingDraftThinking.isNotBlank() || vmState.streamingDraftText.isNotBlank()) {
-                        item(key = "streaming_draft") {
-                            Column(Modifier.fillMaxWidth()) {
-                                CollapsibleThinkingBlock(vmState.streamingDraftThinking, defaultExpanded = false)
-                                if (vmState.streamingDraftText.isNotBlank()) {
-                                    EditorialMarkdownText(vmState.streamingDraftText)
-                                }
-                            }
-                        }
-                    }
-
-                    // Embedded community HTML card container (white r18 hairline card)
-                    if (cardPanelExpanded) {
-                        item(key = "webview_card_panel") {
-                            EditorialCard(contentPadding = PaddingValues(0.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
-                                    Text(
-                                        "交互卡片 · ${hostStatus.state}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.secondary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        "刷新",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.secondary,
-                                        modifier = Modifier.clickable {
-                                            val target = latestHtmlMessage ?: return@clickable
+                                        },
+                                        onRenderCard = {
+                                            cardPanelExpanded = true
                                             vm.render(
                                                 WebViewRenderRequest(
-                                                    "message_${target.id.value}",
-                                                    target.text,
-                                                    target.speakerName,
-                                                    chatId = activeChat.summary.id,
-                                                    messageId = target.id,
-                                                    swipeIndex = target.activeSwipeIndex,
+                                                    floorId = "message_${message.id.value}",
+                                                    html = message.text,
+                                                    summary = msgSpeaker(message),
+                                                    chatId = chatId,
+                                                    messageId = message.id,
+                                                    swipeIndex = message.activeSwipeIndex,
                                                 ),
                                             )
                                         },
-                                    )
-                                    Text(
-                                        "重建",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.secondary,
-                                        modifier = Modifier.clickable {
-                                            scope.launch { container.webViewHostCoordinator.requestRebuild("card_panel_rebuild") }
-                                        },
-                                    )
-                                    Text(
-                                        "收起",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.tertiary,
-                                        modifier = Modifier.clickable { cardPanelExpanded = false },
+                                        onDelete = { deleteTarget = message },
+                                        onOpenLightbox = { lightboxRecord = it },
+                                        onCancelImage = { recId -> scope.launch { container.imageGenFacade.cancel(recId) } },
+                                        onRetryImage = { recId -> scope.launch { container.imageGenFacade.regenerate(recId) } },
                                     )
                                 }
-                                HairlineDivider()
-                                AndroidView(
-                                    factory = { host.view },
-                                    modifier = Modifier.fillMaxWidth().height(280.dp),
-                                )
+                            }
+                        }
+
+                        // Streaming assistant draft
+                        if (vmState.activeChatId == chatId && (vmState.streamingDraftThinking.isNotBlank() || vmState.streamingDraftText.isNotBlank())) {
+                            item(key = "streaming_draft") {
+                                Column(Modifier.fillMaxWidth()) {
+                                    CollapsibleThinkingBlock(vmState.streamingDraftThinking, defaultExpanded = false)
+                                    if (vmState.streamingDraftText.isNotBlank()) {
+                                        EditorialMarkdownText(vmState.streamingDraftText)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Embedded community HTML card container
+                        if (cardPanelExpanded) {
+                            item(key = "webview_card_panel") {
+                                EditorialCard(contentPadding = PaddingValues(0.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+                                        Text(
+                                            "交互卡片 · ${hostStatus.state}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.secondary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "刷新",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.secondary,
+                                            modifier = Modifier.clickable {
+                                                val target = latestHtmlMessage ?: return@clickable
+                                                vm.render(
+                                                    WebViewRenderRequest(
+                                                        "message_${target.id.value}",
+                                                        target.text,
+                                                        target.speakerName,
+                                                        chatId = chatId,
+                                                        messageId = target.id,
+                                                        swipeIndex = target.activeSwipeIndex,
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                        Text(
+                                            "重建",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.secondary,
+                                            modifier = Modifier.clickable {
+                                                scope.launch { container.webViewHostCoordinator.requestRebuild("card_panel_rebuild") }
+                                            },
+                                        )
+                                        Text(
+                                            "收起",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.tertiary,
+                                            modifier = Modifier.clickable { cardPanelExpanded = false },
+                                        )
+                                    }
+                                    HairlineDivider()
+                                    AndroidView(
+                                        factory = { host.view },
+                                        modifier = Modifier.fillMaxWidth().height(280.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                // Minimal scroll-to-bottom button
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface)
+                            .border(1.dp, palette.hairline, CircleShape)
+                            .clickable {
+                                val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                scope.launch { listState.animateScrollToItem(last) }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(StminiIcons.ArrowDown, contentDescription = "回到最新", tint = palette.ink, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
 
-            // Solid canvas bottom dock so scrolling serif text never bleeds behind composer
+            // Solid canvas bottom dock with BASS InputBar state machine
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(palette.canvas),
+                    .background(palette.canvas)
+                    .navigationBarsPadding()
+                    .imePadding(),
             ) {
                 Box(
                     Modifier
@@ -566,7 +837,6 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                         .height(10.dp)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, palette.canvas))),
                 )
-                // Quick reply horizontal strip (enabled sets & non-hidden items only)
                 if (quickReplies.isNotEmpty()) {
                     Row(
                         Modifier
@@ -602,7 +872,6 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                     }
                 }
 
-                // Pending attachments bar
                 if (vmState.pendingAttachments.isNotEmpty()) {
                     Row(
                         Modifier
@@ -630,7 +899,9 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                     }
                 }
 
-                // Floating white r28 capsule composer
+                val hasDraft = input.isNotBlank() || vmState.pendingAttachments.isNotEmpty()
+                val canContinue = !hasDraft && !isStreaming && routeChat != null && routeChat.messages.isNotEmpty()
+
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -680,47 +951,53 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
                             cursorColor = palette.ink,
                         ),
                     )
-                    if (!isStreaming && activeChat != null && input.isBlank() && activeChat.messages.isNotEmpty()) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.surfaceSunk)
-                                .clickable {
-                                    scope.launch {
-                                        val lastAssistant = activeChat.messages.lastOrNull { it.role.equals("assistant", true) }
-                                        if (activeGroup != null) {
-                                            container.chatFacade.triggerGroupTurn(activeChat.summary.id, null)
-                                        } else if (lastAssistant != null) {
-                                            vm.regenerate(activeChat.summary.id, lastAssistant.id)
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            Text("继续", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    // BASS InputBar state machine:
+                    // 1) hasDraft -> solid near-black Send
+                    // 2) isStreaming && empty -> solid near-black Stop
+                    // 3) idle && empty -> soft outlined Continue / Next group turn
+                    when {
+                        hasDraft -> {
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.cta)
+                                    .clickable { sendCurrentText() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(StminiIcons.Send, contentDescription = "发送", tint = palette.ctaInk, modifier = Modifier.size(18.dp))
+                            }
                         }
-                    }
-                    // Single near-black circular primary CTA button
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(palette.cta)
-                            .clickable {
-                                if (isStreaming && activeChat != null) {
-                                    scope.launch { vm.cancel(activeChat.summary.id) }
-                                } else {
-                                    sendCurrentText()
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (isStreaming) StminiIcons.Stop else StminiIcons.Send,
-                            contentDescription = if (isStreaming) "停止生成" else "发送",
-                            tint = palette.ctaInk,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        isStreaming -> {
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.cta)
+                                    .clickable { scope.launch { vm.cancel(chatId) } },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(StminiIcons.Stop, contentDescription = "停止生成", tint = palette.ctaInk, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        else -> {
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfaceSunk)
+                                    .border(1.dp, palette.hairline, CircleShape)
+                                    .clickable(enabled = canContinue) { triggerContinue() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    StminiIcons.Refresh,
+                                    contentDescription = if (activeGroup != null) "群聊下一轮" else "继续生成",
+                                    tint = if (canContinue) palette.ink else palette.tertiary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -731,33 +1008,44 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     if (showSessionSwitcher) {
         SessionSwitcherDialog(
             sessions = sessions,
-            activeChatId = activeChat?.summary?.id,
+            activeChatId = chatId,
             onSelect = { id ->
                 showSessionSwitcher = false
-                scope.launch {
-                    when (val r = vm.switchChat(id)) {
-                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
-                        is DomainResult.Ok -> Unit
-                    }
-                }
+                if (id != chatId) onOpenChat(id)
             },
             onDelete = { id ->
                 scope.launch {
                     when (val r = container.chatFacade.deleteSession(id)) {
                         is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
-                        is DomainResult.Ok -> { bannerText = "已删除会话"; bannerError = false }
+                        is DomainResult.Ok -> {
+                            bannerText = "已删除会话"; bannerError = false
+                            if (id == chatId) onBack()
+                        }
                     }
                 }
             },
-            onNewChat = { onSwitchToCharacters?.invoke() },
+            onNewChat = {
+                scope.launch {
+                    val res = when {
+                        activeCharacter != null -> container.chatFacade.createSession(activeCharacter.id)
+                        activeGroup != null -> container.chatFacade.createGroupSession(activeGroup.id)
+                        else -> null
+                    }
+                    when (res) {
+                        is DomainResult.Ok -> onOpenChat(res.value.summary.id)
+                        is DomainResult.Err -> { bannerText = res.error.message; bannerError = true }
+                        null -> onBack()
+                    }
+                }
+            },
             onDismiss = { showSessionSwitcher = false },
         )
     }
 
-    if (showResourceDialog && activeChat != null) {
+    if (showResourceDialog && routeChat != null) {
         SessionResourcesDialog(
             container = container,
-            session = activeChat,
+            session = routeChat,
             onSaved = { bannerText = it; bannerError = false },
             onError = { bannerText = it; bannerError = true },
             onDismiss = { showResourceDialog = false },
@@ -767,7 +1055,7 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     if (showVariableDialog) {
         ScopedVariablesDialog(
             container = container,
-            session = activeChat,
+            session = routeChat,
             initialScopeKind = varInitialScope,
             initialMessage = varTargetMessage,
             onDismiss = { showVariableDialog = false },
@@ -776,6 +1064,17 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
 
     if (showPromptPreview && vmState.promptPreview != null) {
         PromptPreviewDialog(snapshot = vmState.promptPreview!!, onDismiss = { showPromptPreview = false })
+    }
+
+    avatarLightbox?.let { target ->
+        CharacterAvatarLightboxDialog(
+            container = container,
+            characterId = target.id,
+            name = target.name,
+            revision = target.revision,
+            hasAvatar = target.hasAvatar,
+            onDismiss = { avatarLightbox = null },
+        )
     }
 
     editTarget?.let { target ->
@@ -790,11 +1089,11 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val session = activeChat ?: return@TextButton
+                    val session = routeChat ?: return@TextButton
                     editTarget = null
                     scope.launch {
-                        when (val r = vm.editMessage(session.summary.id, target.id, session.summary.revision, draft)) {
-                            is DomainResult.Ok -> vm.openSession(session.summary.id)
+                        when (val r = vm.editMessage(chatId, target.id, session.summary.revision, draft)) {
+                            is DomainResult.Ok -> vm.openSession(chatId)
                             is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
                         }
                     }
@@ -811,9 +1110,8 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             title = "删除该条消息？",
             message = "确定删除来自「${target.speakerName.ifBlank { target.role }}」的这条消息吗？",
             onConfirm = {
-                val chatId = activeChat?.summary?.id
                 deleteTarget = null
-                if (chatId != null) scope.launch {
+                scope.launch {
                     when (val r = vm.deleteMessage(chatId, target.id)) {
                         is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
                         is DomainResult.Ok -> Unit
@@ -829,9 +1127,8 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
             title = "删除当前候选回复？",
             message = "将删除第 ${target.activeSwipeIndex + 1} / ${target.swipes.size} 条候选回复，其余候选会保留。",
             onConfirm = {
-                val chatId = activeChat?.summary?.id
                 deleteSwipeTarget = null
-                if (chatId != null) scope.launch {
+                scope.launch {
                     when (val r = container.chatFacade.deleteSwipe(chatId, target.id, target.activeSwipeIndex)) {
                         is DomainResult.Ok -> { vm.openSession(chatId); bannerText = "已删除当前候选"; bannerError = false }
                         is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
@@ -866,28 +1163,31 @@ fun ChatScreen(container: StminiAppContainer, onSwitchToCharacters: (() -> Unit)
     }
 }
 
+private fun msgSpeaker(message: ChatMessage): String = message.speakerName
+
 @Composable
 private fun UserMessageBubble(
     message: ChatMessage,
+    showActions: Boolean,
+    onToggleActions: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onFork: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = StminiThemeTokens.palette
-    var showActions by remember(message.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Box(
             Modifier
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(palette.surfaceSunk)
-                .clickable { showActions = !showActions }
+                .clickable(onClick = onToggleActions)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(message.text, style = MaterialTheme.typography.bodyLarge, color = palette.ink)
         }
-        if (showActions) {
+        AnimatedVisibility(visible = showActions) {
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("复制", style = MaterialTheme.typography.labelSmall, color = palette.tertiary, modifier = Modifier.clickable(onClick = onCopy))
                 Text("编辑", style = MaterialTheme.typography.labelSmall, color = palette.tertiary, modifier = Modifier.clickable(onClick = onEdit))
@@ -905,6 +1205,8 @@ private fun AssistantVoiceBlock(
     imageConfig: ImageGenConfig,
     floorImages: List<FloorImageRecord>,
     isSpeaking: Boolean,
+    showActions: Boolean,
+    onToggleActions: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit,
@@ -933,9 +1235,10 @@ private fun AssistantVoiceBlock(
             )
         }
         CollapsibleThinkingBlock(parsed.thinking, defaultExpanded = false)
-        EditorialMarkdownText(parsed.body.ifBlank { if (parsed.thinking.isBlank()) "（空回复）" else "" })
+        Box(Modifier.fillMaxWidth().clickable(onClick = onToggleActions)) {
+            EditorialMarkdownText(parsed.body.ifBlank { if (parsed.thinking.isBlank()) "（空回复）" else "" })
+        }
 
-        // Floor images strictly bound to message.activeSwipeIndex
         if (floorImages.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
                 floorImages.forEach { rec ->
@@ -951,74 +1254,77 @@ private fun AssistantVoiceBlock(
             }
         }
 
-        // Subtle editorial action row
-        Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (message.swipes.size > 1) {
+        AnimatedVisibility(visible = showActions) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.surfaceSunk)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (message.swipes.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.surfaceSunk)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Icon(
+                                StminiIcons.ChevronLeft,
+                                contentDescription = "上一条候选",
+                                tint = palette.secondary,
+                                modifier = Modifier.size(14.dp).clickable {
+                                    val prev = (message.activeSwipeIndex - 1 + message.swipes.size) % message.swipes.size
+                                    onSwipe(prev)
+                                },
+                            )
+                            Text(
+                                "${message.activeSwipeIndex + 1}/${message.swipes.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.ink,
+                            )
+                            Icon(
+                                StminiIcons.ChevronRight,
+                                contentDescription = "下一条候选",
+                                tint = palette.secondary,
+                                modifier = Modifier.size(14.dp).clickable {
+                                    onSwipe((message.activeSwipeIndex + 1) % message.swipes.size)
+                                },
+                            )
+                        }
+                        Icon(
+                            StminiIcons.Close,
+                            contentDescription = "删除当前候选",
+                            tint = palette.tertiary,
+                            modifier = Modifier.size(14.dp).clickable(onClick = onDeleteSwipe),
+                        )
+                    }
+                    Icon(StminiIcons.Copy, contentDescription = "复制", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onCopy))
+                    Icon(StminiIcons.Edit, contentDescription = "编辑", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onEdit))
+                    Icon(StminiIcons.Refresh, contentDescription = "重生成", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onRegenerate))
                     Icon(
-                        StminiIcons.ChevronLeft,
-                        contentDescription = "上一条候选",
-                        tint = palette.secondary,
-                        modifier = Modifier.size(14.dp).clickable {
-                            val prev = (message.activeSwipeIndex - 1 + message.swipes.size) % message.swipes.size
-                            onSwipe(prev)
-                        },
+                        StminiIcons.Volume,
+                        contentDescription = if (isSpeaking) "停止朗读" else "朗读",
+                        tint = if (isSpeaking) palette.clay else palette.tertiary,
+                        modifier = Modifier.size(16.dp).clickable(onClick = onToggleSpeech),
                     )
+                    Icon(StminiIcons.Branch, contentDescription = "分支", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onFork))
+                    Icon(StminiIcons.Image, contentDescription = "生成配图", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onPlanImage))
                     Text(
-                        "${message.activeSwipeIndex + 1}/${message.swipes.size}",
+                        if (showMoreActions) "收起" else "更多",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.ink,
-                    )
-                    Icon(
-                        StminiIcons.ChevronRight,
-                        contentDescription = "下一条候选",
-                        tint = palette.secondary,
-                        modifier = Modifier.size(14.dp).clickable {
-                            onSwipe((message.activeSwipeIndex + 1) % message.swipes.size)
-                        },
+                        color = palette.tertiary,
+                        modifier = Modifier.clickable { showMoreActions = !showMoreActions },
                     )
                 }
-                Icon(
-                    StminiIcons.Close,
-                    contentDescription = "删除当前候选",
-                    tint = palette.tertiary,
-                    modifier = Modifier.size(14.dp).clickable(onClick = onDeleteSwipe),
-                )
-            }
-            Icon(StminiIcons.Copy, contentDescription = "复制", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onCopy))
-            Icon(StminiIcons.Edit, contentDescription = "编辑", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onEdit))
-            Icon(StminiIcons.Refresh, contentDescription = "重生成", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onRegenerate))
-            Icon(
-                StminiIcons.Volume,
-                contentDescription = if (isSpeaking) "停止朗读" else "朗读",
-                tint = if (isSpeaking) palette.clay else palette.tertiary,
-                modifier = Modifier.size(16.dp).clickable(onClick = onToggleSpeech),
-            )
-            Icon(StminiIcons.Branch, contentDescription = "分支", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onFork))
-            Icon(StminiIcons.Image, contentDescription = "生成配图", tint = palette.tertiary, modifier = Modifier.size(16.dp).clickable(onClick = onPlanImage))
-            Text(
-                if (showMoreActions) "收起" else "更多",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.tertiary,
-                modifier = Modifier.clickable { showMoreActions = !showMoreActions },
-            )
-        }
-        if (showMoreActions) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("楼层变量", style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.clickable(onClick = onEditFloorVar))
-                Text("渲染卡片", style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.clickable(onClick = onRenderCard))
-                Text("删除消息", style = MaterialTheme.typography.labelSmall, color = palette.danger, modifier = Modifier.clickable(onClick = onDelete))
+                if (showMoreActions) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("楼层变量", style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.clickable(onClick = onEditFloorVar))
+                        Text("渲染卡片", style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.clickable(onClick = onRenderCard))
+                        Text("删除消息", style = MaterialTheme.typography.labelSmall, color = palette.danger, modifier = Modifier.clickable(onClick = onDelete))
+                    }
+                }
             }
         }
     }

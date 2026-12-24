@@ -294,6 +294,20 @@ class JvmGroupRepository(
 
 private data class ChatRecord(val id: String, val snapshot: ChatSessionSnapshot)
 
+private val previewThinkBlockRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+private val previewOpenThinkRegex = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
+private val previewWhitespaceRegex = Regex("""\s+""")
+
+internal fun computeLastMessagePreview(messages: List<ChatMessage>): String {
+    val lastText = messages.lastOrNull { !it.isHidden }?.text ?: return ""
+    val withoutThink = previewOpenThinkRegex.replace(
+        previewThinkBlockRegex.replace(lastText, " "),
+        " ",
+    )
+    val normalized = previewWhitespaceRegex.replace(withoutThink, " ").trim()
+    return if (normalized.length > 80) normalized.take(80) else normalized
+}
+
 private fun chatHeader(snapshot: ChatSessionSnapshot): JsonObject {
     val raw = snapshot.chatMetadata.root as? JsonObject ?: JsonObject(emptyMap())
     val rawMetadata = raw["chat_metadata"] as? JsonObject
@@ -414,6 +428,7 @@ private fun decodeChats(bytes: ByteArray, fallbackId: String? = null): LinkedHas
             messageCount = messages.size,
             revision = metadata["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
             updatedAtEpochMs = metadata["updatedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            lastMessagePreview = computeLastMessagePreview(messages),
         )
         records[id] = ChatRecord(id, ChatSessionSnapshot.of(
             summary = summary,
@@ -566,6 +581,7 @@ class JvmChatRepository(
             messageCount = normalizedSnapshot.messages.size,
             revision = nextRevision,
             updatedAtEpochMs = clock.nowEpochMs(),
+            lastMessagePreview = computeLastMessagePreview(normalizedSnapshot.messages),
         )
         val normalized = ChatSessionSnapshot.of(
             summary,

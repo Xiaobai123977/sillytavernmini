@@ -1,5 +1,6 @@
 package com.stmini.app.feature.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,10 +42,12 @@ internal fun SettingsImageGenSection(
     var maxTurnsText by remember(config.maxImagesPerTurn) { mutableStateOf(config.maxImagesPerTurn.toString()) }
     var customPlannerPrompt by remember(config.customPlannerPrompt) { mutableStateOf(config.customPlannerPrompt.orEmpty()) }
     var showPlannerMenu by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        EditorialCard(contentPadding = PaddingValues(14.dp)) {
-            Text("柏宝绘出图渠道", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Level 1: Daily high-frequency settings
+        EditorialCard(contentPadding = PaddingValues(16.dp)) {
+            Text("出图后端", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
             Spacer(Modifier.height(8.dp))
             SunkenSegmentedBar(
                 items = listOf("NovelAI", "ComfyUI"),
@@ -55,20 +58,13 @@ internal fun SettingsImageGenSection(
                     }
                 },
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             EditorialSwitchRow("回复后自动规划画面", config.autoPlanOnReply, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoPlanOnReply = v)) } })
             EditorialSwitchRow("规划后自动出图", config.autoGenerateImages, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoGenerateImages = v)) } })
-            EditorialSwitchRow("转存 JPG 省空间", config.convertToJpg, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(convertToJpg = v)) } })
             EditorialSwitchRow("沉浸式大图展示", config.immersiveDisplay, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(immersiveDisplay = v)) } })
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                EditorialTextField(maxTurnsText, { maxTurnsText = it }, label = "单轮最大图数", modifier = Modifier.weight(1f))
-                SecondaryOutlineButton("保存", onClick = {
-                    val n = maxTurnsText.toIntOrNull()?.coerceIn(1, 8) ?: 2
-                    scope.launch { container.imageGenFacade.saveConfig(config.copy(maxImagesPerTurn = n)); onMessage("已保存出图数量", false) }
-                })
-            }
             Spacer(Modifier.height(6.dp))
             Text("展示尺寸 (displaySize)", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            Spacer(Modifier.height(4.dp))
             SunkenSegmentedBar(
                 items = listOf("small", "medium", "large"),
                 selectedIndex = listOf("small", "medium", "large").indexOf(config.displaySize.lowercase()).coerceAtLeast(1),
@@ -77,85 +73,17 @@ internal fun SettingsImageGenSection(
                     scope.launch { container.imageGenFacade.saveConfig(config.copy(displaySize = size)) }
                 },
             )
-            Spacer(Modifier.height(8.dp))
-            // Planner sub-channel selector writing entry.id.value (matches ImageGenFacadeImpl PoolEntryId)
-            val currentPlannerLabel = poolEntries.firstOrNull { it.id.value == config.plannerModelId }
-                ?.let { "${it.displayName.ifBlank { it.modelId }} (${it.modelId})" }
-                ?: "跟随主路由默认模型"
-            Box {
-                SettingsGroupRow(
-                    title = "剧情规划副渠道",
-                    subtitle = currentPlannerLabel,
-                    showDivider = false,
-                    onClick = { showPlannerMenu = true },
-                )
-                DropdownMenu(showPlannerMenu, { showPlannerMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("跟随主路由默认模型") },
-                        onClick = {
-                            showPlannerMenu = false
-                            scope.launch { container.imageGenFacade.saveConfig(config.copy(plannerModelId = null, plannerChannelProviderId = null)) }
-                        },
-                    )
-                    poolEntries.forEach { entry ->
-                        DropdownMenuItem(
-                            text = { Text("${entry.displayName.ifBlank { entry.modelId }} · ${entry.modelId}") },
-                            onClick = {
-                                showPlannerMenu = false
-                                scope.launch {
-                                    container.imageGenFacade.saveConfig(
-                                        config.copy(plannerModelId = entry.id.value, plannerChannelProviderId = entry.providerId),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-            EditorialTextField(customPlannerPrompt, { customPlannerPrompt = it }, label = "自定义规划提示词（留空用默认）", singleLine = false, minLines = 2, maxLines = 5)
-            Spacer(Modifier.height(6.dp))
-            SecondaryOutlineButton("保存提示词", onClick = {
-                scope.launch {
-                    container.imageGenFacade.saveConfig(config.copy(customPlannerPrompt = customPlannerPrompt.takeIf(String::isNotBlank)))
-                    onMessage("已保存规划提示词", false)
-                }
-            })
         }
 
+        // Level 1: Active plan / server pinned first
         if (config.backend == ImageBackendKind.NAI) {
-            // NovelAI Endpoints
-            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NovelAI 接入点 (${config.naiEndpoints.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
-                    SecondaryOutlineButton("新增", onClick = { creatingEndpoint = true })
-                }
-                config.naiEndpoints.forEach { ep ->
-                    HairlineListRow(
-                        title = ep.name,
-                        subtitle = ep.baseUrl,
-                        meta = if (ep.secretRef.isNullOrBlank()) "未设置 Key" else "已绑定 Key (${ep.secretRef})",
-                        onClick = { editingEndpoint = ep },
-                    ) {
-                        if (config.naiEndpoints.size > 1) {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    container.imageGenFacade.saveConfig(config.copy(naiEndpoints = config.naiEndpoints.filterNot { it.id == ep.id }))
-                                }
-                            }, modifier = Modifier.size(30.dp)) {
-                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // NovelAI Plans (index 0 = active plan read by OkHttpImageGenClient)
-            EditorialCard(contentPadding = PaddingValues(14.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NovelAI 方案 (${config.naiPlans.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Text("NovelAI 方案 (${config.naiPlans.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
                     SecondaryOutlineButton("新增方案", onClick = { creatingPlan = true })
                 }
                 if (config.naiPlans.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
                     Text("尚未创建 NAI 方案", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
                 }
                 config.naiPlans.forEachIndexed { idx, plan ->
@@ -185,46 +113,35 @@ internal fun SettingsImageGenSection(
                     }
                 }
             }
-        } else {
-            // ComfyUI Servers
-            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("ComfyUI 服务器 (${config.comfyServers.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
-                    SecondaryOutlineButton("新增服务器", onClick = { creatingServer = true })
+                    Text("NovelAI 接入点 (${config.naiEndpoints.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                    SecondaryOutlineButton("新增", onClick = { creatingEndpoint = true })
                 }
-                config.comfyServers.forEachIndexed { idx, srv ->
+                config.naiEndpoints.forEach { ep ->
                     HairlineListRow(
-                        title = srv.name + if (idx == 0) " · 默认" else "",
-                        subtitle = srv.baseUrl,
-                        onClick = { editingServer = srv },
+                        title = ep.name,
+                        subtitle = ep.baseUrl,
+                        meta = if (ep.secretRef.isNullOrBlank()) "未设置 Key" else "已绑定 Key (${ep.secretRef})",
+                        onClick = { editingEndpoint = ep },
                     ) {
-                        SecondaryOutlineButton("模型", onClick = {
-                            scope.launch {
-                                when (val r = container.imageGenClient.comfyObjectInfo(srv)) {
-                                    is DomainResult.Ok -> objectInfoText = r.value.take(1500)
-                                    is DomainResult.Err -> onMessage(r.error.message, true)
+                        if (config.naiEndpoints.size > 1) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    container.imageGenFacade.saveConfig(config.copy(naiEndpoints = config.naiEndpoints.filterNot { it.id == ep.id }))
                                 }
+                            }, modifier = Modifier.size(30.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
                             }
-                        })
-                        IconButton(onClick = {
-                            scope.launch {
-                                container.imageGenFacade.saveConfig(config.copy(comfyServers = config.comfyServers.filterNot { it.id == srv.id }))
-                            }
-                        }, modifier = Modifier.size(30.dp)) {
-                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
-                objectInfoText?.let { info ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(info, style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 6)
-                }
             }
-
-            // ComfyUI Presets (index 0 = active preset & moves its server to index 0)
-            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+        } else {
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("ComfyUI 预设 (${config.comfyPresets.size})", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Text("ComfyUI 预设 (${config.comfyPresets.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
                     SecondaryOutlineButton("新增预设", onClick = { creatingPreset = true })
                 }
                 config.comfyPresets.forEachIndexed { idx, preset ->
@@ -257,10 +174,117 @@ internal fun SettingsImageGenSection(
                     }
                 }
             }
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ComfyUI 服务器 (${config.comfyServers.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                    SecondaryOutlineButton("新增服务器", onClick = { creatingServer = true })
+                }
+                config.comfyServers.forEachIndexed { idx, srv ->
+                    HairlineListRow(
+                        title = srv.name + if (idx == 0) " · 默认" else "",
+                        subtitle = srv.baseUrl,
+                        onClick = { editingServer = srv },
+                    ) {
+                        SecondaryOutlineButton("模型", onClick = {
+                            scope.launch {
+                                when (val r = container.imageGenClient.comfyObjectInfo(srv)) {
+                                    is DomainResult.Ok -> objectInfoText = r.value.take(1500)
+                                    is DomainResult.Err -> onMessage(r.error.message, true)
+                                }
+                            }
+                        })
+                        IconButton(onClick = {
+                            scope.launch {
+                                container.imageGenFacade.saveConfig(config.copy(comfyServers = config.comfyServers.filterNot { it.id == srv.id }))
+                            }
+                        }, modifier = Modifier.size(30.dp)) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除", tint = palette.tertiary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+                objectInfoText?.let { info ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(info, style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 8)
+                }
+            }
+        }
+
+        // Level 2: Collapsible advanced settings
+        EditorialCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { showAdvanced = !showAdvanced },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("高级参数与规划器", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                    Text("副渠道、规划提示词、JPG 转存、单轮张数", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                }
+                Icon(
+                    if (showAdvanced) StminiIcons.ChevronUp else StminiIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = palette.tertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HairlineDivider()
+                    val currentPlannerLabel = poolEntries.firstOrNull { it.id.value == config.plannerModelId }
+                        ?.let { "${it.displayName.ifBlank { it.modelId }} (${it.modelId})" }
+                        ?: "跟随主路由默认模型"
+                    Box {
+                        SettingsGroupRow(
+                            title = "剧情规划副渠道",
+                            subtitle = currentPlannerLabel,
+                            showDivider = false,
+                            onClick = { showPlannerMenu = true },
+                        )
+                        DropdownMenu(showPlannerMenu, { showPlannerMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("跟随主路由默认模型") },
+                                onClick = {
+                                    showPlannerMenu = false
+                                    scope.launch { container.imageGenFacade.saveConfig(config.copy(plannerModelId = null, plannerChannelProviderId = null)) }
+                                },
+                            )
+                            poolEntries.forEach { entry ->
+                                DropdownMenuItem(
+                                    text = { Text("${entry.displayName.ifBlank { entry.modelId }} · ${entry.modelId}") },
+                                    onClick = {
+                                        showPlannerMenu = false
+                                        scope.launch {
+                                            container.imageGenFacade.saveConfig(
+                                                config.copy(plannerModelId = entry.id.value, plannerChannelProviderId = entry.providerId),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    EditorialTextField(customPlannerPrompt, { customPlannerPrompt = it }, label = "自定义规划提示词（留空用默认）", singleLine = false, minLines = 2, maxLines = 5)
+                    SecondaryOutlineButton("保存提示词", onClick = {
+                        scope.launch {
+                            container.imageGenFacade.saveConfig(config.copy(customPlannerPrompt = customPlannerPrompt.takeIf(String::isNotBlank)))
+                            onMessage("已保存规划提示词", false)
+                        }
+                    })
+                    EditorialSwitchRow("转存 JPG 省空间", config.convertToJpg, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(convertToJpg = v)) } })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        EditorialTextField(maxTurnsText, { maxTurnsText = it }, label = "单轮最大图数", modifier = Modifier.weight(1f))
+                        SecondaryOutlineButton("保存", onClick = {
+                            val n = maxTurnsText.toIntOrNull()?.coerceIn(1, 8) ?: 2
+                            scope.launch { container.imageGenFacade.saveConfig(config.copy(maxImagesPerTurn = n)); onMessage("已保存出图数量", false) }
+                        })
+                    }
+                }
+            }
         }
     }
 
-    // NAI Endpoint Dialog (writes secretRef = "nai_ep:${id}" when saving API key)
+    // NAI Endpoint Dialog
     if (creatingEndpoint || editingEndpoint != null) {
         val existing = editingEndpoint
         var name by remember(existing) { mutableStateOf(existing?.name ?: "NovelAI") }
@@ -414,7 +438,7 @@ internal fun SettingsImageGenSection(
         )
     }
 
-    // ComfyUI Server Dialog (supports plain http://)
+    // ComfyUI Server Dialog
     if (creatingServer || editingServer != null) {
         val existing = editingServer
         var name by remember(existing) { mutableStateOf(existing?.name ?: "本地 ComfyUI") }

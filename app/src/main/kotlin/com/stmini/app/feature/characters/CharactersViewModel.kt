@@ -45,6 +45,35 @@ class CharactersViewModel(private val container: StminiAppContainer) {
     }
     suspend fun exportCard(id: CharacterId, format: CardContainerFormat, uri: Uri) = container.safAssetTransferCoordinator.exportCard(id, format, uri)
     suspend fun openCharacter(id: CharacterId): DomainResult<ChatSessionSnapshot> = container.chatFacade.createSession(id).also { result -> if (result is DomainResult.Ok) mutableEffects.emit(CharactersEffect.OpenChat(result.value.summary.id)) else if (result is DomainResult.Err) mutableState.value = mutableState.value.copy(error = result.error.message) }
+    suspend fun openOrResumeCharacter(id: CharacterId): DomainResult<ChatSessionSnapshot> {
+        val latest = container.chatFacade.sessions.value
+            .filter { it.characterId == id }
+            .maxByOrNull { it.updatedAtEpochMs }
+        return if (latest != null) {
+            container.chatFacade.openSession(latest.id).also { result ->
+                if (result is DomainResult.Ok) mutableEffects.emit(CharactersEffect.OpenChat(result.value.summary.id))
+                else if (result is DomainResult.Err) mutableState.value = mutableState.value.copy(error = result.error.message)
+            }
+        } else {
+            openCharacter(id)
+        }
+    }
+    suspend fun openOrResumeGroup(id: GroupId): DomainResult<ChatSessionSnapshot> {
+        val latest = container.chatFacade.sessions.value
+            .filter { it.groupId == id }
+            .maxByOrNull { it.updatedAtEpochMs }
+        return if (latest != null) {
+            container.chatFacade.openSession(latest.id).also { result ->
+                if (result is DomainResult.Ok) mutableEffects.emit(CharactersEffect.OpenChat(result.value.summary.id))
+                else if (result is DomainResult.Err) mutableState.value = mutableState.value.copy(error = result.error.message)
+            }
+        } else {
+            container.chatFacade.createGroupSession(id).also { result ->
+                if (result is DomainResult.Ok) mutableEffects.emit(CharactersEffect.OpenChat(result.value.summary.id))
+                else if (result is DomainResult.Err) mutableState.value = mutableState.value.copy(error = result.error.message)
+            }
+        }
+    }
     suspend fun deleteCharacter(id: CharacterId): DomainResult<Unit> = container.characterFacade.deleteCharacter(id).also { refreshCharacters() }
     suspend fun createGroup(name: String, memberIds: List<CharacterId>, strategy: GroupActivationStrategy = GroupActivationStrategy.NATURAL): DomainResult<ChatSessionSnapshot> {
         if (name.isBlank()) return invalid("群聊名称不能为空")

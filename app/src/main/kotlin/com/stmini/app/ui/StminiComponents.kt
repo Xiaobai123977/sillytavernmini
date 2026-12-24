@@ -170,6 +170,33 @@ object StminiIcons {
         }
     }
 
+    val ChevronUp: ImageVector by lazy {
+        strokeIcon("st_chevron_up") {
+            line(6.5f to 14.5f, 12f to 9f, 17.5f to 14.5f)
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("st_chevron_down") {
+            line(6.5f to 9.5f, 12f to 15f, 17.5f to 9.5f)
+        }
+    }
+
+    val ArrowDown: ImageVector by lazy {
+        strokeIcon("st_arrow_down") {
+            line(12f to 5f, 12f to 18f, width = 1.8f)
+            line(7f to 13f, 12f to 18f, 17f to 13f, width = 1.8f)
+        }
+    }
+
+    val Menu: ImageVector by lazy {
+        strokeIcon("st_menu") {
+            line(4.5f to 7f, 19.5f to 7f)
+            line(4.5f to 12f, 16.5f to 12f)
+            line(4.5f to 17f, 19.5f to 17f)
+        }
+    }
+
     val Copy: ImageVector by lazy {
         strokeIcon("st_copy") {
             line(9f to 8f, 19f to 8f, 19f to 19f, 9f to 19f, close = true)
@@ -254,6 +281,7 @@ fun EditorialHeader(
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     useDisplayStyle: Boolean = true,
+    leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
@@ -284,6 +312,7 @@ fun EditorialHeader(
                     Icon(StminiIcons.Back, contentDescription = "返回", tint = palette.ink, modifier = Modifier.size(18.dp))
                 }
             }
+            leading()
             Text(
                 text = title,
                 style = if (useDisplayStyle) MaterialTheme.typography.displayLarge else MaterialTheme.typography.headlineSmall,

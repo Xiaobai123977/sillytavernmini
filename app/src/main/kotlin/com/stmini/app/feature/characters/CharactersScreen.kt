@@ -14,13 +14,40 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+private const val MAX_AVATAR_PICK_BYTES = 32 * 1024 * 1024
+
+internal suspend fun readUriBytesCapped(
+    context: android.content.Context,
+    uri: android.net.Uri,
+    maxBytes: Int = MAX_AVATAR_PICK_BYTES,
+): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (out.size() + n > maxBytes) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull()
+}
 
 @Composable
 fun CharactersScreen(
@@ -28,13 +55,17 @@ fun CharactersScreen(
     onOpenChat: (ChatId) -> Unit,
     onEditCharacter: ((CharacterId) -> Unit)? = null,
     onEditGroup: ((GroupId) -> Unit)? = null,
+    embedded: Boolean = false,
+    externalStatus: ((String, Boolean) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val palette = StminiThemeTokens.palette
     val vm = remember(container) { CharactersViewModel(container) }
     val state by vm.state.collectAsState()
     val characters by container.characterFacade.characters.collectAsState()
     val groups by container.groupFacade.groups.collectAsState()
+    val sessions by container.chatFacade.sessions.collectAsState()
 
     var tab by remember { mutableStateOf(0) } // 0 = Characters, 1 = Groups
     var query by remember { mutableStateOf("") }
@@ -45,17 +76,45 @@ fun CharactersScreen(
     var showImportReport by remember { mutableStateOf(false) }
     var pendingDeleteChar by remember { mutableStateOf<CharacterSummary?>(null) }
     var pendingDeleteGroup by remember { mutableStateOf<GroupSummary?>(null) }
+    var avatarLightboxTarget by remember { mutableStateOf<CharacterSummary?>(null) }
+    var avatarPickTarget by remember { mutableStateOf<CharacterId?>(null) }
+    var historyCharTarget by remember { mutableStateOf<CharacterSummary?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+
+    fun notify(msg: String, isErr: Boolean) {
+        if (externalStatus != null) externalStatus(msg, isErr)
+        else { statusText = msg; statusError = isErr }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
             scope.launch {
                 val res = vm.importCard(it)
                 if (res is DomainResult.Ok) {
-                    statusText = "已导入「${res.value.character.summary.name}」"
-                    statusError = false
+                    notify("已导入「${res.value.character.summary.name}」", false)
                     showImportReport = true
+                }
+            }
+        }
+    }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val cid = avatarPickTarget
+        avatarPickTarget = null
+        if (uri != null && cid != null) {
+            scope.launch {
+                val bytes = readUriBytesCapped(context, uri)
+                if (bytes == null) {
+                    notify("头像读取失败或超过 32 MiB 上限", true)
+                    return@launch
+                }
+                when (val r = container.characterFacade.setAvatarBytes(cid, bytes)) {
+                    is DomainResult.Ok -> {
+                        CharacterAvatarCache.invalidate(cid)
+                        avatarLightboxTarget = r.value.summary
+                        notify("头像已更新", false)
+                    }
+                    is DomainResult.Err -> notify(r.error.message, true)
                 }
             }
         }
@@ -66,15 +125,15 @@ fun CharactersScreen(
         if (uri != null && target != null) {
             scope.launch {
                 when (val result = vm.exportCard(target.first, target.second, uri)) {
-                    is DomainResult.Ok -> { statusText = "导出完成"; statusError = false }
-                    is DomainResult.Err -> { statusText = result.error.message; statusError = true }
+                    is DomainResult.Ok -> notify("导出完成", false)
+                    is DomainResult.Err -> notify(result.error.message, true)
                 }
             }
         }
     }
 
     LaunchedEffect(vm) { vm.effects.collect { effect -> if (effect is CharactersEffect.OpenChat) onOpenChat(effect.chatId) } }
-    LaunchedEffect(state.error) { state.error?.let { statusText = it; statusError = true } }
+    LaunchedEffect(state.error) { state.error?.let { notify(it, true) } }
 
     val filteredChars = remember(characters, query) {
         val q = query.trim().lowercase()
@@ -86,15 +145,18 @@ fun CharactersScreen(
         val q = query.trim().lowercase()
         if (q.isEmpty()) groups else groups.filter { it.name.lowercase().contains(q) }
     }
+    val characterMap = remember(characters) { characters.associateBy { it.id } }
 
     Column(Modifier.fillMaxSize().background(palette.canvas)) {
-        EditorialHeader(
-            title = "角色",
-            kicker = "卡库与群聊",
-            subtitle = "${characters.size} 张角色卡 · ${groups.size} 个群聊",
-        )
+        if (!embedded) {
+            EditorialHeader(
+                title = "角色",
+                kicker = "卡库与群聊",
+                subtitle = "${characters.size} 张角色卡 · ${groups.size} 个群聊",
+            )
+        }
         Column(
-            Modifier.padding(horizontal = 20.dp),
+            Modifier.padding(horizontal = 20.dp, vertical = if (embedded) 10.dp else 0.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             EditorialTextField(
@@ -119,7 +181,9 @@ fun CharactersScreen(
                 selectedIndex = tab,
                 onSelect = { tab = it },
             )
-            statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+            if (!embedded) {
+                statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+            }
             state.importReport?.let {
                 Text(
                     "查看上次导入能力与提示",
@@ -145,58 +209,123 @@ fun CharactersScreen(
                     }
                 }
                 items(filteredChars, key = { it.id.value }) { character ->
-                    HairlineListRow(
-                        title = character.name,
-                        subtitle = buildString {
-                            if (character.creator.isNotBlank()) append("${character.creator} · ")
-                            append("${character.specVersion} · ${character.containerFormat}")
-                            if (character.hasEmbeddedWorldbook) append(" · 内置世界书")
-                        },
-                        meta = character.tags.take(4).joinToString(" / ").ifBlank { null },
-                        onClick = { scope.launch { vm.openCharacter(character.id) } },
-                    ) {
-                        if (onEditCharacter != null) {
-                            IconButton(onClick = { onEditCharacter(character.id) }, modifier = Modifier.size(34.dp)) {
-                                Icon(StminiIcons.Edit, contentDescription = "编辑", tint = palette.secondary, modifier = Modifier.size(17.dp))
-                            }
-                        }
-                        Box {
-                            IconButton(onClick = { formatMenu = character.id }, modifier = Modifier.size(34.dp)) {
-                                Icon(StminiIcons.More, contentDescription = "更多", tint = palette.secondary, modifier = Modifier.size(17.dp))
-                            }
-                            DropdownMenu(formatMenu == character.id, { formatMenu = null }) {
-                                DropdownMenuItem(
-                                    text = { Text("开始新对话") },
-                                    onClick = { formatMenu = null; scope.launch { vm.openCharacter(character.id) } },
+                    val charSessionCount = sessions.count { it.characterId == character.id }
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { scope.launch { vm.openOrResumeCharacter(character.id) } }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CharacterAvatar(
+                                container = container,
+                                characterId = character.id,
+                                name = character.name,
+                                revision = character.revision,
+                                hasAvatar = character.hasAvatar,
+                                width = 56.dp,
+                                height = 68.dp,
+                                shape = RoundedCornerShape(14.dp),
+                                targetPx = 280,
+                                onClick = { avatarLightboxTarget = character },
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = character.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                Text(
+                                    text = buildString {
+                                        if (character.creator.isNotBlank()) append("${character.creator} · ")
+                                        append("${character.specVersion} · ${character.containerFormat}")
+                                        if (character.hasEmbeddedWorldbook) append(" · 世界书")
+                                        if (charSessionCount > 0) append(" · ${charSessionCount}段对话")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta = character.tags.take(4).joinToString(" / ")
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.tertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (onEditCharacter != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("编辑角色卡") },
-                                        onClick = { formatMenu = null; onEditCharacter(character.id) },
-                                    )
+                                    IconButton(onClick = { onEditCharacter(character.id) }, modifier = Modifier.size(34.dp)) {
+                                        Icon(StminiIcons.Edit, contentDescription = "编辑", tint = palette.secondary, modifier = Modifier.size(17.dp))
+                                    }
                                 }
-                                listOf(CardContainerFormat.PNG, CardContainerFormat.CHARX, CardContainerFormat.BYAF, CardContainerFormat.JSON).forEach { format ->
-                                    DropdownMenuItem(
-                                        text = { Text("导出 ${format.name}") },
-                                        onClick = {
-                                            formatMenu = null
-                                            exportTarget = character.id to format
-                                            val ext = when (format) {
-                                                CardContainerFormat.PNG -> "png"
-                                                CardContainerFormat.CHARX -> "charx"
-                                                CardContainerFormat.BYAF -> "byaf"
-                                                CardContainerFormat.JSON -> "json"
-                                            }
-                                            exportLauncher.launch("${character.name}.$ext")
-                                        },
-                                    )
+                                Box {
+                                    IconButton(onClick = { formatMenu = character.id }, modifier = Modifier.size(34.dp)) {
+                                        Icon(StminiIcons.More, contentDescription = "更多", tint = palette.secondary, modifier = Modifier.size(17.dp))
+                                    }
+                                    DropdownMenu(formatMenu == character.id, { formatMenu = null }) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (charSessionCount > 0) "继续最近对话" else "开始对话") },
+                                            onClick = { formatMenu = null; scope.launch { vm.openOrResumeCharacter(character.id) } },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("新开一段对话") },
+                                            onClick = { formatMenu = null; scope.launch { vm.openCharacter(character.id) } },
+                                        )
+                                        if (charSessionCount > 0) {
+                                            DropdownMenuItem(
+                                                text = { Text("历史会话列表 ($charSessionCount)") },
+                                                onClick = { formatMenu = null; historyCharTarget = character },
+                                            )
+                                        }
+                                        if (onEditCharacter != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("编辑角色卡") },
+                                                onClick = { formatMenu = null; onEditCharacter(character.id) },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("更换头像") },
+                                            onClick = {
+                                                formatMenu = null
+                                                avatarPickTarget = character.id
+                                                avatarPicker.launch(arrayOf("image/*"))
+                                            },
+                                        )
+                                        listOf(CardContainerFormat.PNG, CardContainerFormat.CHARX, CardContainerFormat.BYAF, CardContainerFormat.JSON).forEach { format ->
+                                            DropdownMenuItem(
+                                                text = { Text("导出 ${format.name}") },
+                                                onClick = {
+                                                    formatMenu = null
+                                                    exportTarget = character.id to format
+                                                    val ext = when (format) {
+                                                        CardContainerFormat.PNG -> "png"
+                                                        CardContainerFormat.CHARX -> "charx"
+                                                        CardContainerFormat.BYAF -> "byaf"
+                                                        CardContainerFormat.JSON -> "json"
+                                                    }
+                                                    exportLauncher.launch("${character.name}.$ext")
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("删除角色", color = palette.danger) },
+                                            onClick = { formatMenu = null; pendingDeleteChar = character },
+                                        )
+                                    }
                                 }
-                                DropdownMenuItem(
-                                    text = { Text("删除角色", color = palette.danger) },
-                                    onClick = { formatMenu = null; pendingDeleteChar = character },
-                                )
                             }
                         }
+                        HairlineDivider(insetStart = 68.dp)
                     }
                 }
             } else {
@@ -208,30 +337,128 @@ fun CharactersScreen(
                     }
                 }
                 items(filteredGroups, key = { it.id.value }) { group ->
-                    HairlineListRow(
-                        title = group.name,
-                        subtitle = "${group.memberIds.size} 名成员 · 策略 ${group.activationStrategy.name}",
-                        onClick = {
-                            scope.launch {
-                                when (val s = container.chatFacade.createGroupSession(group.id)) {
-                                    is DomainResult.Ok -> onOpenChat(s.value.summary.id)
-                                    is DomainResult.Err -> { statusText = s.error.message; statusError = true }
+                    val firstMember = group.memberIds.firstOrNull()?.let { characterMap[it] }
+                    val groupSessionCount = sessions.count { it.groupId == group.id }
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { scope.launch { vm.openOrResumeGroup(group.id) } }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CharacterAvatar(
+                                container = container,
+                                characterId = firstMember?.id,
+                                name = group.name,
+                                revision = firstMember?.revision ?: 0L,
+                                hasAvatar = firstMember?.hasAvatar ?: false,
+                                width = 52.dp,
+                                height = 52.dp,
+                                shape = RoundedCornerShape(14.dp),
+                                targetPx = 220,
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(group.name, style = MaterialTheme.typography.titleMedium, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${group.memberIds.size} 名成员 · 策略 ${group.activationStrategy.name}${if (groupSessionCount > 0) " · ${groupSessionCount}段对话" else ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (onEditGroup != null) {
+                                IconButton(onClick = { onEditGroup(group.id) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(StminiIcons.Edit, contentDescription = "配置群聊", tint = palette.secondary, modifier = Modifier.size(17.dp))
                                 }
                             }
-                        },
-                    ) {
-                        if (onEditGroup != null) {
-                            IconButton(onClick = { onEditGroup(group.id) }, modifier = Modifier.size(34.dp)) {
-                                Icon(StminiIcons.Edit, contentDescription = "配置群聊", tint = palette.secondary, modifier = Modifier.size(17.dp))
+                            IconButton(onClick = { pendingDeleteGroup = group }, modifier = Modifier.size(34.dp)) {
+                                Icon(StminiIcons.Trash, contentDescription = "删除群聊", tint = palette.tertiary, modifier = Modifier.size(17.dp))
                             }
                         }
-                        IconButton(onClick = { pendingDeleteGroup = group }, modifier = Modifier.size(34.dp)) {
-                            Icon(StminiIcons.Trash, contentDescription = "删除群聊", tint = palette.tertiary, modifier = Modifier.size(17.dp))
-                        }
+                        HairlineDivider(insetStart = 64.dp)
                     }
                 }
             }
         }
+    }
+
+    avatarLightboxTarget?.let { target ->
+        CharacterAvatarLightboxDialog(
+            container = container,
+            characterId = target.id,
+            name = target.name,
+            revision = target.revision,
+            hasAvatar = target.hasAvatar,
+            onChangeAvatar = {
+                avatarPickTarget = target.id
+                avatarPicker.launch(arrayOf("image/*"))
+            },
+            onClearAvatar = {
+                scope.launch {
+                    when (val r = container.characterFacade.setAvatarBytes(target.id, null)) {
+                        is DomainResult.Ok -> {
+                            CharacterAvatarCache.invalidate(target.id)
+                            avatarLightboxTarget = r.value.summary
+                            notify("已恢复默认头像", false)
+                        }
+                        is DomainResult.Err -> notify(r.error.message, true)
+                    }
+                }
+            },
+            onDismiss = { avatarLightboxTarget = null },
+        )
+    }
+
+    historyCharTarget?.let { target ->
+        val charSessions = sessions.filter { it.characterId == target.id }
+        AlertDialog(
+            onDismissRequest = { historyCharTarget = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("${target.name} · 历史会话", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    charSessions.forEach { s ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    historyCharTarget = null
+                                    onOpenChat(s.id)
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(s.title.ifBlank { target.name }, style = MaterialTheme.typography.bodyMedium, color = palette.ink, maxLines = 1)
+                                Text(
+                                    s.lastMessagePreview.ifBlank { "${s.messageCount} 条消息" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.tertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text("${s.messageCount}条", style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                        }
+                        HairlineDivider()
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cid = target.id
+                    historyCharTarget = null
+                    scope.launch { vm.openCharacter(cid) }
+                }) { Text("新开对话", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { historyCharTarget = null }) { Text("关闭", color = palette.secondary) }
+            },
+        )
     }
 
     if (showImportReport && state.importReport != null) {
@@ -261,9 +488,7 @@ fun CharactersScreen(
             containerColor = palette.surface,
             shape = RoundedCornerShape(20.dp),
             title = { Text("新建角色", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
-            text = {
-                EditorialTextField(name, { name = it }, label = "角色名称", placeholder = "例如：阿岚")
-            },
+            text = { EditorialTextField(name, { name = it }, label = "角色名称", placeholder = "例如：阿岚") },
             confirmButton = {
                 TextButton(onClick = {
                     if (name.isBlank()) return@TextButton
@@ -274,7 +499,7 @@ fun CharactersScreen(
                                 vm.refreshCharacters()
                                 if (onEditCharacter != null) onEditCharacter(res.value.summary.id)
                             }
-                            is DomainResult.Err -> { statusText = res.error.message; statusError = true }
+                            is DomainResult.Err -> notify(res.error.message, true)
                         }
                     }
                 }) { Text("创建", color = palette.ink, fontWeight = FontWeight.SemiBold) }
@@ -342,8 +567,11 @@ fun CharactersScreen(
                 pendingDeleteChar = null
                 scope.launch {
                     when (val r = vm.deleteCharacter(target.id)) {
-                        is DomainResult.Ok -> { statusText = "已删除角色"; statusError = false }
-                        is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                        is DomainResult.Ok -> {
+                            CharacterAvatarCache.invalidate(target.id)
+                            notify("已删除角色", false)
+                        }
+                        is DomainResult.Err -> notify(r.error.message, true)
                     }
                 }
             },
@@ -359,8 +587,8 @@ fun CharactersScreen(
                 pendingDeleteGroup = null
                 scope.launch {
                     when (val r = container.groupFacade.deleteGroup(target.id)) {
-                        is DomainResult.Ok -> { statusText = "已删除群聊"; statusError = false }
-                        is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                        is DomainResult.Ok -> notify("已删除群聊", false)
+                        is DomainResult.Err -> notify(r.error.message, true)
                     }
                 }
             },

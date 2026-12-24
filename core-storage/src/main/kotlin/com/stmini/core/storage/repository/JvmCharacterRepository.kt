@@ -4,7 +4,12 @@ import com.stmini.core.model.*
 import com.stmini.core.storage.codec.CardCodecFacade
 import com.stmini.core.storage.codec.DecodedAsset
 import com.stmini.core.storage.codec.DecodedCard
+import com.stmini.core.storage.codec.ZipSupport
+import com.stmini.core.storage.store.BlobBatchOperation
 import com.stmini.core.storage.store.RecoverableBlobStore
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +82,7 @@ class JvmCharacterRepository(
         val byafPrimaryCharacterPath: String? = null,
         val mainAssetPath: String? = null,
         val originalJsonDocument: RawJsonDocument? = null,
+        val hasCustomAvatar: Boolean = false,
     )
 
     private val mutex = Mutex()
@@ -200,16 +206,77 @@ class JvmCharacterRepository(
         }
     }
 
+    override suspend fun getAvatarBytes(id: CharacterId): DomainResult<ByteArray?> {
+        val (hasCustom, format, container, mainPath) = mutex.withLock {
+            val record = records[id] ?: return notFound("character", id.value)
+            AvatarLookup(record.hasCustomAvatar, record.containerFormat, record.originalContainer, record.mainAssetPath)
+        }
+        return try {
+            val bytes = when {
+                hasCustom -> runCatching { blobs.read(avatarBlobKey(id)) }.getOrNull()?.takeIf { it.size <= MAX_AVATAR_BYTES }
+                format == CardContainerFormat.PNG && container != null -> container.takeIf { it.size <= MAX_AVATAR_BYTES }
+                (format == CardContainerFormat.CHARX || format == CardContainerFormat.BYAF) && container != null ->
+                    extractZipAvatar(container, mainPath)
+                else -> null
+            }
+            DomainResult.Ok(bytes)
+        } catch (failure: Exception) {
+            DomainResult.Err(DomainError.IntegrityFailed("avatar_read_failed", failure.message ?: "Could not read character avatar"))
+        }
+    }
+
+    override suspend fun setAvatarBytes(id: CharacterId, bytes: ByteArray?): DomainResult<CharacterDetail> = mutex.withLock {
+        val current = records[id] ?: return@withLock notFound("character", id.value)
+        if (bytes != null && bytes.size > MAX_AVATAR_BYTES) {
+            return@withLock DomainResult.Err(DomainError.Validation("avatar_too_large", "Avatar exceeds 32 MiB limit"))
+        }
+        val normalized = bytes?.takeIf { it.isNotEmpty() }
+        val updated = current.copy(
+            hasCustomAvatar = normalized != null,
+            updatedAtEpochMs = clock.nowEpochMs(),
+        )
+        val avatarKey = avatarBlobKey(id)
+        records[id] = updated
+        try {
+            val snapshot = encodeSnapshotBytes()
+            val avatarOp = if (normalized != null) {
+                BlobBatchOperation.put(avatarKey, normalized)
+            } else {
+                BlobBatchOperation.delete(avatarKey)
+            }
+            commitSnapshotWithOps(snapshot, avatarOp)
+            publish()
+            DomainResult.Ok(detail(id, updated))
+        } catch (failure: Exception) {
+            records[id] = current
+            DomainResult.Err(DomainError.IntegrityFailed("avatar_persistence_failed", failure.message ?: "Could not persist character avatar"))
+        }
+    }
+
     override suspend fun delete(id: CharacterId): DomainResult<Unit> = mutex.withLock {
         if (!records.containsKey(id)) return@withLock notFound("character", id.value)
         val previous = records.remove(id)!!
+        val avatarKey = avatarBlobKey(id)
         try {
-            persist()
+            val snapshot = encodeSnapshotBytes()
+            commitSnapshotWithOps(snapshot, BlobBatchOperation.delete(avatarKey))
             publish()
             DomainResult.Ok(Unit)
         } catch (failure: Exception) {
             records[id] = previous
             DomainResult.Err(DomainError.IntegrityFailed("character_persistence_failed", failure.message ?: "Could not persist character deletion"))
+        }
+    }
+
+    private suspend fun commitSnapshotWithOps(snapshotBytes: ByteArray, vararg extraOps: BlobBatchOperation) {
+        if (transactionRunner?.hasActiveTransaction() == true) {
+            transactionRunner.stage(blobs, STORAGE_KEY, snapshotBytes)
+            extraOps.forEach { op -> transactionRunner.stage(blobs, op.key, op.bytes) }
+        } else {
+            val ops = ArrayList<BlobBatchOperation>(1 + extraOps.size)
+            ops += BlobBatchOperation.put(STORAGE_KEY, snapshotBytes)
+            extraOps.forEach { ops += it }
+            blobs.commitBatch(ops)
         }
     }
 
@@ -228,6 +295,11 @@ class JvmCharacterRepository(
     private suspend fun persist() = persistSnapshot()
 
     private suspend fun persistSnapshot() {
+        val bytes = encodeSnapshotBytes()
+        if (transactionRunner?.stage(blobs, STORAGE_KEY, bytes) != true) blobs.put(STORAGE_KEY, bytes)
+    }
+
+    private fun encodeSnapshotBytes(): ByteArray {
         val entries = records.map { (id, record) ->
             id.value to buildJsonObject {
                 put("document", record.document.root)
@@ -240,10 +312,67 @@ class JvmCharacterRepository(
                 record.originalContainer?.let { put("originalContainer", java.util.Base64.getEncoder().encodeToString(it)) }
                 record.byafPrimaryCharacterPath?.let { put("byafPrimaryCharacterPath", it) }
                 record.mainAssetPath?.let { put("mainAssetPath", it) }
+                if (record.hasCustomAvatar) put("hasCustomAvatar", true)
             }
         }
-        val bytes = JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8)
-        if (transactionRunner?.stage(blobs, STORAGE_KEY, bytes) != true) blobs.put(STORAGE_KEY, bytes)
+        return JsonObject(entries.toMap()).toString().toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun extractZipAvatar(archiveBytes: ByteArray, mainAssetPath: String?): ByteArray? {
+        val normalizedMain = mainAssetPath?.let { runCatching { ZipSupport.normalize(it) }.getOrNull() }
+        val zipBytes = ZipSupport.zipStart(archiveBytes)
+        var fallbackCandidate: ByteArray? = null
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                if (entry.isDirectory) {
+                    input.closeEntry()
+                    continue
+                }
+                val entryPath = runCatching { ZipSupport.normalize(entry.name) }.getOrNull() ?: run {
+                    input.closeEntry()
+                    continue
+                }
+                val matchesMain = normalizedMain != null && entryPath.equals(normalizedMain, ignoreCase = true)
+                val matchesFallback = fallbackCandidate == null && isAvatarFallbackCandidate(entryPath)
+                if (matchesMain) {
+                    val data = readEntryCapped(input, MAX_AVATAR_BYTES)
+                    input.closeEntry()
+                    return data
+                } else if (matchesFallback) {
+                    fallbackCandidate = readEntryCapped(input, MAX_AVATAR_BYTES)
+                    input.closeEntry()
+                    if (normalizedMain == null && fallbackCandidate != null) {
+                        return fallbackCandidate
+                    }
+                } else {
+                    input.closeEntry()
+                }
+            }
+        }
+        return fallbackCandidate
+    }
+
+    private fun isAvatarFallbackCandidate(path: String): Boolean {
+        val lower = path.lowercase()
+        val extOk = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") || lower.endsWith(".gif")
+        if (!extOk) return false
+        val base = lower.substringAfterLast('/').substringBeforeLast('.')
+        return base == "icon" || base == "main" || base.startsWith("icon_") || base.startsWith("main_") ||
+            lower.contains("/icon/") || lower.contains("/main/")
+    }
+
+    private fun readEntryCapped(input: ZipInputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     private fun restore(bytes: ByteArray) {
@@ -261,6 +390,7 @@ class JvmCharacterRepository(
                 item["byafPrimaryCharacterPath"]?.jsonPrimitive?.contentOrNull,
                 item["mainAssetPath"]?.jsonPrimitive?.contentOrNull,
                 item["originalJsonDocument"]?.let(RawJsonDocument::of),
+                item["hasCustomAvatar"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
     }
@@ -285,7 +415,10 @@ class JvmCharacterRepository(
             record.containerFormat,
             record.specVersion,
             hasWorldbook,
-            record.mainAssetPath != null || data.string("avatar").isNotEmpty(),
+            record.hasCustomAvatar ||
+                (record.containerFormat == CardContainerFormat.PNG && record.originalContainer != null) ||
+                record.mainAssetPath != null ||
+                data.string("avatar").isNotEmpty(),
             record.revision,
             record.updatedAtEpochMs,
         )
@@ -332,10 +465,22 @@ class JvmCharacterRepository(
     private fun JsonObject.string(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.stringList(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
 
+    private data class AvatarLookup(
+        val hasCustomAvatar: Boolean,
+        val containerFormat: CardContainerFormat,
+        val originalContainer: ByteArray?,
+        val mainAssetPath: String?,
+    )
+
     private data class Snapshot(
         val records: Map<CharacterId, Record>,
         val characters: List<CharacterSummary>,
     )
 
-    companion object { private const val STORAGE_KEY = "character-repository-v1" }
+    companion object {
+        private const val STORAGE_KEY = "character-repository-v1"
+        const val AVATAR_KEY_PREFIX = "character_avatar:"
+        const val MAX_AVATAR_BYTES = 32 * 1024 * 1024
+        fun avatarBlobKey(id: CharacterId): String = "$AVATAR_KEY_PREFIX${id.value}"
+    }
 }
