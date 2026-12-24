@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.feature.chat.ImageLightboxDialog
 import com.stmini.app.feature.chat.rememberDecodedMediaBitmap
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -224,7 +225,7 @@ internal fun BaiBaiCenterSection(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val bmp = rememberDecodedMediaBitmap(container, vibe.mediaId)
                             if (bmp != null) {
-                                Image(bmp, vibe.name, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
+                                Image(bmp, vibe.name, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(StminiShapes.Small))
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(vibe.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
@@ -275,7 +276,7 @@ internal fun BaiBaiCenterSection(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val bmp = rememberDecodedMediaBitmap(container, ref.mediaId)
                             if (bmp != null) {
-                                Image(bmp, ref.name, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
+                                Image(bmp, ref.name, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(StminiShapes.Small))
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(ref.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
@@ -317,9 +318,9 @@ internal fun BaiBaiCenterSection(
                             Column(
                                 Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(StminiShapes.Medium)
                                     .background(palette.surface)
-                                    .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                    .border(1.dp, palette.hairline, StminiShapes.Medium)
                                     .clickable { lightboxRecord = rec },
                             ) {
                                 if (bmp != null) {
@@ -363,7 +364,7 @@ internal fun BaiBaiCenterSection(
         AlertDialog(
             onDismissRequest = { creatingAppearance = false; editingAppearance = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增外貌档案" else "编辑外貌档案", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,7 +424,7 @@ internal fun BaiBaiCenterSection(
         AlertDialog(
             onDismissRequest = { historyAppearance = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("${entry.name} · 变更历史", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -474,7 +475,7 @@ internal fun BaiBaiCenterSection(
         AlertDialog(
             onDismissRequest = { creatingArtist = false; editingArtist = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增画师串" else "编辑画师串", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

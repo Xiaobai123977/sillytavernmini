@@ -5,6 +5,9 @@ import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,12 +39,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.platform.CodeBlockCollapseMode
 import com.stmini.app.platform.ExtensionRuntimeConfig
 import com.stmini.app.theme.LocalSystemDensity
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import kotlin.math.roundToInt
 import com.stmini.app.ui.*
@@ -190,6 +193,8 @@ fun ChatRoomScreen(
 
     val listState = rememberLazyListState()
     var didInitialScroll by remember(chatId) { mutableStateOf(false) }
+    var lastMessageCount by remember(chatId) { mutableStateOf(0) }
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     val routeChat = if (active?.summary?.id == chatId) active else null
     val isStreaming = stream is GenerationStreamState.Streaming &&
@@ -244,11 +249,48 @@ fun ChatRoomScreen(
         vmState.error?.let { bannerText = it; bannerError = true }
     }
 
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= total - 3
+        }
+    }
+
     LaunchedEffect(chatId, routeChat?.messages?.size) {
         val count = routeChat?.messages?.size ?: return@LaunchedEffect
         if (!didInitialScroll && count > 0) {
             didInitialScroll = true
-            listState.scrollToItem(count - 1)
+            lastMessageCount = count
+            listState.scrollToItem(count - 1, scrollOffset = Int.MAX_VALUE / 2)
+        } else if (count > lastMessageCount) {
+            val grew = count - lastMessageCount
+            lastMessageCount = count
+            if (grew > 0 && (chatGenPrefs.autoScrollOnSend || isNearBottom)) {
+                val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(count - 1)
+                listState.animateScrollToItem(targetIndex, scrollOffset = Int.MAX_VALUE / 2)
+            }
+        } else {
+            lastMessageCount = count
+        }
+    }
+
+    LaunchedEffect(chatId, isStreaming, vmState.streamingDraftText.length / 80, vmState.streamingDraftThinking.length / 120) {
+        if (isStreaming && (isNearBottom || chatGenPrefs.autoScrollOnSend)) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.scrollToItem(total - 1, scrollOffset = Int.MAX_VALUE / 2)
+            }
+        }
+    }
+
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && isNearBottom) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1, scrollOffset = Int.MAX_VALUE / 2)
+            }
         }
     }
 
@@ -365,8 +407,8 @@ fun ChatRoomScreen(
                     is DomainResult.Ok -> {
                         if (textOverride == null) { input = ""; ChatDraftStore.clear(chatId) }
                         if (chatGenPrefs.autoScrollOnSend) {
-                            val nextIdx = routeChat.messages.size.coerceAtLeast(0)
-                            listState.animateScrollToItem(nextIdx)
+                            val nextIdx = (listState.layoutInfo.totalItemsCount).coerceAtLeast(routeChat.messages.size)
+                            listState.animateScrollToItem(nextIdx, scrollOffset = Int.MAX_VALUE / 2)
                         }
                     }
                     is DomainResult.Err -> { bannerText = result.error.message; bannerError = true }
@@ -785,15 +827,16 @@ private fun ChatTopBar(
             revision = avatarOwner?.revision ?: 0L,
             hasAvatar = avatarOwner?.hasAvatar ?: false,
             size = 42.dp,
-            shape = RoundedCornerShape(12.dp),
+            shape = StminiShapes.Medium,
             targetPx = 168,
             onClick = onAvatarClick,
         )
         Box(Modifier.weight(1f)) {
+            val showSub = headerSub.isNotBlank() && !headerSub.equals(headerTitle, ignoreCase = true)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(StminiShapes.Small)
                     .clickable { showTitleMenu = true }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
@@ -804,15 +847,23 @@ private fun ChatTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = headerSub,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.tertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (showSub) {
+                    Text(
+                        text = headerSub,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            DropdownMenu(showTitleMenu, { showTitleMenu = false }) {
+            DropdownMenu(
+                expanded = showTitleMenu,
+                onDismissRequest = { showTitleMenu = false },
+                containerColor = palette.surface,
+                shape = StminiShapes.Medium,
+                border = BorderStroke(1.dp, palette.hairline),
+            ) {
                 if (activeCharacter != null && onEditCharacter != null) {
                     DropdownMenuItem(
                         text = { Text("编辑角色卡") },
@@ -857,7 +908,7 @@ private fun ChatTopBar(
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.secondary,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(StminiShapes.Pill)
                     .clickable(onClick = onOpenVariables)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
@@ -866,7 +917,13 @@ private fun ChatTopBar(
             IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(36.dp)) {
                 Icon(StminiIcons.More, contentDescription = "更多操作", tint = palette.ink, modifier = Modifier.size(18.dp))
             }
-            DropdownMenu(showOverflowMenu, { showOverflowMenu = false }) {
+            DropdownMenu(
+                expanded = showOverflowMenu,
+                onDismissRequest = { showOverflowMenu = false },
+                containerColor = palette.surface,
+                shape = StminiShapes.Medium,
+                border = BorderStroke(1.dp, palette.hairline),
+            ) {
                 if (activeGroup != null && hasRouteChat) {
                     DropdownMenuItem(
                         text = { Text("群聊下一轮") },
@@ -900,7 +957,13 @@ private fun ChatTopBar(
                     )
                 }
             }
-            DropdownMenu(showGroupTurnMenu, { showGroupTurnMenu = false }) {
+            DropdownMenu(
+                expanded = showGroupTurnMenu,
+                onDismissRequest = { showGroupTurnMenu = false },
+                containerColor = palette.surface,
+                shape = StminiShapes.Medium,
+                border = BorderStroke(1.dp, palette.hairline),
+            ) {
                 DropdownMenuItem(
                     text = { Text("自动选择发言者") },
                     onClick = { showGroupTurnMenu = false; onTriggerGroupTurn(null) },
@@ -1054,9 +1117,9 @@ private fun ChatMessageList(
                     val highlightMod = if (isHighlighted) {
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(StminiShapes.Medium)
                             .background(palette.clay.copy(alpha = 0.09f))
-                            .border(1.dp, palette.clay.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .border(1.dp, palette.clay.copy(alpha = 0.35f), StminiShapes.Medium)
                             .padding(10.dp)
                     } else Modifier.fillMaxWidth()
 
@@ -1127,9 +1190,9 @@ private fun ChatMessageList(
                         } else if (renderersActive && extracted.htmlBlocks.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(StminiShapes.Pill)
                                     .background(palette.surfaceSunk)
-                                    .border(1.dp, palette.hairline, RoundedCornerShape(999.dp))
+                                    .border(1.dp, palette.hairline, StminiShapes.Pill)
                                     .clickable { onRenderCard(message, joinedHtml) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
@@ -1154,7 +1217,7 @@ private fun ChatMessageList(
                             if (draftExtracted.htmlBlocks.isNotEmpty()) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(999.dp))
+                                        .clip(StminiShapes.Pill)
                                         .background(palette.surfaceSunk)
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
@@ -1209,7 +1272,12 @@ private fun ChatInlineCardBox(
     val scaledHeightDp = reportedHeightDp?.let { cssPx ->
         (cssPx * systemDensity.density / currentDensity.density).roundToInt()
     }
-    val cardHeightDp = (scaledHeightDp?.coerceIn(160, safeMaxHeight) ?: 260).dp
+    val targetCardHeightDp = (scaledHeightDp?.coerceIn(160, safeMaxHeight) ?: 260).dp
+    val cardHeightDp by animateDpAsState(
+        targetValue = targetCardHeightDp,
+        animationSpec = tween(durationMillis = 160),
+        label = "inline_card_height",
+    )
     val statusDotColor = if (hostStatus.state == HostLifecycleState.READY) palette.clay else palette.tertiary
     val statusLabel = when (hostStatus.state) {
         HostLifecycleState.READY -> "交互卡片"
@@ -1288,7 +1356,6 @@ private fun ChatInlineCardBox(
                     rawHtmlSource,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
-                        lineHeight = 18.sp,
                     ),
                     color = palette.ink,
                 )
@@ -1340,7 +1407,7 @@ private fun ChatBottomComposer(
                 quickReplies.forEach { qr ->
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(StminiShapes.Pill)
                             .background(palette.surfaceSunk)
                             .clickable { onQuickReplyClick(qr) }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1362,7 +1429,7 @@ private fun ChatBottomComposer(
                 pendingAttachments.forEachIndexed { index, attachment ->
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(StminiShapes.Pill)
                             .background(palette.surfaceSunk)
                             .clickable { onRemoveAttachment(index) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1383,9 +1450,9 @@ private fun ChatBottomComposer(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .heightIn(min = 56.dp)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(StminiShapes.Large)
                 .background(palette.surface)
-                .border(1.dp, palette.hairline, RoundedCornerShape(28.dp))
+                .border(1.dp, palette.hairline, StminiShapes.Large)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1588,7 +1655,7 @@ private fun ChatDialogsHost(
         AlertDialog(
             onDismissRequest = onDismissEdit,
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("编辑消息", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 EditorialTextField(draft, { draft = it }, singleLine = false, minLines = 5, maxLines = 14)
@@ -1653,7 +1720,7 @@ private fun UserMessageBubble(
             Box(
                 Modifier
                     .widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(StminiShapes.Pill)
                     .background(palette.surfaceSunk)
                     .clickable(onClick = onToggleActions)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1719,7 +1786,7 @@ private fun AssistantVoiceBlock(
                     revision = speakerAvatar?.revision ?: 0L,
                     hasAvatar = speakerAvatar?.hasAvatar ?: false,
                     size = 28.dp,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = StminiShapes.Small,
                     targetPx = 112,
                 )
                 if (message.speakerName.isNotBlank()) {
@@ -1772,7 +1839,7 @@ private fun AssistantVoiceBlock(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(StminiShapes.Pill)
                                 .background(palette.surfaceSunk)
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {

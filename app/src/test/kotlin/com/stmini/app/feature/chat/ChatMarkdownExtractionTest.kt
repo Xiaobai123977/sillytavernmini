@@ -86,4 +86,42 @@ class ChatMarkdownExtractionTest {
         assertTrue(extracted.visibleMarkdown.contains("```python"))
         assertTrue(extracted.visibleMarkdown.contains("not a card"))
     }
+
+    @Test
+    fun `parses gfm markdown tables cleanly`() {
+        val md = """
+            初始化清单：
+
+            | # | 项目 | 说明 |
+            |---|:---:|---:|
+            | 1 | 角色 | 主角档案 |
+            | 2 | 场景 | 港口夜晚 |
+
+            完成。
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0] is MdBlock.Paragraph)
+        val table = blocks[1] as MdBlock.Table
+        assertEquals(listOf("#", "项目", "说明"), table.headers)
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("1", "角色", "主角档案"), table.rows[0])
+        assertEquals(listOf("2", "场景", "港口夜晚"), table.rows[1])
+        assertTrue(blocks[2] is MdBlock.Paragraph)
+    }
+
+    @Test
+    fun `normalizes uneven gfm table row cell counts`() {
+        val md = """
+            | A | B | C |
+            |---|---|---|
+            | 1 | 2 |
+            | 1 | 2 | 3 | 4 |
+        """.trimIndent()
+
+        val table = parseMarkdownBlocks(md).single() as MdBlock.Table
+        assertEquals(listOf("1", "2", ""), table.rows[0])
+        assertEquals(listOf("1", "2", "3"), table.rows[1])
+    }
 }

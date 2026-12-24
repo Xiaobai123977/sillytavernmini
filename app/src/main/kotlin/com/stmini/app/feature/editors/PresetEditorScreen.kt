@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -241,23 +242,23 @@ fun PresetEditorScreen(
                 Text("采样参数", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(temperature, { temperature = it }, label = "温度", placeholder = "1.0", modifier = Modifier.weight(1f))
-                    EditorialTextField(topP, { topP = it }, label = "Top-P", placeholder = "1.0", modifier = Modifier.weight(1f))
+                    EditorialTextField(temperature, { temperature = it }, label = "温度", placeholder = "留空默认", modifier = Modifier.weight(1f))
+                    EditorialTextField(topP, { topP = it }, label = "Top-P", placeholder = "留空默认", modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(topK, { topK = it }, label = "Top-K", placeholder = "0", modifier = Modifier.weight(1f))
-                    EditorialTextField(maxTokens, { maxTokens = it }, label = "回复上限", placeholder = "2048", modifier = Modifier.weight(1f))
+                    EditorialTextField(topK, { topK = it }, label = "Top-K", placeholder = "留空默认", modifier = Modifier.weight(1f))
+                    EditorialTextField(maxTokens, { maxTokens = it }, label = "回复上限", placeholder = "留空默认", modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(presencePenalty, { presencePenalty = it }, label = "话题新颖度", placeholder = "0", modifier = Modifier.weight(1f))
-                    EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "重复抑制", placeholder = "0", modifier = Modifier.weight(1f))
+                    EditorialTextField(presencePenalty, { presencePenalty = it }, label = "话题新颖度", placeholder = "留空默认", modifier = Modifier.weight(1f))
+                    EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "重复抑制", placeholder = "留空默认", modifier = Modifier.weight(1f))
                 }
             }
 
             SettingsGroupCard(
-                title = "Prompt Manager（组 character_id=${allOrderGroups.getOrNull(targetGroupIndex)?.get("character_id")?.jsonPrimitive?.contentOrNull ?: "100001"}）",
+                title = "提示词编排（默认角色组）",
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -265,7 +266,7 @@ fun PresetEditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("${orderRows.size} 项排序 / ${prompts.size} 个正文块", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
-                    SecondaryOutlineButton("新增 Prompt", onClick = {
+                    SecondaryOutlineButton("新增提示词块", onClick = {
                         val newId = "custom_${System.currentTimeMillis()}"
                         prompts.add(
                             PresetPromptEntry(
@@ -326,13 +327,13 @@ fun PresetEditorScreen(
                 if (showUtilities) {
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EditorialTextField(sysPrompt, { sysPrompt = it }, label = "system_prompt", singleLine = false, minLines = 2, maxLines = 6)
-                        EditorialTextField(jbPrompt, { jbPrompt = it }, label = "jailbreak_prompt", singleLine = false, minLines = 2, maxLines = 6)
-                        EditorialTextField(newChatPrompt, { newChatPrompt = it }, label = "new_chat_prompt", singleLine = false, minLines = 2, maxLines = 6)
-                        EditorialTextField(impersonationPrompt, { impersonationPrompt = it }, label = "impersonation_prompt", singleLine = false, minLines = 2, maxLines = 6)
-                        EditorialTextField(wiFormat, { wiFormat = it }, label = "wi_format", singleLine = false, minLines = 1, maxLines = 4)
-                        EditorialTextField(scenarioFormat, { scenarioFormat = it }, label = "scenario_format", singleLine = false, minLines = 1, maxLines = 4)
-                        EditorialTextField(personalityFormat, { personalityFormat = it }, label = "personality_format", singleLine = false, minLines = 1, maxLines = 4)
+                        EditorialTextField(sysPrompt, { sysPrompt = it }, label = "系统提示模板", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(jbPrompt, { jbPrompt = it }, label = "后置增强模板", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(newChatPrompt, { newChatPrompt = it }, label = "新对话提示模板", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(impersonationPrompt, { impersonationPrompt = it }, label = "代写回复模板", singleLine = false, minLines = 2, maxLines = 6)
+                        EditorialTextField(wiFormat, { wiFormat = it }, label = "世界书插入格式", singleLine = false, minLines = 1, maxLines = 4)
+                        EditorialTextField(scenarioFormat, { scenarioFormat = it }, label = "场景格式", singleLine = false, minLines = 1, maxLines = 4)
+                        EditorialTextField(personalityFormat, { personalityFormat = it }, label = "性格格式", singleLine = false, minLines = 1, maxLines = 4)
                     }
                 }
             }
@@ -349,7 +350,7 @@ fun PresetEditorScreen(
             AlertDialog(
                 onDismissRequest = { editingPromptId = null },
                 containerColor = palette.surface,
-                shape = RoundedCornerShape(20.dp),
+                shape = StminiShapes.Large,
                 title = { Text("编辑提示词块", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
                 text = {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

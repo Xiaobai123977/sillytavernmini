@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,10 +20,12 @@ import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.feature.characters.CharactersScreen
 import com.stmini.app.feature.editors.parseRegexImportJson
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -85,9 +88,22 @@ fun ResourcesScreen(
     val groups by container.groupFacade.groups.collectAsState()
 
     val sections = remember { ResourceSection.entries }
-    var selectedSection by remember { mutableStateOf(ResourceSection.CHARACTERS) }
+    var selectedSectionName by rememberSaveable { mutableStateOf(ResourceSection.CHARACTERS.name) }
+    val selectedSection = remember(selectedSectionName) {
+        ResourceSection.entries.firstOrNull { it.name == selectedSectionName } ?: ResourceSection.CHARACTERS
+    }
+    fun selectSection(section: ResourceSection) { selectedSectionName = section.name }
+    val sectionScrollState = rememberScrollState()
+    LaunchedEffect(selectedSection) { sectionScrollState.scrollTo(0) }
+
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    LaunchedEffect(statusText) {
+        if (statusText != null) {
+            delay(3000L)
+            statusText = null
+        }
+    }
 
     fun notify(msg: String, isErr: Boolean) { statusText = msg; statusError = isErr }
 
@@ -200,7 +216,7 @@ fun ResourcesScreen(
                             else -> ""
                         }
                         DrawerSectionRow(item.label, countBadge, active) {
-                            selectedSection = item
+                            selectSection(item)
                             scope.launch { drawerState.close() }
                         }
                     }
@@ -219,7 +235,7 @@ fun ResourcesScreen(
                             else -> ""
                         }
                         DrawerSectionRow(item.label, countBadge, active) {
-                            selectedSection = item
+                            selectSection(item)
                             scope.launch { drawerState.close() }
                         }
                     }
@@ -245,7 +261,7 @@ fun ResourcesScreen(
                 SunkenSegmentedBar(
                     items = sections.map { it.shortLabel },
                     selectedIndex = sections.indexOf(selectedSection),
-                    onSelect = { selectedSection = sections[it] },
+                    onSelect = { selectSection(sections[it]) },
                 )
                 statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
             }
@@ -264,13 +280,19 @@ fun ResourcesScreen(
                     )
                 }
             } else {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f).verticalScroll(sectionScrollState)) {
                     when (selectedSection) {
                         ResourceSection.CHARACTERS -> Unit
 
                         ResourceSection.PERSONAS -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                             PrimaryCtaButton("新建人设", onClick = { createKind = "persona" })
                             Spacer(Modifier.height(10.dp))
+                            if (personas.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "暂无人设",
+                                    subtitle = "点击上方「新建人设」创建专属玩家身份",
+                                )
+                            }
                             personas.forEach { ps ->
                                 HairlineListRow(
                                     title = ps.name,
@@ -298,6 +320,12 @@ fun ResourcesScreen(
                                 SecondaryOutlineButton("导入 JSON", onClick = { wbImport.launch(arrayOf("application/json", "*/*")) })
                             }
                             Spacer(Modifier.height(10.dp))
+                            if (worldbooks.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "暂无世界书",
+                                    subtitle = "点击上方新建或导入 JSON 世界书",
+                                )
+                            }
                             worldbooks.forEach { wb ->
                                 val globalOn = wb.id in activeWbState.globalEnabledIds
                                 HairlineListRow(
@@ -333,6 +361,12 @@ fun ResourcesScreen(
                                 SecondaryOutlineButton("导入 JSON", onClick = { presetImport.launch(arrayOf("application/json", "*/*")) })
                             }
                             Spacer(Modifier.height(10.dp))
+                            if (presets.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "暂无预设",
+                                    subtitle = "点击上方新建或导入对话预设",
+                                )
+                            }
                             presets.forEach { p ->
                                 val active = p.id == activePresetId
                                 HairlineListRow(
@@ -360,6 +394,12 @@ fun ResourcesScreen(
                                 SecondaryOutlineButton("导入 JSON", onClick = { regexImport.launch(arrayOf("application/json", "*/*")) })
                             }
                             Spacer(Modifier.height(10.dp))
+                            if (regexes.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "暂无正则脚本",
+                                    subtitle = "点击上方新建或导入全局正则",
+                                )
+                            }
                             regexes.forEach { rx ->
                                 HairlineListRow(
                                     title = rx.name,
@@ -383,6 +423,12 @@ fun ResourcesScreen(
                                 SecondaryOutlineButton("导入 JSON", onClick = { qrImport.launch(arrayOf("application/json", "*/*")) })
                             }
                             Spacer(Modifier.height(10.dp))
+                            if (quickReplies.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "暂无快捷回复",
+                                    subtitle = "点击上方新建或导入快捷回复集",
+                                )
+                            }
                             quickReplies.forEach { qr ->
                                 val enabled = qrEnabledMap[qr.id] ?: true
                                 HairlineListRow(
@@ -429,7 +475,7 @@ fun ResourcesScreen(
         AlertDialog(
             onDismissRequest = { createKind = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = {
                 Text(
                     when (kind) {
@@ -488,7 +534,7 @@ private fun DrawerSectionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(StminiShapes.Medium)
             .background(if (selected) palette.surfaceSunk else palette.canvas)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),

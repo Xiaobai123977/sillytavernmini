@@ -15,8 +15,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -40,7 +40,7 @@ internal fun SessionSwitcherDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("切换会话", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(
@@ -55,7 +55,7 @@ internal fun SessionSwitcherDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(StminiShapes.Medium)
                             .background(if (selected) palette.surfaceSunk else palette.surface)
                             .clickable { onSelect(session.id) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -124,7 +124,7 @@ internal fun SessionResourcesDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("会话资源绑定", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(
@@ -134,7 +134,7 @@ internal fun SessionResourcesDialog(
                 Text("当前会话人设", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        Modifier.fillMaxWidth().clip(StminiShapes.Small)
                             .background(if (selectedPersona == null) palette.surfaceSunk else palette.surface)
                             .clickable { selectedPersona = null }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -145,7 +145,7 @@ internal fun SessionResourcesDialog(
                     }
                     personas.forEach { persona ->
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            Modifier.fillMaxWidth().clip(StminiShapes.Small)
                                 .background(if (selectedPersona == persona.id) palette.surfaceSunk else palette.surface)
                                 .clickable { selectedPersona = persona.id }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -213,7 +213,7 @@ internal fun PromptPreviewDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("提示词预览", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(
@@ -228,7 +228,7 @@ internal fun PromptPreviewDialog(
                 Text("系统段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.systemMessages.forEach { msg ->
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
+                        Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp),
                     ) {
                         Text(msg.content.ifBlank { "（空）" }, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.ink)
                     }
@@ -236,7 +236,7 @@ internal fun PromptPreviewDialog(
                 Text("对话段（${snapshot.conversationMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.conversationMessages.forEach { msg ->
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceSunk).padding(10.dp),
+                        Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("${msg.role}${msg.name?.let { " · $it" }.orEmpty()}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
@@ -314,7 +314,7 @@ internal fun ScopedVariablesDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = {
             Text(
                 if (selectedKind == VariableScopeKind.MESSAGE && initialMessage != null)

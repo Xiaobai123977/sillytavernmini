@@ -43,6 +43,14 @@ class ChatSessionPreviewTest {
         val withOpenThink = listOf(msg("m1", "Visible reply <think>unfinished reasoning"))
         assertEquals("Visible reply", computeLastMessagePreview(withOpenThink))
 
+        val withMarkdownAndMacros = listOf(
+            msg("m1", "*Your assistant {{char}} walks over to {{user}}* — **在线** `[查看](https://example.com)` `ok` ~~old~~"),
+        )
+        assertEquals("Your assistant Hero walks over to — 在线 查看 ok old", computeLastMessagePreview(withMarkdownAndMacros))
+
+        val withHeading = listOf(msg("m1", "### 初始化完成\n> 准备就绪"))
+        assertEquals("初始化完成 准备就绪", computeLastMessagePreview(withHeading))
+
         val longText = "a".repeat(120)
         val truncated = computeLastMessagePreview(listOf(msg("m1", longText)))
         assertEquals(80, truncated.length)

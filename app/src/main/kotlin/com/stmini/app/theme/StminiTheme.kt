@@ -22,14 +22,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.stmini.app.R
 import com.stmini.app.platform.AppThemeMode
 import com.stmini.app.platform.DisplayPreferences
+
+/** Bundled Noto Serif SC Regular subset (SIL OFL 1.1, GB2312 + common literary Hanzi + CJK punct). */
+val BuiltInSerifFontFamily: FontFamily = FontFamily(
+    Font(R.font.stmini_serif_regular, FontWeight.Normal),
+)
+
+/** Strictly 4 corner radius tokens across the entire app. */
+object StminiShapes {
+    val Small = RoundedCornerShape(10.dp)
+    val Medium = RoundedCornerShape(14.dp)
+    val Large = RoundedCornerShape(18.dp)
+    val Pill = RoundedCornerShape(999.dp)
+}
 
 /** Retained for backwards compatibility with SettingsViewModel and unit tests. */
 object AppearancePreference {
@@ -92,10 +107,10 @@ val LocalSystemDensity = staticCompositionLocalOf { Density(1f, 1f) }
 
 val LocalVoiceTextStyle = staticCompositionLocalOf {
     TextStyle(
-        fontFamily = FontFamily.Serif,
+        fontFamily = BuiltInSerifFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 17.sp,
-        lineHeight = 27.sp,
+        fontSize = 16.sp,
+        lineHeight = 25.sp,
     )
 }
 
@@ -110,9 +125,9 @@ object StminiThemeTokens {
         get() = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            letterSpacing = 0.6.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.4.sp,
         )
 }
 
@@ -138,16 +153,16 @@ private fun buildEditorialTypography(
         displayLarge = TextStyle(
             fontFamily = headingFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = (30f * s).sp,
-            lineHeight = (38f * s).sp,
-            letterSpacing = (-0.4).sp,
+            fontSize = (28f * s).sp,
+            lineHeight = (36f * s).sp,
+            letterSpacing = (-0.3).sp,
         ),
         headlineSmall = TextStyle(
             fontFamily = headingFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = (21f * s).sp,
-            lineHeight = (28f * s).sp,
-            letterSpacing = (-0.2).sp,
+            fontSize = (20f * s).sp,
+            lineHeight = (26f * s).sp,
+            letterSpacing = (-0.1).sp,
         ),
         titleLarge = TextStyle(
             fontFamily = headingFamily,
@@ -164,13 +179,13 @@ private fun buildEditorialTypography(
         titleSmall = TextStyle(
             fontFamily = uiFamily,
             fontWeight = FontWeight.Medium,
-            fontSize = (14f * s).sp,
-            lineHeight = (20f * s).sp,
+            fontSize = (15f * s).sp,
+            lineHeight = (22f * s).sp,
         ),
         bodyLarge = TextStyle(
             fontFamily = uiFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = (15.5f * s).sp,
+            fontSize = (15f * s).sp,
             lineHeight = (22f * s).sp,
         ),
         bodyMedium = TextStyle(
@@ -188,7 +203,7 @@ private fun buildEditorialTypography(
         labelLarge = TextStyle(
             fontFamily = uiFamily,
             fontWeight = FontWeight.Medium,
-            fontSize = (14f * s).sp,
+            fontSize = (13f * s).sp,
             lineHeight = (18f * s).sp,
         ),
         labelMedium = TextStyle(
@@ -200,19 +215,19 @@ private fun buildEditorialTypography(
         labelSmall = TextStyle(
             fontFamily = uiFamily,
             fontWeight = FontWeight.Medium,
-            fontSize = (11f * s).sp,
-            lineHeight = (14f * s).sp,
-            letterSpacing = 0.4.sp,
+            fontSize = (12f * s).sp,
+            lineHeight = (16f * s).sp,
+            letterSpacing = 0.2.sp,
         ),
     )
 }
 
 private val EditorialShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = StminiShapes.Small,
+    small = StminiShapes.Small,
+    medium = StminiShapes.Medium,
+    large = StminiShapes.Large,
+    extraLarge = StminiShapes.Large,
 )
 
 private fun StminiPalette.toLightScheme() = lightColorScheme(
@@ -281,14 +296,14 @@ fun StminiTheme(
     }
 
     val chatFontFamily = remember(displayPreferences.chatFontId, displayPreferences.importedFonts) {
-        resolveFont(displayPreferences.chatFontId, FontFamily.Serif, resolveFontFamily)
+        resolveFont(displayPreferences.chatFontId, BuiltInSerifFontFamily, resolveFontFamily)
     }
     val uiFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
         resolveFont(displayPreferences.uiFontId, FontFamily.SansSerif, resolveFontFamily)
     }
     val headingFontFamily = remember(displayPreferences.uiFontId, displayPreferences.importedFonts) {
-        if (displayPreferences.uiFontId.isNullOrBlank()) FontFamily.Serif
-        else resolveFont(displayPreferences.uiFontId, FontFamily.Serif, resolveFontFamily)
+        if (displayPreferences.uiFontId.isNullOrBlank()) BuiltInSerifFontFamily
+        else resolveFont(displayPreferences.uiFontId, BuiltInSerifFontFamily, resolveFontFamily)
     }
     val typography = remember(uiFontFamily, headingFontFamily, displayPreferences.uiFontScale) {
         buildEditorialTypography(uiFontFamily, headingFontFamily, displayPreferences.uiFontScale)

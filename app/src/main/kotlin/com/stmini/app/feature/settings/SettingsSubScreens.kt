@@ -16,11 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.platform.AppThemeMode
 import com.stmini.app.platform.DisplayPreferences
 import com.stmini.app.theme.AppearancePreference
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -123,7 +123,15 @@ fun SettingsSpeechScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialTextField(ttsVoice, { ttsVoice = it }, label = "音色", modifier = Modifier.weight(1f))
+                    val isSystemTts = ttsEngine == TtsEngineKind.SYSTEM
+                    EditorialTextField(
+                        value = if (isSystemTts) "" else ttsVoice,
+                        onValueChange = { if (!isSystemTts) ttsVoice = it },
+                        label = "音色",
+                        placeholder = if (isSystemTts) "系统朗读跟随系统语音引擎" else "请输入音色名",
+                        enabled = !isSystemTts,
+                        modifier = Modifier.weight(1f),
+                    )
                     EditorialTextField(ttsSpeed, { ttsSpeed = it }, label = "语速（0.25–4.0）", modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(12.dp))
@@ -250,7 +258,7 @@ fun SettingsBackupScreen(
         AlertDialog(
             onDismissRequest = { backupReport = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("备份与恢复报告", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -317,12 +325,20 @@ fun SettingsAppearanceScreen(
 
     val builtinFonts = remember {
         listOf(
-            null to "默认",
-            "system_serif" to "衬线",
-            "system_sans" to "无衬线",
-            "system_mono" to "等宽",
+            null to "默认宋体（内置）",
+            "system_serif" to "系统衬线",
+            "system_sans" to "系统无衬线",
+            "system_mono" to "系统等宽",
         )
     }
+
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = palette.clay,
+        activeTrackColor = palette.clay,
+        inactiveTrackColor = palette.surfaceSunk,
+        activeTickColor = palette.surface,
+        inactiveTickColor = palette.hairline,
+    )
 
     Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
@@ -341,27 +357,29 @@ fun SettingsAppearanceScreen(
         )
         HairlineDivider()
 
-        // Pinned live reading preview card
-        Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-            EditorialCard(contentPadding = PaddingValues(16.dp), backgroundColor = palette.surfaceSunk) {
-                Text("实时阅读预览", style = MaterialTheme.typography.labelMedium, color = palette.tertiary)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "雨后的石板路泛着微光，灯影落在纸页边缘。这一段文字会实时跟随下方主题、显示大小、字号、行距与自定义字体变化。",
-                    style = StminiThemeTokens.voiceStyle,
-                    color = palette.ink,
-                )
+        // Pinned live reading preview card with crisp opaque boundary
+        Column(Modifier.fillMaxWidth().background(palette.canvas)) {
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                EditorialCard(contentPadding = PaddingValues(16.dp), backgroundColor = palette.surfaceSunk) {
+                    Text("实时阅读预览", style = MaterialTheme.typography.labelMedium, color = palette.tertiary)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "雨后的石板路泛着微光，灯影落在纸页边缘。这一段文字会实时跟随下方主题、显示大小、字号、行距与自定义字体变化。",
+                        style = StminiThemeTokens.voiceStyle,
+                        color = palette.ink,
+                    )
+                }
             }
-        }
-
-        statusText?.let { msg ->
-            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                StatusBanner(msg, isError = statusError, onDismiss = { statusText = null })
+            statusText?.let { msg ->
+                Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    StatusBanner(msg, isError = statusError, onDismiss = { statusText = null })
+                }
             }
+            HairlineDivider()
         }
 
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
@@ -391,6 +409,8 @@ fun SettingsAppearanceScreen(
                     value = prefs.displayScale.coerceIn(0.85f, 1.20f),
                     onValueChange = { v -> container.updateDisplayPreferences { it.copy(displayScale = v) } },
                     valueRange = 0.85f..1.20f,
+                    colors = sliderColors,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
 
                 Text("对话正文字号：${formatFloat(prefs.chatFontSizeSp, 1)}", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
@@ -398,6 +418,8 @@ fun SettingsAppearanceScreen(
                     value = prefs.chatFontSizeSp.coerceIn(13f, 24f),
                     onValueChange = { v -> container.updateDisplayPreferences { it.copy(chatFontSizeSp = v) } },
                     valueRange = 13f..24f,
+                    colors = sliderColors,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
 
                 Text("对话正文行距：${formatFloat(prefs.lineHeightMultiplier)}×", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
@@ -405,6 +427,8 @@ fun SettingsAppearanceScreen(
                     value = prefs.lineHeightMultiplier.coerceIn(1.3f, 2.0f),
                     onValueChange = { v -> container.updateDisplayPreferences { it.copy(lineHeightMultiplier = v) } },
                     valueRange = 1.3f..2.0f,
+                    colors = sliderColors,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
 
                 Text("界面文字缩放：${formatFloat(prefs.uiFontScale)}×", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
@@ -412,6 +436,8 @@ fun SettingsAppearanceScreen(
                     value = prefs.uiFontScale.coerceIn(0.9f, 1.2f),
                     onValueChange = { v -> container.updateDisplayPreferences { it.copy(uiFontScale = v) } },
                     valueRange = 0.9f..1.2f,
+                    colors = sliderColors,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
 

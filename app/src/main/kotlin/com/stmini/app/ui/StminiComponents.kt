@@ -24,7 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.stmini.app.theme.BuiltInSerifFontFamily
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.core.model.*
 import kotlinx.serialization.json.JsonElement
@@ -338,7 +339,7 @@ fun EditorialCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = StminiThemeTokens.palette
-    val shape = RoundedCornerShape(18.dp)
+    val shape = StminiShapes.Large
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -441,14 +442,14 @@ fun HairlineListRow(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(StminiShapes.Small)
                     .background(palette.surface)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(10.dp)),
+                    .border(1.dp, palette.hairline, StminiShapes.Small),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     badgeLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif),
+                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = BuiltInSerifFontFamily),
                     color = palette.ink,
                 )
             }
@@ -506,7 +507,7 @@ fun SunkenChip(
     val fg = if (selected) palette.ink else palette.tertiary
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(StminiShapes.Pill)
             .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -535,7 +536,7 @@ fun PrimaryCtaButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 46.dp),
-        shape = RoundedCornerShape(999.dp),
+        shape = StminiShapes.Pill,
         colors = ButtonDefaults.buttonColors(
             containerColor = palette.cta,
             contentColor = palette.ctaInk,
@@ -563,7 +564,7 @@ fun SecondaryOutlineButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 40.dp),
-        shape = RoundedCornerShape(999.dp),
+        shape = StminiShapes.Pill,
         border = BorderStroke(1.dp, borderColor),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = palette.surface,
@@ -604,7 +605,7 @@ fun EditorialTextField(
             enabled = enabled,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
             placeholder = placeholder?.let { { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.tertiary) } },
-            shape = RoundedCornerShape(14.dp),
+            shape = StminiShapes.Medium,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = palette.surface,
                 unfocusedContainerColor = palette.surface,
@@ -637,7 +638,7 @@ fun EditorialSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(vertical = 8.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -674,9 +675,9 @@ fun StatusBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(StminiShapes.Medium)
             .background(accent.copy(alpha = 0.08f))
-            .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .border(1.dp, accent.copy(alpha = 0.25f), StminiShapes.Medium)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -706,7 +707,7 @@ fun ConfirmDeleteDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text(title, style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.secondary) },
         confirmButton = {
@@ -720,6 +721,31 @@ fun ConfirmDeleteDialog(
             }
         },
     )
+}
+
+@Composable
+fun EmptyStateCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+) {
+    val palette = StminiThemeTokens.palette
+    EditorialCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 28.dp),
+        backgroundColor = palette.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+            }
+        }
+    }
 }
 
 /**

@@ -181,6 +181,8 @@ object WebViewBootstrapBuilder {
           let sequence = 0;
           let contentRevision = 0;
           let heightTimer;
+          let heightDirty = false;
+          let settleTimer;
           // Capture the DOM methods before card code runs. The public API never exposes the port.
           const call = Function.prototype.call.bind(Function.prototype.call);
           const listen = EventTarget.prototype.addEventListener;
@@ -198,14 +200,45 @@ object WebViewBootstrapBuilder {
             if (!binding) throw new Error('Card bridge is unavailable');
             call(postPort, port, {kind:'request', request});
           }, event => window.dispatchEvent(new CustomEvent('xiaobai:event', {detail:event})));
+          const emitHeight = () => {
+            if (!binding) return;
+            const body = document.body;
+            const docEl = document.documentElement;
+            const bodyRectH = body ? body.getBoundingClientRect().height : 0;
+            const docRectH = docEl ? docEl.getBoundingClientRect().height : 0;
+            const measured = Math.max(
+              body ? body.scrollHeight : 0,
+              docEl ? docEl.scrollHeight : 0,
+              body ? body.offsetHeight : 0,
+              bodyRectH,
+              docRectH
+            );
+            const height = Math.ceil(measured) + 16;
+            call(postPort, port, {kind:'stmini:height', request:{height, sequence:++sequence, contentRevision}});
+          };
+          const scheduleSettle = () => {
+            if (settleTimer !== undefined) clearTimeout(settleTimer);
+            settleTimer = setTimeout(() => {
+              settleTimer = undefined;
+              emitHeight();
+            }, 140);
+          };
           const report = () => {
-            if (!binding || heightTimer !== undefined) return;
+            if (!binding) return;
+            if (heightTimer !== undefined) {
+              heightDirty = true;
+              return;
+            }
+            heightDirty = false;
             heightTimer = setTimeout(() => {
               heightTimer = undefined;
-              const body = document.body;
-              const docEl = document.documentElement;
-              const height = Math.ceil(Math.max(body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0, body ? body.getBoundingClientRect().height : 0));
-              call(postPort, port, {kind:'stmini:height', request:{height, sequence:++sequence, contentRevision}});
+              emitHeight();
+              if (heightDirty) {
+                heightDirty = false;
+                report();
+              } else {
+                scheduleSettle();
+              }
             }, 65);
           };
           function acceptInit(event) {
@@ -231,9 +264,16 @@ object WebViewBootstrapBuilder {
           installApi(client);
           new MutationObserver(() => { ++contentRevision; report(); }).observe(document.documentElement,
             {subtree:true, childList:true, attributes:true, characterData:true});
-          new ResizeObserver(report).observe(document.documentElement);
-          window.addEventListener('load', report);
-          window.addEventListener('pagehide', () => { if (port) call(closePort, port); }, {once:true});
+          const ro = new ResizeObserver(report);
+          ro.observe(document.documentElement);
+          window.addEventListener('DOMContentLoaded', () => { if (document.body) ro.observe(document.body); report(); });
+          if (document.fonts && document.fonts.ready) { document.fonts.ready.then(report).catch(() => {}); }
+          window.addEventListener('load', () => { if (document.body) ro.observe(document.body); report(); });
+          window.addEventListener('pagehide', () => {
+            if (heightTimer !== undefined) clearTimeout(heightTimer);
+            if (settleTimer !== undefined) clearTimeout(settleTimer);
+            if (port) call(closePort, port);
+          }, {once:true});
           window.parent.postMessage({type:'stmini:ready', frameId, documentId}, HOST_ORIGIN);
           $clientApi
         })();

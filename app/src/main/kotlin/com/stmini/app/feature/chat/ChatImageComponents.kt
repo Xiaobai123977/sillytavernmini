@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.ConfirmDeleteDialog
 import com.stmini.app.ui.EditorialTextField
@@ -70,7 +71,7 @@ internal fun FloorImageCard(
         config.displaySize.equals("large", true) -> 0.96f
         else -> 0.78f
     }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = StminiShapes.Large
     Box(
         modifier = Modifier
             .fillMaxWidth(maxWidthFraction)
@@ -223,9 +224,9 @@ internal fun ImageLightboxDialog(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(StminiShapes.Large)
                                 .background(palette.surfaceSunk)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(18.dp)),
+                                .border(1.dp, palette.hairline, StminiShapes.Large),
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,15 +242,15 @@ internal fun ImageLightboxDialog(
                         Button(
                             onClick = { onEditAndRegenerate(record, promptDraft, nlDraft); onDismiss() },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.cta, contentColor = palette.ctaInk),
-                            shape = RoundedCornerShape(999.dp),
+                            shape = StminiShapes.Pill,
                         ) { Text("应用并重绘") }
                     }
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(StminiShapes.Large)
                             .background(palette.surface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(16.dp))
+                            .border(1.dp, palette.hairline, StminiShapes.Large)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

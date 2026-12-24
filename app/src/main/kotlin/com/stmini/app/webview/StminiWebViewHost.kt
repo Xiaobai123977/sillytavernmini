@@ -291,9 +291,9 @@ class StminiWebViewHost internal constructor(
         main.postDelayed({
             pendingHeightFlushes.remove(card.id)
             if (closing || cards[card.id] !== card) return@postDelayed
-            val flushed = runtime.heights.flush(HeightReportTracker.Key(card.id, session.epoch)) ?: return@postDelayed
+            val flushed = runtime.heights.flush(HeightReportTracker.Key(card.id, session.epoch), force = true) ?: return@postDelayed
             applyCardHeight(card, flushed)
-        }, 75L)
+        }, 90L)
     }
     private fun cardFor(message: JsonObject): Card? = cards[message.string("frameId")]?.takeIf { it.documentId == message.string("documentId") }
     private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$HOST_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId) }) })

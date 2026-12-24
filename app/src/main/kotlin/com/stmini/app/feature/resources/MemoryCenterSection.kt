@@ -12,12 +12,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+private fun MemoryAccessPolicy.labelZh(): String = when (this) {
+    MemoryAccessPolicy.PRIVATE -> "仅本对话"
+    MemoryAccessPolicy.CHARACTER_SHARED -> "角色共享"
+    MemoryAccessPolicy.GLOBAL_READ_ONLY -> "全局只读"
+    MemoryAccessPolicy.GLOBAL_READ_WRITE -> "全局读写"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MemoryCenterSection(
     container: StminiAppContainer,
@@ -230,20 +239,28 @@ internal fun MemoryCenterSection(
             Text("记忆召回配置", style = MaterialTheme.typography.titleSmall, color = palette.ink)
             Spacer(Modifier.height(8.dp))
             Text("访问策略", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
-            SunkenSegmentedBar(
-                items = MemoryAccessPolicy.entries.map { it.name },
-                selectedIndex = accessPolicy.ordinal,
-                onSelect = { accessPolicy = MemoryAccessPolicy.entries[it] },
-            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MemoryAccessPolicy.entries.forEach { policy ->
+                    SunkenChip(
+                        text = policy.labelZh(),
+                        selected = accessPolicy == policy,
+                        onClick = { accessPolicy = policy },
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EditorialTextField(capacityText, { capacityText = it }, label = "容量上限", modifier = Modifier.weight(1f))
                 EditorialTextField(distillIntervalText, { distillIntervalText = it }, label = "蒸馏间隔（消息数）", modifier = Modifier.weight(1f))
             }
             EditorialSwitchRow("自动蒸馏记忆", distillEnabled, { distillEnabled = it })
-            EditorialTextField(coreText, { coreText = it }, label = "Core 核心记忆", singleLine = false, minLines = 3, maxLines = 8)
+            EditorialTextField(coreText, { coreText = it }, label = "核心记忆", singleLine = false, minLines = 3, maxLines = 8)
             Spacer(Modifier.height(10.dp))
-            SecondaryOutlineButton("保存 RecallProfile", onClick = {
+            SecondaryOutlineButton("保存召回配置", onClick = {
                 scope.launch {
                     val cur = profile
                     val next = RecallProfile.of(
@@ -260,7 +277,7 @@ internal fun MemoryCenterSection(
                         extra = cur?.extra ?: RawJsonDocument.empty(),
                     )
                     when (val r = container.memoryFacade.saveRecallProfile(next, cur?.version)) {
-                        is DomainResult.Ok -> { onMessage("RecallProfile 已保存", false); reload() }
+                        is DomainResult.Ok -> { onMessage("召回配置已保存", false); reload() }
                         is DomainResult.Err -> onMessage(r.error.message, true)
                     }
                 }
@@ -278,7 +295,7 @@ internal fun MemoryCenterSection(
         AlertDialog(
             onDismissRequest = { creatingAtom = false; editingAtom = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增记忆条目" else "编辑记忆条目", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,8 +306,8 @@ internal fun MemoryCenterSection(
                     )
                     EditorialTextField(text, { text = it }, label = "记忆正文", singleLine = false, minLines = 3, maxLines = 8)
                     EditorialTextField(triggers, { triggers = it }, label = "触发词（逗号分隔）")
-                    EditorialSwitchRow("锁定 (locked)", locked, { locked = it })
-                    EditorialSwitchRow("常驻 (alwaysOn)", alwaysOn, { alwaysOn = it })
+                    EditorialSwitchRow("锁定", locked, { locked = it })
+                    EditorialSwitchRow("常驻", alwaysOn, { alwaysOn = it })
                 }
             },
             confirmButton = {

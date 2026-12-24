@@ -296,15 +296,31 @@ private data class ChatRecord(val id: String, val snapshot: ChatSessionSnapshot)
 
 private val previewThinkBlockRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
 private val previewOpenThinkRegex = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
+private val previewMarkdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]+\)""")
+private val previewHeadingQuoteRegex = Regex("""(?m)^[ \t]*(?:#{1,6}|>+)[ \t]*""")
+private val previewInlineMdRegex = Regex("""(\*\*|__|~~|`|\*)""")
+private val previewCharMacroRegex = Regex("""\{\{\s*char\s*\}\}""", RegexOption.IGNORE_CASE)
+private val previewMacroRegex = Regex("""\{\{[^}]*\}\}""")
 private val previewWhitespaceRegex = Regex("""\s+""")
 
 internal fun computeLastMessagePreview(messages: List<ChatMessage>): String {
-    val lastText = messages.lastOrNull { !it.isHidden }?.text ?: return ""
+    val last = messages.lastOrNull { !it.isHidden } ?: return ""
+    val lastText = last.text
     val withoutThink = previewOpenThinkRegex.replace(
         previewThinkBlockRegex.replace(lastText, " "),
         " ",
     )
-    val normalized = previewWhitespaceRegex.replace(withoutThink, " ").trim()
+    val charName = messages.lastOrNull { !it.isHidden && it.role.equals("assistant", ignoreCase = true) && it.speakerName.isNotBlank() }?.speakerName
+    val macrosResolved = if (!charName.isNullOrBlank()) {
+        previewCharMacroRegex.replace(withoutThink, charName)
+    } else {
+        withoutThink
+    }
+    val withoutMacros = previewMacroRegex.replace(macrosResolved, "")
+    val withoutLinks = previewMarkdownLinkRegex.replace(withoutMacros, "$1")
+    val withoutBlockPrefixes = previewHeadingQuoteRegex.replace(withoutLinks, "")
+    val withoutInlineMd = previewInlineMdRegex.replace(withoutBlockPrefixes, "")
+    val normalized = previewWhitespaceRegex.replace(withoutInlineMd, " ").trim()
     return if (normalized.length > 80) normalized.take(80) else normalized
 }
 

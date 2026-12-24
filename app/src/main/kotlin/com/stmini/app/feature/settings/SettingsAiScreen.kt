@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -309,7 +310,7 @@ fun SettingsAiScreen(
         AlertDialog(
             onDismissRequest = { showTemplateDialog = false },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("选择服务商模板", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -317,7 +318,7 @@ fun SettingsAiScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StminiShapes.Medium)
                                 .clickable {
                                     showTemplateDialog = false
                                     scope.launch {
@@ -426,7 +427,7 @@ private fun AddPoolModelDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("添加模型到池", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -464,7 +465,7 @@ private fun AddPoolModelDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(StminiShapes.Small)
                             .clickable(enabled = !alreadyIn) { addModel(m.id) }
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -512,7 +513,7 @@ private fun EditPoolEntryDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("编辑模型节点", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -40,7 +40,7 @@ data class ImportedFontMeta(
 data class DisplayPreferences(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val displayScale: Float = 1.0f,
-    val chatFontSizeSp: Float = 15.5f,
+    val chatFontSizeSp: Float = 16.0f,
     val lineHeightMultiplier: Float = 1.55f,
     val uiFontScale: Float = 1.0f,
     val chatFontId: String? = null,

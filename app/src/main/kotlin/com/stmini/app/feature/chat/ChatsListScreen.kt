@@ -2,6 +2,7 @@ package com.stmini.app.feature.chat
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.feature.characters.CharactersViewModel
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -187,7 +189,7 @@ fun ChatsListScreen(
                             revision = avatarOwner?.revision ?: 0L,
                             hasAvatar = avatarOwner?.hasAvatar ?: false,
                             size = 52.dp,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = StminiShapes.Medium,
                             targetPx = 220,
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -239,7 +241,13 @@ fun ChatsListScreen(
                             ) {
                                 Icon(StminiIcons.More, contentDescription = "操作", tint = palette.tertiary, modifier = Modifier.size(16.dp))
                             }
-                            DropdownMenu(menuTarget == session.id, { menuTarget = null }) {
+                            DropdownMenu(
+                                expanded = menuTarget == session.id,
+                                onDismissRequest = { menuTarget = null },
+                                containerColor = palette.surface,
+                                shape = StminiShapes.Medium,
+                                border = BorderStroke(1.dp, palette.hairline),
+                            ) {
                                 DropdownMenuItem(
                                     text = { Text("继续对话") },
                                     onClick = { menuTarget = null; onOpenChat(session.id) },
@@ -281,7 +289,7 @@ fun ChatsListScreen(
         AlertDialog(
             onDismissRequest = { showNewChatDialog = false },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("发起新对话", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(
@@ -321,7 +329,7 @@ fun ChatsListScreen(
                                     revision = ch.revision,
                                     hasAvatar = ch.hasAvatar,
                                     size = 40.dp,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = StminiShapes.Medium,
                                     targetPx = 160,
                                 )
                                 Column(Modifier.weight(1f)) {
@@ -359,7 +367,7 @@ fun ChatsListScreen(
                                     revision = first?.revision ?: 0L,
                                     hasAvatar = first?.hasAvatar ?: false,
                                     size = 40.dp,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = StminiShapes.Medium,
                                     targetPx = 160,
                                 )
                                 Column(Modifier.weight(1f)) {

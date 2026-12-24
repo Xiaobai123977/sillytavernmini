@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.core.model.CharacterId
 import com.stmini.core.model.DomainResult
@@ -89,7 +90,7 @@ fun CharacterAvatar(
     size: Dp = 48.dp,
     width: Dp = size,
     height: Dp = size,
-    shape: Shape = RoundedCornerShape(14.dp),
+    shape: Shape = StminiShapes.Medium,
     targetPx: Int = 256,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -218,9 +219,9 @@ fun CharacterAvatarLightboxDialog(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(StminiShapes.Large)
                                 .background(palette.surface)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(18.dp)),
+                                .border(1.dp, palette.hairline, StminiShapes.Large),
                         )
                     } else {
                         Column(
@@ -230,9 +231,9 @@ fun CharacterAvatarLightboxDialog(
                             Box(
                                 modifier = Modifier
                                     .size(120.dp)
-                                    .clip(RoundedCornerShape(28.dp))
+                                    .clip(StminiShapes.Large)
                                     .background(palette.surface)
-                                    .border(1.dp, palette.hairline, RoundedCornerShape(28.dp)),
+                                    .border(1.dp, palette.hairline, StminiShapes.Large),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(

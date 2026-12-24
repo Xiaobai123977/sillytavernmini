@@ -95,11 +95,20 @@ fun SettingsTavernHelperScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.tertiary,
                 )
+                val warmSliderColors = SliderDefaults.colors(
+                    thumbColor = palette.clay,
+                    activeTrackColor = palette.clay,
+                    inactiveTrackColor = palette.surfaceSunk,
+                    activeTickColor = palette.surface,
+                    inactiveTickColor = palette.hairline,
+                )
                 Slider(
                     value = cfg.tavernRenderDepth.toFloat().coerceIn(0f, 10f),
                     onValueChange = { v -> update { it.copy(tavernRenderDepth = v.roundToInt()) } },
                     valueRange = 0f..10f,
                     steps = 9,
+                    colors = warmSliderColors,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("代码块折叠模式", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
@@ -115,6 +124,8 @@ fun SettingsTavernHelperScreen(
                     value = cfg.tavernMaxCardHeightDp.toFloat().coerceIn(320f, 1200f),
                     onValueChange = { v -> update { it.copy(tavernMaxCardHeightDp = (v / 20f).roundToInt() * 20) } },
                     valueRange = 320f..1200f,
+                    colors = warmSliderColors,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
 
@@ -248,13 +259,21 @@ fun SettingsXiaobaiXScreen(
                     checked = cfg.recordChatRequests,
                     onCheckedChange = { v -> update { it.copy(recordChatRequests = v) } },
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text("最大渲染楼层数：${cfg.xiaobaiMaxRenderFloors} 楼", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 Slider(
                     value = cfg.xiaobaiMaxRenderFloors.toFloat().coerceIn(1f, 10f),
                     onValueChange = { v -> update { it.copy(xiaobaiMaxRenderFloors = v.roundToInt()) } },
                     valueRange = 1f..10f,
                     steps = 8,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.clay,
+                        activeTrackColor = palette.clay,
+                        inactiveTrackColor = palette.surfaceSunk,
+                        activeTickColor = palette.surface,
+                        inactiveTickColor = palette.hairline,
+                    ),
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("变量存储版本", style = MaterialTheme.typography.labelMedium, color = palette.secondary)

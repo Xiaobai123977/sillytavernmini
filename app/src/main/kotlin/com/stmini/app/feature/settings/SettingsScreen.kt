@@ -72,7 +72,7 @@ fun SettingsScreen(
         else "变量 ${extCfg.xiaobaiVariablesVersion} · ${if (extCfg.xiaobaiCompactBorder) "沉浸布局" else "标准布局"}"
     }
     val appearanceSummary = remember(displayPrefs) {
-        "${displayPrefs.themeMode.labelZh()} · 正文 ${displayPrefs.chatFontSizeSp.toInt()} 字号 · 缩放 ${formatFloat(displayPrefs.displayScale)}×"
+        "${displayPrefs.themeMode.labelZh()} · 正文 ${formatFloat(displayPrefs.chatFontSizeSp, 1)} 字号 · 缩放 ${formatFloat(displayPrefs.displayScale)}×"
     }
     val backupSummary = remember(characters, sessions, displayPrefs.importedFonts) {
         "${characters.size} 张角色卡 · ${sessions.size} 段对话 · ${displayPrefs.importedFonts.size} 款字体"

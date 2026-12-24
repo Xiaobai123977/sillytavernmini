@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.engine.regex.RegexEngine
@@ -130,17 +131,17 @@ internal fun RegexScriptFormFields(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         EditorialTextField(value.scriptName, { onChange(value.copy(scriptName = it)) }, label = "规则名称")
-        EditorialTextField(value.findRegex, { onChange(value.copy(findRegex = it)) }, label = "匹配规则", placeholder = "/pattern/gi")
+        EditorialTextField(value.findRegex, { onChange(value.copy(findRegex = it)) }, label = "匹配规则", placeholder = "例如：/要匹配的文字/gi")
         EditorialTextField(value.replaceString, { onChange(value.copy(replaceString = it)) }, label = "替换文本", singleLine = false, minLines = 3, maxLines = 8)
-        EditorialTextField(value.trimStrings, { onChange(value.copy(trimStrings = it)) }, label = "裁剪词条（每行一条）", singleLine = false, minLines = 2, maxLines = 5)
+        EditorialTextField(value.trimStrings, { onChange(value.copy(trimStrings = it)) }, label = "替换前剔除的词条（每行一条）", singleLine = false, minLines = 2, maxLines = 5)
 
         Text("作用位置", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
         val placementItems = listOf(
-            RegexPlacement.USER_INPUT.value to "1 用户输入",
-            RegexPlacement.AI_OUTPUT.value to "2 AI输出",
-            RegexPlacement.SLASH_COMMAND.value to "3 命令",
-            RegexPlacement.WORLD_INFO.value to "5 世界书",
-            RegexPlacement.REASONING.value to "6 思考链",
+            RegexPlacement.USER_INPUT.value to "用户输入",
+            RegexPlacement.AI_OUTPUT.value to "AI 回复",
+            RegexPlacement.SLASH_COMMAND.value to "斜杠命令",
+            RegexPlacement.WORLD_INFO.value to "世界书",
+            RegexPlacement.REASONING.value to "思考过程",
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             placementItems.forEach { (code, label) ->
@@ -154,7 +155,7 @@ internal fun RegexScriptFormFields(
 
         Text("宏替换模式", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
         SunkenSegmentedBar(
-            items = listOf("0 不替换", "1 原文", "2 转义"),
+            items = listOf("不替换", "原文替换", "正则转义"),
             selectedIndex = value.substituteRegex.coerceIn(0, 2),
             onSelect = { onChange(value.copy(substituteRegex = it)) },
         )
@@ -164,10 +165,10 @@ internal fun RegexScriptFormFields(
             EditorialTextField(value.maxDepth, { onChange(value.copy(maxDepth = it)) }, label = "最大深度", placeholder = "不限", modifier = Modifier.weight(1f))
         }
 
-        EditorialSwitchRow("禁用 (disabled)", value.disabled, { onChange(value.copy(disabled = it)) })
-        EditorialSwitchRow("仅 Markdown 渲染 (markdownOnly)", value.markdownOnly, { onChange(value.copy(markdownOnly = it)) })
-        EditorialSwitchRow("仅 Prompt 生效 (promptOnly)", value.promptOnly, { onChange(value.copy(promptOnly = it)) })
-        EditorialSwitchRow("编辑时运行 (runOnEdit)", value.runOnEdit, { onChange(value.copy(runOnEdit = it)) })
+        EditorialSwitchRow("禁用此规则", value.disabled, { onChange(value.copy(disabled = it)) })
+        EditorialSwitchRow("仅显示渲染时生效", value.markdownOnly, { onChange(value.copy(markdownOnly = it)) })
+        EditorialSwitchRow("仅发送提示词时生效", value.promptOnly, { onChange(value.copy(promptOnly = it)) })
+        EditorialSwitchRow("编辑消息时同步运行", value.runOnEdit, { onChange(value.copy(runOnEdit = it)) })
 
         if (showQuickTest) {
             EditorialCard(contentPadding = PaddingValues(14.dp), backgroundColor = palette.surfaceSunk) {
@@ -316,10 +317,10 @@ fun CharacterRegexScreen(
             AlertDialog(
                 onDismissRequest = { editingIndex = null },
                 containerColor = palette.surface,
-                shape = RoundedCornerShape(20.dp),
+                shape = StminiShapes.Large,
                 title = { Text("编辑内置正则", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
                 text = {
-                    Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState())) {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                         RegexScriptFormFields(draft, { draft = it })
                     }
                 },

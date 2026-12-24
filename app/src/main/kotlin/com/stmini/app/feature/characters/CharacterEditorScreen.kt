@@ -2,6 +2,7 @@ package com.stmini.app.feature.characters
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -194,7 +196,13 @@ fun CharacterEditorScreen(
             trailing = {
                 Box {
                     SecondaryOutlineButton("导出", onClick = { exportMenu = true })
-                    DropdownMenu(exportMenu, { exportMenu = false }) {
+                    DropdownMenu(
+                        expanded = exportMenu,
+                        onDismissRequest = { exportMenu = false },
+                        containerColor = palette.surface,
+                        shape = StminiShapes.Medium,
+                        border = BorderStroke(1.dp, palette.hairline),
+                    ) {
                         listOf(CardContainerFormat.PNG, CardContainerFormat.CHARX, CardContainerFormat.BYAF, CardContainerFormat.JSON).forEach { fmt ->
                             DropdownMenuItem(
                                 text = { Text(fmt.name) },
@@ -238,7 +246,7 @@ fun CharacterEditorScreen(
                         hasAvatar = detail?.summary?.hasAvatar ?: false,
                         width = 68.dp,
                         height = 84.dp,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = StminiShapes.Large,
                         targetPx = 320,
                         onClick = { showAvatarLightbox = true },
                     )
@@ -290,13 +298,13 @@ fun CharacterEditorScreen(
 
             SettingsGroupCard(title = "内置扩展资产（随卡无损导出）") {
                 SettingsGroupRow(
-                    title = "编辑内置世界书（character_book）",
+                    title = "编辑角色内置世界书",
                     subtitle = if (detail?.summary?.hasEmbeddedWorldbook == true) "已包含内置世界书，点击编辑条目" else "点击初始化并添加条目",
                     leadingIcon = StminiIcons.Resources,
                     onClick = { onOpenEmbeddedWorldbook(characterId) },
                 )
                 SettingsGroupRow(
-                    title = "编辑内置正则（extensions.regex_scripts）",
+                    title = "编辑角色内置正则",
                     subtitle = "管理卡片自带正则与 JSON 导入导出",
                     leadingIcon = StminiIcons.Edit,
                     showDivider = false,

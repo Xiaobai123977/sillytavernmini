@@ -106,14 +106,14 @@ fun PersonaEditorScreen(
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
             EditorialTextField(name, { name = it }, label = "名称")
             EditorialSwitchRow(
-                title = "设为默认人设 (isDefault)",
+                title = "设为默认人设",
                 subtitle = "新会话未单独绑定人设时将自动使用默认人设",
                 checked = isDefault,
                 onCheckedChange = { isDefault = it },
             )
             EditorialTextField(description, { description = it }, label = "人设描述", singleLine = false, minLines = 5, maxLines = 14)
 
-            SettingsGroupCard(title = "绑定世界书（worldbookId，随人设自动生效）") {
+            SettingsGroupCard(title = "绑定世界书（切换至此人设时自动生效）") {
                 Row(
                     Modifier.fillMaxWidth().clickable { boundWorldbookId = null }.padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,

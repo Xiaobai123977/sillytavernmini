@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -131,7 +132,7 @@ fun QuickReplyEditorScreen(
         Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
             EditorialTextField(name, { name = it }, label = "集合名称")
-            EditorialSwitchRow("在聊天栏显示本集合 (enabled)", enabled, { enabled = it })
+            EditorialSwitchRow("在聊天栏显示本集合", enabled, { enabled = it })
             PrimaryCtaButton("新增按钮", onClick = {
                 items.add(EditableQrButton.fromJson(JsonObject(mapOf("label" to JsonPrimitive("新按钮")))))
                 editingIndex = items.lastIndex
@@ -174,18 +175,21 @@ fun QuickReplyEditorScreen(
             AlertDialog(
                 onDismissRequest = { editingIndex = null },
                 containerColor = palette.surface,
-                shape = RoundedCornerShape(20.dp),
+                shape = StminiShapes.Large,
                 title = { Text("编辑快捷按钮", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
                 text = {
-                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         EditorialTextField(draft.label, { draft = draft.copy(label = it) }, label = "按钮标签")
-                        EditorialTextField(draft.message, { draft = draft.copy(message = it) }, label = "执行内容（文本或 /STscript）", singleLine = false, minLines = 3, maxLines = 8)
-                        EditorialTextField(draft.title, { draft = draft.copy(title = it) }, label = "悬停提示")
-                        EditorialSwitchRow("隐藏按钮 (isHidden)", draft.isHidden, { draft = draft.copy(isHidden = it) })
-                        EditorialSwitchRow("显示标签 (showLabel)", draft.showLabel, { draft = draft.copy(showLabel = it) })
-                        EditorialSwitchRow("不自动发送 (disableSend)", draft.disableSend, { draft = draft.copy(disableSend = it) })
-                        EditorialSwitchRow("插入输入框 (injectInput)", draft.injectInput, { draft = draft.copy(injectInput = it) })
-                        EditorialSwitchRow("插到输入框前 (placeBeforeInput)", draft.placeBeforeInput, { draft = draft.copy(placeBeforeInput = it) })
+                        EditorialTextField(draft.message, { draft = draft.copy(message = it) }, label = "执行内容（文本或斜杠命令）", singleLine = false, minLines = 3, maxLines = 8)
+                        EditorialTextField(draft.title, { draft = draft.copy(title = it) }, label = "按钮说明")
+                        EditorialSwitchRow("隐藏按钮", draft.isHidden, { draft = draft.copy(isHidden = it) })
+                        EditorialSwitchRow("显示标签", draft.showLabel, { draft = draft.copy(showLabel = it) })
+                        EditorialSwitchRow("不自动发送", draft.disableSend, { draft = draft.copy(disableSend = it) })
+                        EditorialSwitchRow("插入输入框", draft.injectInput, { draft = draft.copy(injectInput = it) })
+                        EditorialSwitchRow("插到输入框前", draft.placeBeforeInput, { draft = draft.copy(placeBeforeInput = it) })
                     }
                 },
                 confirmButton = {

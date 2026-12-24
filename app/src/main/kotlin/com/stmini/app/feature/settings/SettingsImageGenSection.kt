@@ -1,6 +1,7 @@
 package com.stmini.app.feature.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -85,7 +87,7 @@ internal fun SettingsImageGenSection(
                 }
                 if (config.naiPlans.isEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    Text("尚未创建 NAI 方案", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                    Text("尚未创建 NovelAI 方案", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
                 }
                 config.naiPlans.forEachIndexed { idx, plan ->
                     val isActive = idx == 0
@@ -242,7 +244,13 @@ internal fun SettingsImageGenSection(
                             showDivider = false,
                             onClick = { showPlannerMenu = true },
                         )
-                        DropdownMenu(showPlannerMenu, { showPlannerMenu = false }) {
+                        DropdownMenu(
+                            expanded = showPlannerMenu,
+                            onDismissRequest = { showPlannerMenu = false },
+                            containerColor = palette.surface,
+                            shape = StminiShapes.Medium,
+                            border = BorderStroke(1.dp, palette.hairline),
+                        ) {
                             DropdownMenuItem(
                                 text = { Text("跟随主路由默认模型") },
                                 onClick = {
@@ -294,7 +302,7 @@ internal fun SettingsImageGenSection(
         AlertDialog(
             onDismissRequest = { creatingEndpoint = false; editingEndpoint = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增 NovelAI 接入点" else "编辑接入点", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -348,7 +356,7 @@ internal fun SettingsImageGenSection(
         AlertDialog(
             onDismissRequest = { creatingPlan = false; editingPlan = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增 NovelAI 方案" else "编辑方案", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -431,7 +439,7 @@ internal fun SettingsImageGenSection(
                         val list = if (existing == null) config.naiPlans + next else config.naiPlans.map { if (it.id == existing.id) next else it }
                         container.imageGenFacade.saveConfig(config.copy(naiPlans = list))
                         creatingPlan = false; editingPlan = null
-                        onMessage("NAI 方案已保存", false)
+                        onMessage("NovelAI 方案已保存", false)
                     }
                 }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
             },
@@ -447,7 +455,7 @@ internal fun SettingsImageGenSection(
         AlertDialog(
             onDismissRequest = { creatingServer = false; editingServer = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增 ComfyUI 服务器" else "编辑服务器", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -492,7 +500,7 @@ internal fun SettingsImageGenSection(
         AlertDialog(
             onDismissRequest = { creatingPreset = false; editingPreset = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text(if (existing == null) "新增 ComfyUI 预设" else "编辑预设", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

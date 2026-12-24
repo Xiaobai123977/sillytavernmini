@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -359,10 +360,10 @@ fun WorldbookEditorScreen(
     ) {
         EditorialHeader(
             title = name.ifBlank { if (isEmbedded) "内置世界书" else "世界书" },
-            kicker = if (isEmbedded) "character_book · 无损编辑" else "世界书 · ${entries.size} 条目",
+            kicker = if (isEmbedded) "角色内置世界书 · 无损编辑" else "世界书 · ${entries.size} 条目",
             onBack = onBack,
             useDisplayStyle = false,
-            trailing = { SecondaryOutlineButton("保存", onClick = ::saveBook) },
+            trailing = { SecondaryOutlineButton("保存全部", onClick = ::saveBook) },
         )
         HairlineDivider()
 
@@ -379,14 +380,13 @@ fun WorldbookEditorScreen(
                         EditorialTextField(scanDepth, { scanDepth = it }, label = "扫描深度", placeholder = "2", modifier = Modifier.weight(1f))
                         EditorialTextField(tokenBudget, { tokenBudget = it }, label = "词元预算", placeholder = "不限", modifier = Modifier.weight(1f))
                     }
-                    EditorialSwitchRow("递归扫描 (recursive_scanning)", recursiveScanning, { recursiveScanning = it })
-                    EditorialSwitchRow("区分大小写 (case_sensitive)", caseSensitive, { caseSensitive = it })
-                    EditorialSwitchRow("全词匹配 (match_whole_words)", matchWholeWords, { matchWholeWords = it })
+                    EditorialSwitchRow("递归扫描", recursiveScanning, { recursiveScanning = it })
+                    EditorialSwitchRow("区分大小写", caseSensitive, { caseSensitive = it })
+                    EditorialSwitchRow("全词匹配", matchWholeWords, { matchWholeWords = it })
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryCtaButton("新增条目", onClick = ::addEntry)
-                SecondaryOutlineButton("保存全部", onClick = ::saveBook)
             }
         }
         HairlineDivider()
@@ -397,8 +397,11 @@ fun WorldbookEditorScreen(
         ) {
             if (filtered.isEmpty()) {
                 item {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无匹配条目", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                    Box(Modifier.fillMaxWidth().padding(vertical = 24.dp)) {
+                        EmptyStateCard(
+                            title = if (search.isBlank()) "暂无条目" else "暂无匹配条目",
+                            subtitle = if (search.isBlank()) "点击上方「新增条目」添加世界书内容" else "尝试更换关键词搜索",
+                        )
                     }
                 }
             }
@@ -460,11 +463,11 @@ private fun WorldbookEntryDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = StminiShapes.Large,
         title = { Text("编辑条目 · #${entry.storageKey}", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
         text = {
             Column(
-                Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 EditorialTextField(draft.comment, { draft = draft.copy(comment = it) }, label = "标题/备注")
@@ -484,36 +487,36 @@ private fun WorldbookEntryDialog(
                     selectedIndex = listOf("system", "user", "assistant").indexOf(draft.role).coerceAtLeast(0),
                     onSelect = { draft = draft.copy(role = listOf("system", "user", "assistant")[it]) },
                 )
-                EditorialSwitchRow("常驻 (constant)", draft.constant, { draft = draft.copy(constant = it) })
-                EditorialSwitchRow("选择性 (selective)", draft.selective, { draft = draft.copy(selective = it) })
-                EditorialSwitchRow("禁用 (disabled)", draft.disabled, { draft = draft.copy(disabled = it) })
+                EditorialSwitchRow("常驻", draft.constant, { draft = draft.copy(constant = it) })
+                EditorialSwitchRow("选择性触发", draft.selective, { draft = draft.copy(selective = it) })
+                EditorialSwitchRow("禁用", draft.disabled, { draft = draft.copy(disabled = it) })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorialTextField(draft.sticky, { draft = draft.copy(sticky = it) }, label = "粘滞轮数", modifier = Modifier.weight(1f))
                     EditorialTextField(draft.cooldown, { draft = draft.copy(cooldown = it) }, label = "冷却轮数", modifier = Modifier.weight(1f))
                     EditorialTextField(draft.delay, { draft = draft.copy(delay = it) }, label = "延迟轮数", modifier = Modifier.weight(1f))
                 }
                 EditorialTextField(draft.outletName, { draft = draft.copy(outletName = it) }, label = "插槽名称（位置 7）")
-                EditorialSwitchRow("忽略预算 (ignoreBudget)", draft.ignoreBudget, { draft = draft.copy(ignoreBudget = it) })
-                EditorialSwitchRow("排除递归 (excludeRecursion)", draft.excludeRecursion, { draft = draft.copy(excludeRecursion = it) })
-                EditorialSwitchRow("阻止递归 (preventRecursion)", draft.preventRecursion, { draft = draft.copy(preventRecursion = it) })
+                EditorialSwitchRow("忽略预算", draft.ignoreBudget, { draft = draft.copy(ignoreBudget = it) })
+                EditorialSwitchRow("排除递归", draft.excludeRecursion, { draft = draft.copy(excludeRecursion = it) })
+                EditorialSwitchRow("阻止递归", draft.preventRecursion, { draft = draft.copy(preventRecursion = it) })
                 Text(
-                    if (showAdvanced) "收起高级字段" else "展开高级字段 (useProbability / scanDepth / group / …)",
+                    if (showAdvanced) "收起高级字段" else "展开高级字段",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.secondary,
                     modifier = Modifier.clickable { showAdvanced = !showAdvanced }.padding(vertical = 4.dp),
                 )
                 if (showAdvanced) {
                     EditorialTextField(draft.selectiveLogic.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(selectiveLogic = it) } }, label = "次要词逻辑（0任一/1非全/2全无/3全含）")
-                    EditorialSwitchRow("使用概率 (useProbability)", draft.useProbability, { draft = draft.copy(useProbability = it) })
-                    EditorialTextField(draft.scanDepth, { draft = draft.copy(scanDepth = it) }, label = "条目 scanDepth（留空跟随全局）")
-                    EditorialTextField(draft.caseSensitive, { draft = draft.copy(caseSensitive = it) }, label = "caseSensitive（true/false/留空）")
-                    EditorialTextField(draft.matchWholeWords, { draft = draft.copy(matchWholeWords = it) }, label = "matchWholeWords（true/false/留空）")
-                    EditorialTextField(draft.group, { draft = draft.copy(group = it) }, label = "group")
+                    EditorialSwitchRow("使用触发概率", draft.useProbability, { draft = draft.copy(useProbability = it) })
+                    EditorialTextField(draft.scanDepth, { draft = draft.copy(scanDepth = it) }, label = "条目扫描深度（留空跟随全局）")
+                    EditorialTextField(draft.caseSensitive, { draft = draft.copy(caseSensitive = it) }, label = "区分大小写（true/false/留空）")
+                    EditorialTextField(draft.matchWholeWords, { draft = draft.copy(matchWholeWords = it) }, label = "全词匹配（true/false/留空）")
+                    EditorialTextField(draft.group, { draft = draft.copy(group = it) }, label = "分组名称")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialTextField(draft.groupWeight.toString(), { v -> v.toDoubleOrNull()?.let { draft = draft.copy(groupWeight = it) } }, label = "分组权重", modifier = Modifier.weight(1f))
                         EditorialTextField(draft.delayUntilRecursion.toString(), { v -> v.toIntOrNull()?.let { draft = draft.copy(delayUntilRecursion = it) } }, label = "递归延迟层级", modifier = Modifier.weight(1f))
                     }
-                    EditorialSwitchRow("groupOverride", draft.groupOverride, { draft = draft.copy(groupOverride = it) })
+                    EditorialSwitchRow("分组覆盖", draft.groupOverride, { draft = draft.copy(groupOverride = it) })
                 }
             }
         },

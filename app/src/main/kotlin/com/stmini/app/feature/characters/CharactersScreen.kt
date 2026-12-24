@@ -2,6 +2,7 @@ package com.stmini.app.feature.characters
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
@@ -227,7 +229,7 @@ fun CharactersScreen(
                                 hasAvatar = character.hasAvatar,
                                 width = 56.dp,
                                 height = 68.dp,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = StminiShapes.Medium,
                                 targetPx = 280,
                                 onClick = { avatarLightboxTarget = character },
                             )
@@ -272,7 +274,13 @@ fun CharactersScreen(
                                     IconButton(onClick = { formatMenu = character.id }, modifier = Modifier.size(34.dp)) {
                                         Icon(StminiIcons.More, contentDescription = "更多", tint = palette.secondary, modifier = Modifier.size(17.dp))
                                     }
-                                    DropdownMenu(formatMenu == character.id, { formatMenu = null }) {
+                                    DropdownMenu(
+                                        expanded = formatMenu == character.id,
+                                        onDismissRequest = { formatMenu = null },
+                                        containerColor = palette.surface,
+                                        shape = StminiShapes.Medium,
+                                        border = BorderStroke(1.dp, palette.hairline),
+                                    ) {
                                         DropdownMenuItem(
                                             text = { Text(if (charSessionCount > 0) "继续最近对话" else "开始对话") },
                                             onClick = { formatMenu = null; scope.launch { vm.openOrResumeCharacter(character.id) } },
@@ -356,7 +364,7 @@ fun CharactersScreen(
                                 hasAvatar = firstMember?.hasAvatar ?: false,
                                 width = 52.dp,
                                 height = 52.dp,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = StminiShapes.Medium,
                                 targetPx = 220,
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -417,7 +425,7 @@ fun CharactersScreen(
         AlertDialog(
             onDismissRequest = { historyCharTarget = null },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("${target.name} · 历史会话", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -465,7 +473,7 @@ fun CharactersScreen(
         AlertDialog(
             onDismissRequest = { showImportReport = false },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("角色卡导入说明", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Text(
@@ -486,7 +494,7 @@ fun CharactersScreen(
         AlertDialog(
             onDismissRequest = { newCharDialog = false },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("新建角色", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = { EditorialTextField(name, { name = it }, label = "角色名称", placeholder = "例如：阿岚") },
             confirmButton = {
@@ -517,7 +525,7 @@ fun CharactersScreen(
         AlertDialog(
             onDismissRequest = { groupDialog = false },
             containerColor = palette.surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = StminiShapes.Large,
             title = { Text("新建群聊", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
                 Column(

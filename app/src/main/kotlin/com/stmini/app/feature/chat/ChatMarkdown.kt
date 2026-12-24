@@ -21,7 +21,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.core.model.ChatMessage
 import kotlinx.serialization.json.JsonObject
@@ -153,7 +153,7 @@ internal fun CollapsibleThinkingBlock(
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
+                .clip(StminiShapes.Pill)
                 .background(palette.surfaceSunk)
                 .clickable { expanded = !expanded }
                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -169,14 +169,14 @@ internal fun CollapsibleThinkingBlock(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(StminiShapes.Medium)
                     .background(palette.surfaceSunk.copy(alpha = 0.7f))
-                    .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
+                    .border(1.dp, palette.hairline, StminiShapes.Medium)
                     .padding(12.dp),
             ) {
                 Text(
                     thinking,
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                    style = MaterialTheme.typography.bodySmall,
                     color = palette.secondary,
                 )
             }
@@ -184,14 +184,31 @@ internal fun CollapsibleThinkingBlock(
     }
 }
 
-private sealed interface MdBlock {
+internal sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class CodeBlock(val lang: String, val code: String) : MdBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
 }
 
-private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
+private val tableSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
+
+private fun splitTableRow(line: String): List<String> {
+    var trimmed = line.trim()
+    if (trimmed.startsWith("|")) trimmed = trimmed.substring(1)
+    if (trimmed.endsWith("|")) trimmed = trimmed.substring(0, trimmed.length - 1)
+    return trimmed.split('|').map { it.trim() }
+}
+
+private fun isTableSeparatorLine(line: String): Boolean {
+    val trimmed = line.trim()
+    if (!trimmed.contains('|') && !trimmed.contains("---")) return false
+    val cells = splitTableRow(trimmed)
+    return cells.isNotEmpty() && cells.all { tableSeparatorCellRegex.matches(it) }
+}
+
+internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     if (raw.isBlank()) return emptyList()
     val lines = raw.lines()
     val blocks = mutableListOf<MdBlock>()
@@ -217,6 +234,23 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                     i++
                 }
                 blocks += MdBlock.CodeBlock(lang, codeLines.joinToString("\n"))
+            }
+            line.contains('|') && i + 1 < lines.size && isTableSeparatorLine(lines[i + 1]) -> {
+                flushPara()
+                val headers = splitTableRow(line)
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
+                    val cells = splitTableRow(lines[i])
+                    rows += if (cells.size < headers.size) {
+                        cells + List(headers.size - cells.size) { "" }
+                    } else {
+                        cells.take(headers.size)
+                    }
+                    i++
+                }
+                blocks += MdBlock.Table(headers, rows)
+                continue
             }
             trimmed.startsWith("#") -> {
                 val hashes = trimmed.takeWhile { it == '#' }.length
@@ -283,7 +317,6 @@ private fun buildInlineMarkdown(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 14.sp,
                             background = codeBg,
                             color = codeFg,
                         ),
@@ -316,16 +349,99 @@ internal fun EditorialMarkdownText(
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Heading -> {
-                    val size = when (block.level) {
-                        1 -> 22.sp
-                        2 -> 20.sp
-                        else -> 18.sp
+                    val headingStyle = when (block.level) {
+                        1, 2 -> MaterialTheme.typography.headlineSmall
+                        else -> MaterialTheme.typography.titleMedium
                     }
                     Text(
                         buildInlineMarkdown(block.text, palette.surfaceSunk, palette.ink),
-                        style = voice.copy(fontSize = size, lineHeight = (size.value * 1.4f).sp, fontWeight = FontWeight.Bold),
+                        style = headingStyle.copy(fontFamily = voice.fontFamily, fontWeight = FontWeight.Bold),
                         color = palette.ink,
                     )
+                }
+                is MdBlock.Table -> {
+                    val colCount = block.headers.size.coerceAtLeast(1)
+                    val colWidths = remember(block.headers, block.rows) {
+                        List(colCount) { col ->
+                            val maxLen = maxOf(
+                                block.headers.getOrNull(col)?.length ?: 0,
+                                block.rows.maxOfOrNull { it.getOrNull(col)?.length ?: 0 } ?: 0,
+                            )
+                            (maxLen * 14 + 24).coerceIn(72, 240).dp
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(StminiShapes.Medium)
+                            .background(palette.surface)
+                            .border(1.dp, palette.hairline, StminiShapes.Medium)
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                                    .background(palette.surfaceSunk),
+                            ) {
+                                block.headers.forEachIndexed { colIdx, header ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(colWidths[colIdx])
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            buildInlineMarkdown(header, palette.canvas, palette.ink),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.ink,
+                                        )
+                                    }
+                                    if (colIdx < block.headers.lastIndex) {
+                                        Box(
+                                            Modifier
+                                                .width(1.dp)
+                                                .fillMaxHeight()
+                                                .background(palette.hairline),
+                                        )
+                                    }
+                                }
+                            }
+                            block.rows.forEachIndexed { rowIdx, rowCells ->
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min)
+                                        .background(if (rowIdx % 2 == 1) palette.surfaceSunk.copy(alpha = 0.4f) else palette.surface),
+                                ) {
+                                    rowCells.forEachIndexed { colIdx, cell ->
+                                        Box(
+                                            modifier = Modifier
+                                                .width(colWidths.getOrElse(colIdx) { 96.dp })
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            Text(
+                                                buildInlineMarkdown(cell, palette.surfaceSunk, palette.ink),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.ink,
+                                            )
+                                        }
+                                        if (colIdx < rowCells.lastIndex) {
+                                            Box(
+                                                Modifier
+                                                    .width(1.dp)
+                                                    .fillMaxHeight()
+                                                    .background(palette.hairline),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 is MdBlock.Paragraph -> {
                     Text(
@@ -360,9 +476,9 @@ internal fun EditorialMarkdownText(
                     if (!expanded) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(StminiShapes.Pill)
                                 .background(palette.surfaceSunk)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(999.dp))
+                                .border(1.dp, palette.hairline, StminiShapes.Pill)
                                 .clickable { expanded = true }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -376,9 +492,9 @@ internal fun EditorialMarkdownText(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(StminiShapes.Small)
                                 .background(palette.surfaceSunk)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                .border(1.dp, palette.hairline, StminiShapes.Small)
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -401,7 +517,6 @@ internal fun EditorialMarkdownText(
                                 block.code,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = FontFamily.Monospace,
-                                    lineHeight = 19.sp,
                                 ),
                                 color = palette.ink,
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
