@@ -34,7 +34,7 @@ class TavernHelperRouter(
     private suspend fun routeVariables(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         val service = variables ?: return unsupported("tavern.variables")
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
-        val scope = parseScope(params) ?: return validation("invalid_variable_scope", "Variable scope is missing or invalid")
+        val scope = parseScope(params, request.chatId) ?: return validation("invalid_variable_scope", "Variable scope is missing or invalid")
         return when (request.method.removePrefix("tavern.variables.")) {
             "get" -> service.readSnapshot(scope, request.scopeEpoch).toPayload { snapshot ->
                 JsonObject(mapOf("variables" to snapshot.data.root, "revision" to JsonPrimitive(snapshot.revision), "scopeEpoch" to JsonPrimitive(snapshot.scopeEpoch)))
@@ -112,6 +112,21 @@ class TavernHelperRouter(
             if (matches.isEmpty()) return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
             return service.readEntries(matches.first().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
         }
+        if (operation == "list") {
+            return service.listSummaries().toPayload { summaries ->
+                JsonArray(summaries.map { JsonObject(mapOf("id" to JsonPrimitive(it.id.value), "name" to JsonPrimitive(it.name))) })
+            }
+        }
+        if (operation == "getCharWorldbookNames") {
+            val charId = params["character_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::CharacterId)
+            return service.getBoundWorldbookNames(charId).toPayload { names ->
+                JsonObject(mapOf(
+                    "primary" to (names.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull),
+                    "additional" to JsonArray(names.drop(1).map(::JsonPrimitive)),
+                    "names" to JsonArray(names.map(::JsonPrimitive)),
+                ))
+            }
+        }
         val id = params["worldbook_id"]?.jsonPrimitive?.contentOrNull?.let(::WorldbookId)
             ?: return validation("missing_worldbook_id", "worldbook_id is required")
         return when (request.method.removePrefix("tavern.worldbook.")) {
@@ -163,11 +178,11 @@ class TavernHelperRouter(
         }
     }
 
-    private fun parseScope(params: JsonObject): TavernVariableScope? = runCatching {
+    private fun parseScope(params: JsonObject, fallbackChatId: ChatId? = null): TavernVariableScope? = runCatching {
         TavernVariableScope.parse(
             params["scope"]?.jsonPrimitive?.contentOrNull ?: params["type"]?.jsonPrimitive?.contentOrNull ?: return null,
             params["id"]?.jsonPrimitive?.contentOrNull,
-            params["chat_id"]?.jsonPrimitive?.contentOrNull,
+            params["chat_id"]?.jsonPrimitive?.contentOrNull ?: fallbackChatId?.value,
             params["message_id"]?.jsonPrimitive?.intOrNull,
             params["swipe_id"]?.jsonPrimitive?.intOrNull,
         )

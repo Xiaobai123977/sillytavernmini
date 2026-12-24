@@ -144,7 +144,9 @@ fun StminiNavGraph(container: StminiAppContainer) {
         NavHost(
             navController = navController,
             startDestination = "chats",
-            modifier = Modifier.padding(padding),
+            modifier = Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding),
         ) {
             // 3 Top-level Tabs
             composable("chats") {

@@ -33,11 +33,91 @@ internal data class ParsedVoiceMessage(
     val body: String,
 )
 
+internal data class ExtractedHtmlContent(
+    val visibleMarkdown: String,
+    val htmlBlocks: List<String>,
+)
+
 private val thinkTagRegex = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
 private val openThinkTagRegex = Regex("""<think>([\s\S]*)$""", RegexOption.IGNORE_CASE)
-private val htmlCardRegex = Regex("""<\s*(html|script|style|div|iframe|!doctype)\b""", RegexOption.IGNORE_CASE)
+private val htmlTagInBlockRegex = Regex("""<\s*(?:!doctype|html|style|script|div|iframe)\b""", RegexOption.IGNORE_CASE)
+private val bareHtmlDocumentRegex = Regex("""<!doctype\s+html\b[\s\S]*?</html>|<html\b[\s\S]*?</html>""", RegexOption.IGNORE_CASE)
+private val openingFenceRegex = Regex("""^[ \t]*(`{3,})(.*)$""")
+private val excessiveBlankLinesRegex = Regex("""\n{3,}""")
 
-internal fun containsCommunityHtmlCard(text: String): Boolean = htmlCardRegex.containsMatchIn(text)
+internal fun extractHtmlCardBlocks(body: String): ExtractedHtmlContent {
+    if (body.isBlank()) return ExtractedHtmlContent("", emptyList())
+    val normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    val lines = normalized.split('\n')
+    val htmlBlocks = mutableListOf<String>()
+    val visibleParts = mutableListOf<String>()
+    val proseBuffer = mutableListOf<String>()
+
+    fun flushProseSegment() {
+        if (proseBuffer.isEmpty()) return
+        val segment = proseBuffer.joinToString("\n")
+        proseBuffer.clear()
+        val stripped = bareHtmlDocumentRegex.replace(segment) { match ->
+            val rawHtml = match.value.trim()
+            if (rawHtml.isNotEmpty()) htmlBlocks += rawHtml
+            ""
+        }
+        visibleParts += stripped
+    }
+
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val openMatch = openingFenceRegex.matchEntire(line)
+        if (openMatch == null) {
+            proseBuffer += line
+            i++
+            continue
+        }
+        val fenceChars = openMatch.groupValues[1]
+        val infoString = openMatch.groupValues[2].trim()
+        val lang = infoString.substringBefore(' ').substringBefore('\t').lowercase()
+        val closeRegex = Regex("""^[ \t]*`{${fenceChars.length},}[ \t]*$""")
+
+        val codeLines = mutableListOf<String>()
+        var j = i + 1
+        var closed = false
+        while (j < lines.size) {
+            if (closeRegex.matches(lines[j])) {
+                closed = true
+                break
+            }
+            codeLines += lines[j]
+            j++
+        }
+
+        val code = codeLines.joinToString("\n")
+        val isHtmlFence = lang == "html" || lang == "htm" ||
+            (lang.isEmpty() && htmlTagInBlockRegex.containsMatchIn(code))
+
+        if (isHtmlFence && (closed || lang == "html" || lang == "htm")) {
+            flushProseSegment()
+            val cleanHtml = code.trim()
+            if (cleanHtml.isNotEmpty()) htmlBlocks += cleanHtml
+        } else {
+            // Preserve non-HTML fenced code blocks untouched without running bare-HTML stripping inside them.
+            flushProseSegment()
+            val endIndex = if (closed) j else lines.lastIndex
+            visibleParts += lines.subList(i, endIndex + 1).joinToString("\n")
+        }
+        i = if (closed) j + 1 else lines.size
+    }
+    flushProseSegment()
+
+    val visibleMarkdown = visibleParts
+        .joinToString("\n")
+        .let { excessiveBlankLinesRegex.replace(it, "\n\n") }
+        .trim()
+    return ExtractedHtmlContent(visibleMarkdown = visibleMarkdown, htmlBlocks = htmlBlocks)
+}
+
+internal fun containsCommunityHtmlCard(text: String): Boolean =
+    extractHtmlCardBlocks(text).htmlBlocks.isNotEmpty()
 
 internal fun extractThinkingAndBody(message: ChatMessage): ParsedVoiceMessage {
     val extraObj = message.extra.root as? JsonObject

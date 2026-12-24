@@ -39,4 +39,17 @@ class WebViewDirectCardHostTest {
         time += 65
         assertEquals(300, tracker.flush(key)?.height)
     }
+
+    @Test fun `bootstrap exposes TavernHelper shims and syncs iframe height`() {
+        val script = WebViewBootstrapBuilder.build()
+        assertTrue(script.contains("entry.frame.style.height"))
+        assertTrue(script.contains("window.TavernHelper = {"))
+        assertTrue(script.contains("triggerSlash"))
+        assertTrue(script.contains("window.triggerSlash = triggerSlash"))
+        assertTrue(script.contains("window.getVariables = getVariables"))
+        assertTrue(script.contains("window.insertOrAssignVariables = insertOrAssignVariables"))
+        assertTrue(script.contains("window.replaceVariables = replaceVariables"))
+        assertTrue(script.contains("tavern.triggerSlash"))
+        assertTrue(script.contains("tavern.worldbook.getCharWorldbookNames"))
+    }
 }

@@ -45,6 +45,10 @@ object WebViewBootstrapBuilder {
               if (!entry.binding) return;
               try {
                 if (message?.kind !== 'request' && message?.kind !== 'stmini:height') throw new TypeError('Invalid card message');
+                if (message?.kind === 'stmini:height') {
+                  const h = Math.max(80, Number(message.request?.height) || 80);
+                  entry.frame.style.height = h + 'px';
+                }
                 sendNative({kind:message.kind, frameId, documentId:entry.documentId,
                   auth:{...entry.binding, sourceOrigin:entry.sourceOrigin}, request:message.request});
               } catch (error) {
@@ -123,7 +127,9 @@ object WebViewBootstrapBuilder {
                   entry.channel.postMessage({kind:'binding', auth:entry.binding});
                   break;
                 case 'height':
-                  if (entry && live(frameId, entry) && entry.documentId === message.documentId) entry.frame.style.height = message.height + 'px';
+                  if (entry && live(frameId, entry) && entry.documentId === message.documentId) {
+                    entry.frame.style.height = Math.max(80, Number(message.height) || 80) + 'px';
+                  }
                   break;
                 case 'event':
                   if (entry && live(frameId, entry) && entry.documentId === message.documentId) {
@@ -196,7 +202,9 @@ object WebViewBootstrapBuilder {
             if (!binding || heightTimer !== undefined) return;
             heightTimer = setTimeout(() => {
               heightTimer = undefined;
-              const height = Math.ceil(document.body?.scrollHeight ?? document.documentElement.scrollHeight);
+              const body = document.body;
+              const docEl = document.documentElement;
+              const height = Math.ceil(Math.max(body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0, body ? body.getBoundingClientRect().height : 0));
               call(postPort, port, {kind:'stmini:height', request:{height, sequence:++sequence, contentRevision}});
             }, 65);
           };
@@ -299,9 +307,110 @@ object WebViewBootstrapBuilder {
                 return {value:this.read(key), committed};
               }
             };
+            const normalizeVarScope = (option) => {
+              const o = option && typeof option === 'object' ? option : {};
+              const type = o.type || o.scope || 'chat';
+              const out = {type, scope:type};
+              if (o.id !== undefined) out.id = o.id;
+              if (o.chat_id !== undefined) out.chat_id = o.chat_id;
+              if (o.message_id !== undefined) out.message_id = o.message_id;
+              if (o.swipe_id !== undefined) out.swipe_id = o.swipe_id;
+              return out;
+            };
+            const scopeRevs = new Map();
+            const varRevKey = s => [s.type, s.id ?? '', s.chat_id ?? '', s.message_id ?? '', s.swipe_id ?? ''].join(':');
+            const withScopeRev = (scope, fn) => {
+              const k = varRevKey(scope);
+              const cached = scopeRevs.get(k);
+              const runWith = rev => fn(rev).then(res => {
+                if (typeof res?.revision === 'number') scopeRevs.set(k, res.revision);
+                return res;
+              });
+              const fetchAndRun = () => request('tavern.variables.get', scope).then(snap => {
+                const rev = typeof snap?.revision === 'number' ? snap.revision : 0;
+                scopeRevs.set(k, rev);
+                return runWith(rev);
+              });
+              if (typeof cached !== 'number') return fetchAndRun();
+              return runWith(cached).catch(err => {
+                if (err?.code === 'conflict' || err?.code === 'CONFLICT') return fetchAndRun();
+                throw err;
+              });
+            };
+            const getVariables = option => {
+              const scope = normalizeVarScope(option);
+              return request('tavern.variables.get', scope).then(res => {
+                if (res && typeof res === 'object') {
+                  if (typeof res.revision === 'number') scopeRevs.set(varRevKey(scope), res.revision);
+                  if ('variables' in res) return res.variables;
+                }
+                return res;
+              });
+            };
+            const replaceVariables = (vars, option) => {
+              const scope = normalizeVarScope(option);
+              const payload = vars && typeof vars === 'object' ? vars : {};
+              return withScopeRev(scope, rev => request('tavern.variables.replace', {...scope, variables:payload}, rev));
+            };
+            const insertOrAssignVariables = (vars, option) => {
+              const scope = normalizeVarScope(option);
+              const payload = vars && typeof vars === 'object' ? vars : {};
+              return withScopeRev(scope, rev => request('tavern.variables.insertOrAssign', {...scope, variables:payload}, rev));
+            };
+            const triggerSlash = script => {
+              const raw = String(script ?? '').trim();
+              const normalized = !raw ? '' : (raw.startsWith('/') ? raw : '/' + raw);
+              return request('tavern.triggerSlash', {script:normalized});
+            };
+            const generate = options => {
+              const opts = typeof options === 'string' ? {prompt:options} : (options && typeof options === 'object' ? options : {});
+              const prompt = opts.prompt ?? opts.user_input ?? '';
+              return request('tavern.generate', {...opts, prompt});
+            };
+            const createChatMessages = (messages, options) => {
+              const list = Array.isArray(messages) ? messages : [messages];
+              const params = {messages:list};
+              if (options && options.insert_before !== undefined) params.insert_before = options.insert_before;
+              return request('tavern.messages.create', params);
+            };
+            const getChatMessages = (range = '0', option = {}) => {
+              const includeSwipes = Boolean(option && (option.include_swipes ?? option.includeSwipes));
+              return request('tavern.messages.get', {range:range == null ? '0' : String(range), include_swipes:includeSwipes});
+            };
+            const setChatMessages = (messages, option = {}) => {
+              const patches = Array.isArray(messages) ? messages : [messages];
+              const params = {patches};
+              if (option && option.refresh !== undefined) params.refresh = option.refresh;
+              return request('tavern.messages.set', params);
+            };
+            const deleteChatMessages = ids => {
+              const list = (Array.isArray(ids) ? ids : [ids]).map(Number).filter(Number.isFinite);
+              return request('tavern.messages.delete', {message_ids:list});
+            };
+            const getWorldbook = name => request('tavern.worldbook.getByName', {name:String(name ?? '')});
+            const getCharWorldbookNames = characterId => request('tavern.worldbook.getCharWorldbookNames',
+              characterId ? {character_id:String(characterId)} : {});
             window.StminiBridge = {request};
             window.SyncReadModel = overlay;
-            window.TavernHelper = {getContext:() => request('xiaobai.context.get'), variables:overlay};
+            window.TavernHelper = {
+              getContext:() => request('xiaobai.context.get'),
+              variables:overlay,
+              generate,
+              createChatMessages,
+              getChatMessages,
+              setChatMessages,
+              deleteChatMessages,
+              triggerSlash,
+              getVariables,
+              replaceVariables,
+              insertOrAssignVariables,
+              getWorldbook,
+              getCharWorldbookNames,
+            };
+            window.triggerSlash = triggerSlash;
+            window.getVariables = getVariables;
+            window.insertOrAssignVariables = insertOrAssignVariables;
+            window.replaceVariables = replaceVariables;
             window.Mvu = {emit:(method, params) => request('tavern.mvu.' + method, params)};
             window.SillyTavern = {getContext:window.TavernHelper.getContext};
             window.XiaobaiX = {call:(method, params, eventId) => request(method, {...params, eventId})};

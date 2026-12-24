@@ -39,6 +39,8 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     val hostGeneration: StateFlow<Long> = generationMutable.asStateFlow()
     private val statusMutable = MutableStateFlow(WebViewHostStatus(0, null, null, HostLifecycleState.UNINITIALIZED))
     val status: StateFlow<WebViewHostStatus> = statusMutable.asStateFlow()
+    private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
 
     fun attach(generation: Long, host: StminiWebViewHost) {
         if (generation != generationMutable.value) {
@@ -60,6 +62,29 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
         statusMutable.value = WebViewHostStatus(generation, runtimeId, scopeEpoch, state)
         if (state == HostLifecycleState.READY) {
             pendingRenderRequest?.also { pendingRenderRequest = null }?.let { render(host = attachedHost, request = it) }
+        }
+    }
+
+    fun onCardHeight(generation: Long, floorId: String, heightDp: Int) {
+        if (generation != generationMutable.value || floorId.isBlank()) return
+        cardHeightsDpMutable.value = if (heightDp > 0) {
+            cardHeightsDpMutable.value + (floorId to heightDp)
+        } else {
+            cardHeightsDpMutable.value - floorId
+        }
+    }
+
+    fun removeCard(floorId: String) {
+        if (floorId.isBlank()) return
+        cardHeightsDpMutable.value = cardHeightsDpMutable.value - floorId
+        if (pendingRenderRequest?.floorId == floorId) pendingRenderRequest = null
+        val active = attachedHost ?: return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch {
+                if (attachedHost === active) active.removeCard(floorId)
+            }
+        } else {
+            active.removeCard(floorId)
         }
     }
 
@@ -96,6 +121,7 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
             stateMutex.withLock {
                 val next = generationMutable.value + 1
                 generationMutable.value = next
+                cardHeightsDpMutable.value = emptyMap()
                 statusMutable.value = WebViewHostStatus(next, null, null, HostLifecycleState.UNINITIALIZED)
                 if (inFlightRebuild === flight) inFlightRebuild = null
                 flight.complete(Unit)

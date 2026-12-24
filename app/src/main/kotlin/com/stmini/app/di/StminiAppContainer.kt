@@ -143,7 +143,9 @@ class StminiAppContainer(
             val session = chatFacade.activeSession.value?.summary?.id
                 ?: return@generateDelegate DomainResult.Err(DomainError.Validation("chat_unavailable", "No active chat is available for generation"))
             val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
-            val text = params["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val text = params["prompt"]?.jsonPrimitive?.contentOrNull
+                ?: params["user_input"]?.jsonPrimitive?.contentOrNull
+                ?: ""
             chatFacade.sendUserMessage(session, text, "bridge-${request.requestId}").mapDocument { RawJsonDocument.fromJsonObject(buildJsonObject { put("messageId", it.value) }) }
         })
     }
@@ -296,6 +298,7 @@ class StminiAppContainer(
         onRendererGone = { callbackGeneration ->
             MainScope().launch { webViewHostCoordinator.requestRebuild("renderer_gone:$callbackGeneration", callbackGeneration) }
         },
+        onCardHeightDp = webViewHostCoordinator::onCardHeight,
     )
 
     internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {

@@ -26,6 +26,23 @@ class TavernWorldbookService(
         return DomainResult.Ok(collected)
     }
 
+    suspend fun getBoundWorldbookNames(characterId: CharacterId?): DomainResult<List<String>> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        val byId = summaries.associateBy { it.id }
+        val boundIds = if (characterId != null) {
+            settings?.activeWorldbookState?.value?.characterBindings?.get(characterId).orEmpty()
+        } else emptyList()
+        val names = if (boundIds.isNotEmpty()) {
+            boundIds.mapNotNull { byId[it]?.name }
+        } else {
+            summaries.map { it.name }
+        }
+        return DomainResult.Ok(names)
+    }
+
     suspend fun getWorldbook(id: WorldbookId): DomainResult<List<TavernWorldbookEntry>> = readEntries(id)
 
     suspend fun readEntries(id: WorldbookId): DomainResult<List<TavernWorldbookEntry>> {

@@ -22,6 +22,9 @@ import com.stmini.core.model.BridgeResponseStatus
 import com.stmini.core.model.ExtensionFacade
 import com.stmini.core.model.FrameKind
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -42,6 +45,7 @@ class StminiWebViewHost internal constructor(
     private val generation: Long = 0,
     private val onStatus: (Long, String, Long, HostLifecycleState) -> Unit = { _, _, _, _ -> },
     private val onRendererGone: (Long) -> Unit = {},
+    private val onCardHeightDp: (Long, String, Int) -> Unit = { _, _, _ -> },
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
@@ -59,6 +63,9 @@ class StminiWebViewHost internal constructor(
     private val cards = linkedMapOf<String, Card>()
     private val resources = ConcurrentHashMap<String, WebViewRequestInterceptor.VirtualWebResource>()
     private val floors = FloorWindowPolicy()
+    private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
+    private val pendingHeightFlushes = mutableSetOf<String>()
     private var nativePort: WebMessagePort? = null
     private var hostFrame: NativeFrameSession.Frame? = null
     private var loaded = false
@@ -180,6 +187,11 @@ class StminiWebViewHost internal constructor(
     private suspend fun retire(floorId: String, summary: String? = null) {
         val id = session.cardId(floorId)
         cards.remove(id)?.let { resources.remove(it.path) }
+        pendingHeightFlushes.remove(id)
+        if (cardHeightsDpMutable.value.containsKey(floorId)) {
+            cardHeightsDpMutable.value = cardHeightsDpMutable.value - floorId
+        }
+        onCardHeightDp(generation, floorId, -1)
         session.remove(id)
         if (hostFrame != null) send(buildJsonObject { put("kind", "remove"); put("frameId", id); put("summary", summary) })
     }
@@ -241,8 +253,16 @@ class StminiWebViewHost internal constructor(
                 val card = cardFor(message) ?: return; val frame = card.frame ?: return invalid("Card is not registered", card)
                 val binding = message.obj("auth") ?: return invalid("Missing card binding", card); val body = message.obj("request")
                 if (message.string("kind") == "request") request(frame, card, binding, body)
-                else { val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding); if (auth == null || body == null) return invalid("Invalid height authorization", card)
-                    val height = session.height(auth, body) ?: return; send(buildJsonObject { put("kind", "height"); put("frameId", card.id); put("documentId", card.documentId); put("height", height.height) }) }
+                else {
+                    val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
+                    if (auth == null || body == null) return invalid("Invalid height authorization", card)
+                    val height = session.height(auth, body)
+                    if (height != null) {
+                        applyCardHeight(card, height)
+                    } else {
+                        scheduleHeightFlush(card)
+                    }
+                }
             }
             else -> invalid("Invalid native transport envelope")
         }
@@ -252,6 +272,28 @@ class StminiWebViewHost internal constructor(
         val tokenGeneration = frame.handle.tokenGeneration; val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
         scope.launch { val reply = session.request(frame, auth, body)
             if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == tokenGeneration && (card == null || cards[frame.id] === card)) respond(card, reply) }
+    }
+    private fun applyCardHeight(card: Card, height: HeightReportTracker.Report) {
+        val floorId = card.id.substringAfter(":card:")
+        // In Android WebView default viewport scaling (no wide viewport), 1 CSS px maps to 1 dp.
+        val heightDp = height.height
+        cardHeightsDpMutable.value = cardHeightsDpMutable.value + (floorId to heightDp)
+        onCardHeightDp(generation, floorId, heightDp)
+        send(buildJsonObject {
+            put("kind", "height")
+            put("frameId", card.id)
+            put("documentId", card.documentId)
+            put("height", height.height)
+        })
+    }
+    private fun scheduleHeightFlush(card: Card) {
+        if (!pendingHeightFlushes.add(card.id)) return
+        main.postDelayed({
+            pendingHeightFlushes.remove(card.id)
+            if (closing || cards[card.id] !== card) return@postDelayed
+            val flushed = runtime.heights.flush(HeightReportTracker.Key(card.id, session.epoch)) ?: return@postDelayed
+            applyCardHeight(card, flushed)
+        }, 75L)
     }
     private fun cardFor(message: JsonObject): Card? = cards[message.string("frameId")]?.takeIf { it.documentId == message.string("documentId") }
     private fun mount(card: Card) = send(buildJsonObject { put("kind", "mount"); put("frameId", card.id); put("html", buildJsonObject { put("url", "$HOST_ORIGIN${card.path}") }); put("options", buildJsonObject { put("documentId", card.documentId) }) })
@@ -271,6 +313,7 @@ class StminiWebViewHost internal constructor(
             catch (failure: Exception) { if (failure is CancellationException) throw failure; Log.e(TAG, "WebView epoch cleanup failed", failure) }
             finally {
                 epochHook.close(); runtime.blobs.clearAll(); runtime.heights.revokeEpoch(session.epoch); floors.clear(); cards.clear()
+                pendingHeightFlushes.clear(); cardHeightsDpMutable.value = emptyMap()
                 destroyOnce()
             }
         }
