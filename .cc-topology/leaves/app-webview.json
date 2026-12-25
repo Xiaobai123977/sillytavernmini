@@ -1,0 +1,373 @@
+{
+  "parent": "app-webview",
+  "nodes": [
+    {
+      "id": "app-webview-host",
+      "name": "StminiWebViewHost",
+      "kind": "component",
+      "summary": "单 Activity 作用域 WebView 宿主：托管可信 shell 页与卡片 iframe，分发桥接请求并管理生命周期。",
+      "description": "StminiWebViewHost 在主线程运行，配置 WebViewClient/WebChromeClient 与 WebSettings 策略，通过 WebMessagePort 与可信 shell 通信；接收 ready/activate/drop/host-request/request/height 消息，注册并激活帧、挂载/退役卡片、转发桥接请求与响应、节流刷新卡片高度，处理渲染进程退出与关闭时 epoch 撤销和 WebView 销毁。",
+      "constraints": [
+        "所有生命周期与传输回调必须在主线程（checkMain）",
+        "卡片 html 长度 <= 16 MiB、summary <= 4096",
+        "仅 HOST_ORIGIN 页面可作为主文档，非 GET 或非本地虚拟资源返回 403",
+        "关闭时清理帧、撤销 epoch、销毁 WebView 并释放所有资源"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/StminiWebViewHost.kt",
+          "symbols": [
+            "StminiWebViewHost"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-coordinator",
+      "name": "WebViewHostCoordinator",
+      "kind": "coordinator",
+      "summary": "WebView 宿主代次协调器：管理 attach/detach、重建串行化、渲染请求缓冲与卡片高度状态。",
+      "description": "WebViewHostCoordinator 跟踪当前组合的宿主实例与 generation，提供 attach/detach、submitRenderRequest（未 READY 时暂存）、requestRebuild（Mutex + CompletableDeferred 串行重建并递增 generation）、removeCard 与 onCardHeight，暴露 hostGeneration/status/cardHeightsDp StateFlow，并定义 HostLifecycleState、WebViewHostStatus、WebViewRenderRequest。",
+      "constraints": [
+        "同一时间仅允许一个重建进行中，并发调用等待同一 in-flight 结果",
+        "generation 不匹配的宿主在 attach 时直接关闭",
+        "render 与 removeCard 在非主线程时切换到主线程执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewHostCoordinator.kt",
+          "symbols": [
+            "WebViewHostCoordinator",
+            "WebViewRenderRequest",
+            "WebViewHostStatus",
+            "HostLifecycleState"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-frame-session",
+      "name": "NativeFrameSession & Bridge Wire",
+      "kind": "service",
+      "summary": "宿主 runtime 的帧会话：注册/激活/注销帧、校验来源与绑定、组装桥接信封并转发到 WebViewBridgeImpl。",
+      "description": "NativeFrameSession 维护当前 runtime 的帧表，向 WebViewBridgeImpl 注册帧、绑定 window proxy、轮换 token，通过 verifiedAuth 校验 frameId/proxy/token/origin/binding 后组装信封并调用 handleAuthenticatedMessage；同时向 XiaobaiContextBridge 注册帧与转发上下文事件、处理高度上报；WebViewBridgeWire 负责 16 MiB 上限的消息解析与响应编码。",
+      "constraints": [
+        "单条消息 UTF-8 字节数不得超过 16 MiB",
+        "仅已激活且 origin 与 binding 完全匹配的帧可发起请求，否则返回 DENIED",
+        "installDocument 立即撤销旧文档授权并轮换 token",
+        "requestId/method 非空且长度 <= 128，baseRevision >= 0"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/NativeFrameSession.kt",
+          "symbols": [
+            "NativeFrameSession",
+            "WebViewBridgeWire"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-bootstrap-builder",
+      "name": "WebViewBootstrapBuilder",
+      "kind": "component",
+      "summary": "生成可信宿主页 bootstrap JS 与卡片 iframe 文档 HTML，隔离宿主与卡片代码。",
+      "description": "WebViewBootstrapBuilder 提供 build() 生成宿主页脚本（创建 MessageChannel、iframe 管理、请求转发、高度同步、tavern_helper/变量 API 兼容层），以及 cardHtml() 生成卡片文档：校验卡片 URL 为 HOST_ORIGIN/card/<documentId>，注入 __STMINI_INIT__ 上下文与启用脚本。",
+      "constraints": [
+        "卡片代码永不运行在可信 shell 中",
+        "卡片 URL 必须匹配 HOST_ORIGIN + /card/<documentId> 且无 query/hash",
+        "注入字符串通过 JsonPrimitive 序列化并转义 <"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewBootstrapBuilder.kt",
+          "symbols": [
+            "WebViewBootstrapBuilder",
+            "cardHtml"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-origin-policy",
+      "name": "WebViewOriginPolicy",
+      "kind": "policy",
+      "summary": "定义唯一本地 WebView 文档源与 host 页面 URL，并解析规范化 https origin。",
+      "description": "WebViewOriginPolicy.kt 定义 HOST_ORIGIN=https://appassets.androidplatform.net 与 HOST_PAGE，WebViewOriginPolicy.origin 拒绝非 https、带 userInfo 或非法端口的 URI，isVirtualName 识别虚拟主机名。",
+      "constraints": [
+        "仅接受 https 且无 userInfo 的 URI",
+        "端口缺省为 443，范围 1..65535"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewOriginPolicy.kt",
+          "symbols": [
+            "WebViewOriginPolicy",
+            "HOST_ORIGIN",
+            "HOST_PAGE"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-request-interceptor",
+      "name": "WebViewRequestInterceptor",
+      "kind": "policy",
+      "summary": "拦截本地虚拟文档请求（/index.html、/bootstrap.js、/card/*），其余请求交给 Chromium。",
+      "description": "WebViewRequestInterceptor 校验请求 origin 等于 HOST_ORIGIN，按路径返回内存中的 host 页面、bootstrap 脚本或卡片文档虚拟资源；主框架请求先经 WebViewNavigationPolicy.allowsMainFrame 检查；提供 cardDocument 生成卡片虚拟资源。",
+      "constraints": [
+        "仅拦截 HOST_ORIGIN 的请求，其他请求返回空决策由 Chromium 处理",
+        "主框架非允许 URL 返回空资源",
+        "响应头设置 Cache-Control: no-store"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewRequestInterceptor.kt",
+          "symbols": [
+            "WebViewRequestInterceptor",
+            "parseUrl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-navigation-window-policy",
+      "name": "WebViewNavigationPolicy & FloorWindowPolicy",
+      "kind": "policy",
+      "summary": "顶层导航/子框架拦截策略与卡片楼层活动/总量窗口限制。",
+      "description": "WebViewNavigationPolicy 仅允许可信 shell 作为主文档、子框架仅允许已安装卡片路径；FloorWindowPolicy 以 LinkedHashMap 维护最近更新顺序，活动帧超过 maxActiveFrames（默认 10）时退役最旧帧，总楼层超过 maxTotalFloors（默认 24）时淘汰最旧记录并返回 Change。",
+      "constraints": [
+        "主框架导航仅允许 HOST_ORIGIN",
+        "maxActiveFrames 必须在 1..maxTotalFloors 范围内",
+        "楼层 id 不得为空白，重复 put 会刷新顺序"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewWindowPolicy.kt",
+          "symbols": [
+            "WebViewNavigationPolicy",
+            "FloorWindowPolicy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-settings-policy",
+      "name": "WebViewSettingsPolicy",
+      "kind": "policy",
+      "summary": "WebSettings 安全基线配置：启用 JS/DOM Storage，关闭定位、跨域文件访问与多窗口。",
+      "description": "WebViewSettingsPolicy 定义 allowFileAccess/allowContentAccess/allowFileAccessFromFileURLs/allowUniversalAccessFromFileURLs/mixedContentMode/supportMultipleWindows/blockNetworkLoads 等字段，applyTo 将策略显式写入 WebSettings。",
+      "constraints": [
+        "setGeolocationEnabled(false)",
+        "allowFileAccessFromFileURLs 与 allowUniversalAccessFromFileURLs 默认 false",
+        "supportMultipleWindows 默认 false"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewSettingsPolicy.kt",
+          "symbols": [
+            "WebViewSettingsPolicy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-blob-registry",
+      "name": "BlobUrlRegistry",
+      "kind": "service",
+      "summary": "可信文档中 blob: URL 的登记、容量限制与按帧/epoch 撤销。",
+      "description": "BlobUrlRegistry 记录每个 blob URL 的 ownerFrameId、scopeEpoch、字节数与创建时间，限制条目数（默认 64）与总字节（默认 64 MiB），超限时 LRU 淘汰并回调 revokeObjectUrl；支持 removeFrame、revokeEpoch 与 clearAll。",
+      "constraints": [
+        "URL 必须以 blob: 开头，byteSize <= maxTotalBytes",
+        "重复 URL 返回 false 不重复登记",
+        "淘汰与撤销必须调用 revokeObjectUrl 释放 WebView 对象 URL"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/BlobUrlRegistry.kt",
+          "symbols": [
+            "BlobUrlRegistry"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-height-tracker",
+      "name": "HeightReportTracker",
+      "kind": "service",
+      "summary": "卡片高度上报的高水位、节流、迟滞与尾沿补发跟踪器。",
+      "description": "HeightReportTracker 按 (frameId, scopeEpoch) 维护序列号、内容版本、已应用高度与时间，accept 校验合法性、夹紧高度范围、过滤旧版本并按 minIntervalMs（默认 65ms）与 hysteresisPx（默认 2px）节流；被抑制的合法上报暂存，flush 在间隔结束后或强制时返回。",
+      "constraints": [
+        "高度夹紧在 minHeightPx..maxHeightPx（默认 80..8192）",
+        "frameId 非空、scopeEpoch >= 0、sequence > 0、contentRevision >= 0",
+        "旧 revision 或同 revision 低序列号上报被丢弃"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/HeightReportTracker.kt",
+          "symbols": [
+            "HeightReportTracker"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "app-webview-host",
+      "label": "Android WebView/WebMessagePort 回调与渲染进程事件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-coordinator",
+      "to": "app-webview-host",
+      "label": "attach/render/removeCard/关闭重建，并接收状态与高度回调",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-frame-session",
+      "label": "注册/激活/注销帧并转发桥接请求与高度上报",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-bootstrap-builder",
+      "label": "生成卡片 iframe 文档 HTML",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-request-interceptor",
+      "label": "shouldInterceptRequest 拦截本地虚拟资源",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-navigation-window-policy",
+      "label": "shouldOverrideUrlLoading 导航拦截与楼层窗口管理",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-settings-policy",
+      "label": "初始化时应用 WebSettings 策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-blob-registry",
+      "label": "登记/按帧撤销/清理 blob URL",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-height-tracker",
+      "label": "提交高度上报与强制尾沿 flush",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "app-webview-blob-registry",
+      "label": "installDocument/remove 时清理帧 blob URL",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "app-webview-height-tracker",
+      "label": "height 校验并清理帧高度状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-request-interceptor",
+      "to": "app-webview-origin-policy",
+      "label": "解析并比对 HOST_ORIGIN",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-request-interceptor",
+      "to": "app-webview-bootstrap-builder",
+      "label": "惰性生成 /bootstrap.js 资源内容",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-request-interceptor",
+      "to": "app-webview-navigation-window-policy",
+      "label": "主框架请求校验 allowsMainFrame",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-navigation-window-policy",
+      "to": "app-webview-origin-policy",
+      "label": "使用 WebViewOriginPolicy 校验导航 origin",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-bootstrap-builder",
+      "to": "external",
+      "label": "生成的 bootstrap 与卡片脚本在 WebView JS 环境执行",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-blob-registry",
+      "to": "external",
+      "label": "通过注入回调调用 WebView URL.revokeObjectURL",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-di",
+      "label": "使用 RuntimeEpochCoordinator 撤销 epoch 与清理钩子",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-coordinator",
+      "to": "app-di",
+      "label": "通过 RuntimeEpochCoordinator 在重建时撤销旧 epoch",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "core-model-contracts",
+      "label": "读取 ExtensionFacade 运行时状态与安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "core-model-runtime",
+      "label": "构造 BridgeResponseEnvelope 与 BridgeResponseStatus",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "core-runtime-bridge",
+      "label": "调用 WebViewBridgeImpl 注册帧、轮换 token 与处理鉴权消息",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "core-runtime-xiaobaix",
+      "label": "向 XiaobaiContextBridge 注册帧并投递上下文事件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "core-model-runtime",
+      "label": "使用 FrameRegistration/BridgeAuthContext/BridgeResponseEnvelope 协议模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-frame-session",
+      "to": "core-model-assets",
+      "label": "使用 ChatId/MessageId 标识卡片绑定会话",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-coordinator",
+      "to": "core-model-assets",
+      "label": "WebViewRenderRequest 使用 ChatId/MessageId",
+      "direction": "oneway"
+    }
+  ]
+}

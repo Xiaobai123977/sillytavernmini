@@ -1,0 +1,77 @@
+{
+  "parent": "core-model-memory",
+  "nodes": [
+    {
+      "id": "core-model-memory-atoms",
+      "name": "Recall Atoms, Profiles & Checkpoints",
+      "kind": "component",
+      "summary": "聊天记忆作用域、召回原子、召回配置与记忆检查点模型",
+      "description": "MemoryModels.kt 前半部分定义 MemoryScopeKind、MemoryAccessPolicy、RecallKind，以及不可变的 RecallAtom（带触发词、锁定、常驻与版本）、RecallProfile（蒸馏游标、访问策略、容量、蒸馏开关与间隔、core/monologue 文本）与 MemoryCheckpoint（聊天记忆检查点及失效/清空历史操作）。",
+      "constraints": [
+        "RecallAtom 要求 id 非空、scope 非空、text 非空且 version >= 1",
+        "RecallProfile 要求 version >= 1、capacity >= 0、distillationIntervalMessages >= 0",
+        "global 作用域禁止非空 monologue 与 distilledThrough",
+        "scope 字符串格式为 global / character:<id> / chat:<id>，无法识别时回落为 CHAT"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/MemoryModels.kt",
+          "symbols": [
+            "MemoryScopeKind",
+            "MemoryAccessPolicy",
+            "RecallKind",
+            "RecallAtom",
+            "RecallProfile",
+            "MemoryCheckpoint"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-memory-vector",
+      "name": "Embedding Vectors & Distillation Coordination",
+      "kind": "component",
+      "summary": "嵌入向量、模型身份、派生向量索引接口与记忆蒸馏协调器",
+      "description": "MemoryModels.kt 后半部分定义 EmbeddingVector、EmbeddingModelIdentity、VectorIndexBatchResult，以及 DerivedVectorIndex 派生向量索引接口与 MemoryDistillationCoordinator/DefaultMemoryDistillationCoordinator，实现先持久提交记忆检查点、再逐项处理派生向量索引并汇总部分失败。",
+      "constraints": [
+        "EmbeddingVector 必须非空且所有分量为有限浮点数",
+        "EmbeddingModelIdentity 要求 modelTag 非空、generation >= 0、dimensions > 0",
+        "EmbeddingVector.validateAgainst 校验维度与模型身份一致",
+        "向量索引为派生状态：提交 durable memory 后逐项索引，单项失败不回滚持久提交"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/MemoryModels.kt",
+          "symbols": [
+            "EmbeddingVector",
+            "EmbeddingModelIdentity",
+            "VectorIndexBatchResult",
+            "DerivedVectorIndex",
+            "MemoryDistillationCoordinator",
+            "DefaultMemoryDistillationCoordinator"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-memory-vector",
+      "to": "core-model-memory-atoms",
+      "label": "蒸馏协调与向量索引消费 RecallAtom/MemoryCheckpoint 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-memory-atoms",
+      "to": "core-model-assets",
+      "label": "RecallAtom/RecallProfile 携带 RawJsonDocument extra，MemoryCheckpoint 引用 ChatId",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-memory-vector",
+      "to": "core-model-contracts",
+      "label": "DerivedVectorIndex/协调器返回 DomainResult 与 MemoryRecallHit",
+      "direction": "oneway"
+    }
+  ]
+}

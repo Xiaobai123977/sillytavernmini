@@ -1,0 +1,107 @@
+{
+  "parent": "core-storage-memory",
+  "nodes": [
+    {
+      "id": "core-storage-memory-store",
+      "name": "JVM Memory Store",
+      "kind": "class",
+      "summary": "BASS 记忆原子、画像与检查点的单记录原子存储",
+      "description": "JvmMemoryStore 实现 MemoryStore，将记忆原子、召回画像与记忆检查点合并为单条逻辑记录持久化到 RecoverableBlobStore，从而保证每次记忆提交原子，并通过 JvmAssetTransactionRunner 参与跨仓储事务。",
+      "constraints": [
+        "记忆状态作为单条逻辑记录提交以保证原子性"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/memory/JvmMemoryStore.kt",
+          "symbols": ["JvmMemoryStore"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-memory-coordinator",
+      "name": "Chat Memory Atomic Coordinator",
+      "kind": "class",
+      "summary": "聊天变更与记忆清理/失效的同事务协调",
+      "description": "JvmChatMemoryAtomicCoordinator 实现 ChatMemoryAtomicCoordinator，在 JvmAssetTransactionRunner 事务内协调删除聊天并清理记忆、分叉聊天并使记忆失效等操作，保证聊天与记忆状态一致。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/memory/JvmChatMemoryAtomicCoordinator.kt",
+          "symbols": ["JvmChatMemoryAtomicCoordinator"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-memory-vector-index",
+      "name": "Derived Vector Index",
+      "kind": "class",
+      "summary": "可重建的余弦向量派生索引文件",
+      "description": "JvmDerivedVectorIndex 实现 DerivedVectorIndex，将记忆原子向量索引持久化到独立派生数据文件，支持 upsert、按嵌入模型身份校验与原子替换，索引可随时重建。",
+      "constraints": [
+        "索引文件为派生数据，可重建，写入需原子替换",
+        "向量维度与嵌入模型身份不匹配时拒绝写入"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/memory/JvmDerivedVectorIndex.kt",
+          "symbols": ["JvmDerivedVectorIndex"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-memory-coordinator",
+      "to": "core-storage-memory-store",
+      "label": "协调记忆存储",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-coordinator",
+      "to": "core-storage-repository",
+      "label": "共享事务运行器",
+      "description": "使用 JvmAssetTransactionRunner 与 ChatRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-store",
+      "to": "core-storage-repository",
+      "label": "参与资产事务",
+      "description": "使用 JvmAssetTransactionRunner 注册事务参与者",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-store",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-store",
+      "to": "core-model-memory",
+      "label": "记忆模型",
+      "description": "依赖 RecallAtom、RecallProfile、MemoryCheckpoint 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-vector-index",
+      "to": "core-model-memory",
+      "label": "向量索引模型",
+      "description": "依赖 EmbeddingVector、EmbeddingModelIdentity 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-coordinator",
+      "to": "core-model-contracts",
+      "label": "协调器端口",
+      "description": "实现 ChatMemoryAtomicCoordinator 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-memory-vector-index",
+      "to": "external",
+      "label": "索引文件 IO",
+      "description": "依赖 java.nio 文件原子替换",
+      "direction": "oneway"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "parent": "core-llm-config",
+  "nodes": [
+    {
+      "id": "core-llm-config-model-resolver",
+      "name": "Model Config Resolver",
+      "kind": "component",
+      "summary": "解析生成计划：提供商/池条目筛选、冷却、加权粘性排序与采样合并",
+      "description": "ModelConfigResolverImpl 实现 ModelConfigResolver.resolvePlan，读取 AiConfigRepository 的启用提供商、池条目与路由配置，过滤冷却中的条目并按优先级分组、preferredPoolEntryId 优先、stickySession 加权轮转排序，合并全局/池/预设采样参数，解析 SecretStore 密钥与模型能力，产出 READY/UNCONFIGURED/MISSING_POOL_ENTRY/MISSING_API_KEY 的 GenerationPlan；另提供 markCooldown/clearCooldown 管理池条目冷却。",
+      "constraints": [
+        "所有启用池条目处于冷却时回退到全部启用条目而非直接失败",
+        "采样合并优先级：预设覆盖 > 池条目采样 > 请求全局默认",
+        "stickySession 加权排序使用会话哈希与 LCG 伪随机序列"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/ModelConfigResolverImpl.kt",
+          "symbols": [
+            "ModelConfigResolverImpl",
+            "ModelConfigResolverImpl.resolvePlan",
+            "ModelConfigResolverImpl.markCooldown",
+            "ModelConfigResolverImpl.clearCooldown"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-config-ai-repository",
+      "name": "JVM AI Config Repository",
+      "kind": "component",
+      "summary": "基于 StateFlow 与 SecretStore 的内存 AI 提供商/池/路由配置仓储",
+      "description": "JvmAiConfigRepository 实现 AiConfigRepository，以 Mutex 串行化对 providers/poolEntries/routingConfig 三个 StateFlow 的读写，保存/删除提供商与池条目时同步维护 SecretStore 中的密钥并计算 hasSecret 标志，删除被引用提供商时校验冲突并支持 forceDetach 级联清理，路由配置更新校验超时与冷却数值为正。",
+      "constraints": [
+        "提供商被池条目引用且未 forceDetach 时返回 Conflict",
+        "SecretUpdate 支持 Keep/Set/Clear 并同步清理 overrideSecretRef",
+        "routingConfig 的 cooldownSeconds/maxFailoverAttempts 需 >= 0，超时需 > 0"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/JvmRepositories.kt",
+          "symbols": [
+            "JvmAiConfigRepository"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-config-request-log",
+      "name": "Redacted Request Log Repository",
+      "kind": "component",
+      "summary": "带敏感信息脱敏与游标分页的内存请求日志仓储",
+      "description": "JvmRequestLogRepository 实现 RequestLogRepository，保留最近 maxRecentLogs 条日志并通过 RequestLogRedactor 对敏感请求头与密钥值做脱敏，提供按时间戳倒序的游标分页查询与清空操作；RequestLogRedactor 维护内置敏感头集合（authorization、x-api-key、cookie 等）并支持附加敏感头与密钥字面量替换。",
+      "constraints": [
+        "默认仅保留最近 200 条请求日志",
+        "游标为 Base64URL 编码的整数偏移，非法游标回退为 0",
+        "摘要与请求头中的敏感值统一替换为 [REDACTED]"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/JvmRepositories.kt",
+          "symbols": [
+            "JvmRequestLogRepository",
+            "RequestLogRedactor",
+            "RequestLogRedactor.redactHeaders",
+            "RequestLogRedactor.redactSummary"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-llm-config-model-resolver",
+      "to": "core-llm-config-ai-repository",
+      "label": "read providers/poolEntries/routingConfig StateFlow",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-config-model-resolver",
+      "to": "core-llm-catalog",
+      "label": "ModelCatalogRegistry lookup capabilities",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-config-model-resolver",
+      "to": "core-model-contracts",
+      "label": "ModelConfigResolver / SecretStore / Clock ports",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-config-model-resolver",
+      "to": "core-model-llm",
+      "label": "GenerationPlan / ResolvedExecutionTarget / SamplingConfig",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-config-ai-repository",
+      "to": "core-model-contracts",
+      "label": "AiConfigRepository / SecretStore / DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-config-request-log",
+      "to": "core-model-contracts",
+      "label": "RequestLogRepository / PageRequest / RedactedRequestLog",
+      "direction": "oneway"
+    }
+  ]
+}

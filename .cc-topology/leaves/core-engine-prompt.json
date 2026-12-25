@@ -1,0 +1,165 @@
+{
+  "parent": "core-engine-prompt",
+  "nodes": [
+    {
+      "id": "core-engine-prompt-manager",
+      "name": "Prompt Manager",
+      "kind": "component",
+      "summary": "Chat Completion 提示词装配器：按 OpenAI 预设顺序与 marker 组织 system/消息/历史，注入世界书与 Author's Note，并按 token 预算裁剪历史。",
+      "description": "PromptManager.assemble 解析 OpenAiPreset 的 prompts 与 promptOrder，按 enabled 过滤并处理 injectionPosition==1 的深度注入；支持 worldInfoBefore/After、dialogueExamples、chatHistory marker、Author's Note 位置 0/1/2 与 worldInfoDepth 深度注入（按 depth/order 排序）；使用 TokenCounter 计算固定文本与历史 token，在超预算时从最旧历史消息开始裁剪；输出 AssembledPrompt（messages/systemPrompt/tokenCount/trimmedHistoryMessages），toLlmMessages 转为 LlmMessage 并保留附件。",
+      "constraints": [
+        "token 预算 = max(0, maxContext - maxResponse)",
+        "历史裁剪仅移除输入 chatHistory 中的最旧消息，固定系统消息不裁剪",
+        "深度注入按 injectionDepth 升序、injectionOrder 次序插入"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/prompt/PromptManager.kt",
+          "symbols": [
+            "PromptManager",
+            "PromptInputs",
+            "PromptDepthInjection",
+            "AssembledPrompt",
+            "TokenCounter",
+            "PromptManager.assemble",
+            "AssembledPrompt.toLlmMessages"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-converters",
+      "name": "Prompt Converters",
+      "kind": "component",
+      "summary": "提示词消息转换器：合并/压缩消息，转换为 Anthropic Claude Messages 与 Google Gemini contents 协议，保留工具调用与多模态媒体。",
+      "description": "PromptConverters 提供 mergeMessages（角色前缀、example_user/example_assistant 命名、single/tool/multimodal 处理、连续同角色合并、空消息占位、strict 模式下非首 system 转 user 与占位插入）、squashSystemMessages（合并连续可 squash 的 system 消息并排除 newMainChat/newChat/groupNudge 标识）、convertClaudeMessages（system 提取、tool_use/tool_result 映射、image_url data URL 转 base64 image、assistant 图片迁移至后续 user、prefill、连续同角色合并）与 convertGooglePrompt（systemInstruction、functionCall/functionResponse、inlineData、相邻同角色合并与 Gemini 3.5/3.6/3.7 末尾 assistant 角色处理）。",
+      "constraints": [
+        "多模态媒体使用唯一占位 token 防止与文本碰撞",
+        "空消息以 PLACEHOLDER 兜底；工具关闭时 tool 消息降级为 user/text",
+        "Claude 转换中 assistant 图片会迁移至下一个 user 消息"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/prompt/PromptConverters.kt",
+          "symbols": [
+            "PromptConverters",
+            "PromptMessage",
+            "PromptNames",
+            "ClaudePrompt",
+            "GooglePrompt",
+            "PromptConverters.mergeMessages",
+            "PromptConverters.squashSystemMessages",
+            "PromptConverters.convertClaudeMessages",
+            "PromptConverters.convertGooglePrompt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-preset-parser",
+      "name": "OpenAI Preset Parser",
+      "kind": "component",
+      "summary": "OpenAI Chat Completion 预设 JSON 解析器：提取 prompts、promptOrder 与未知字段，保留原始 JsonObject。",
+      "description": "OpenAiPresetParser.parse 读取 RawJsonDocument 根对象，解析 prompts 为 OpenAiPrompt（identifier/name/role/content/systemPrompt/marker/injectionPosition/injectionDepth/injectionOrder/forbidOverrides/enabled/raw），解析 prompt_order 按 characterId 优先、默认 100001/100000 次之、否则首个选择顺序，并将未识别顶层字段收集为 unknownFields。",
+      "constraints": [
+        "仅当条目含 identifier 时保留 prompt 与 order 条目",
+        "缺失字段采用 SillyTavern 兼容默认值（role=system、injectionDepth=4、injectionOrder=100、enabled=true）",
+        "未识别顶层字段不得丢弃，需保留在 unknownFields"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/prompt/OpenAiPresetParser.kt",
+          "symbols": [
+            "OpenAiPresetParser",
+            "OpenAiPreset",
+            "OpenAiPrompt",
+            "OpenAiPromptOrderEntry",
+            "OpenAiPresetParser.parse"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-macro",
+      "name": "Macro Engine",
+      "kind": "component",
+      "summary": "SillyTavern 旧式 {{macro}} 宏引擎：解析嵌套宏、参数分割、变量读写、随机/确定性选择、掷骰、时间日期与消息引用。",
+      "description": "MacroEngine.evaluate 复制局部/全局变量表，调用 render 递归解析 {{...}}，支持 \\{{ 转义、嵌套括号 findEnd、宏参数分割与 \\:: 转义；resolve 实现 char/user/original/description/personality/scenario/persona/mesExamples、random/pick（基于 chatSeed+rawContent+macroOffset 的稳定 FNV 哈希）、roll（NdM±mod，上限 1000 次）、getvar/setvar/addvar/incvar/decvar 与 global 对应命令、lastmessage/lastusermessage/lastcharmessage/lastmessageid、time/date/weekday/isotime/isodate、newline/trim/reverse；未知宏原样保留；最终移除 {{trim}} 标记。",
+      "constraints": [
+        "MAX_NESTING=64 防止递归爆炸；roll 次数上限 1000",
+        "变量表每次调用复制，不共享可变状态",
+        "pick 使用稳定哈希而非随机源以保证可复现"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroEngine.kt",
+          "symbols": [
+            "MacroEngine",
+            "MacroContext",
+            "MacroMessage",
+            "MacroResult",
+            "MacroEngine.evaluate",
+            "MacroEngine.resolve"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-reasoning",
+      "name": "Reasoning Parser",
+      "kind": "component",
+      "summary": "推理内容解析器：按可配置前后缀从文本中分离 <think> 推理块，支持流式未闭合块与格式化/剥离。",
+      "description": "ReasoningParser.parse 查找模板 prefix/suffix，strict 模式要求前缀前仅有空白，移除首个完整块并返回 reasoning/content/matched；parseStreaming 在未闭合时把前缀后文本视为进行中的 reasoning 并标记 isOpen；stripForPrompt 可选择保留原样或剥离推理；format 将 reasoning 与 content 按模板重新拼接。",
+      "constraints": [
+        "prefix/suffix 为空时不匹配",
+        "strict 模式仅匹配开头空白后的前缀",
+        "流式解析在 suffix 到达前保持 isOpen=true"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/reasoning/ReasoningParser.kt",
+          "symbols": [
+            "ReasoningParser",
+            "ReasoningTemplate",
+            "ParsedReasoning",
+            "StreamingReasoning",
+            "ReasoningParser.parse",
+            "ReasoningParser.parseStreaming"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-prompt-manager",
+      "to": "core-engine-prompt-preset-parser",
+      "label": "读取 OpenAiPreset/OpenAiPrompt/OpenAiPromptOrderEntry",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-manager",
+      "to": "core-engine-prompt-converters",
+      "label": "构造 PromptMessage 并复用消息模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-manager",
+      "to": "core-model-llm",
+      "label": "转换为 LlmMessage 并保留附件",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-converters",
+      "to": "core-model-llm",
+      "label": "PromptMessage 携带 LlmAttachmentPart 附件",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-preset-parser",
+      "to": "core-model-assets",
+      "label": "解析 RawJsonDocument 根 JSON",
+      "direction": "oneway"
+    }
+  ]
+}

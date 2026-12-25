@@ -1,0 +1,292 @@
+{
+  "nodes": [
+    {
+      "id": "app",
+      "name": "STmini Android App",
+      "kind": "module",
+      "summary": "Android 应用壳层：Compose 界面、依赖注入、平台适配与 WebView 宿主",
+      "description": "单 Activity Jetpack Compose 应用，负责依赖装配、平台能力适配（SAF、图片转码、TTS、持久化）、卡片 WebView 宿主策略，以及聊天、角色/编辑器/资源/设置等界面功能。",
+      "children": [
+        {
+          "id": "app-shell",
+          "name": "App Shell & UI",
+          "kind": "subdomain",
+          "summary": "应用入口、导航、主题与通用 Compose 组件",
+          "description": "包含 MainActivity、StminiApplication、StminiNavGraph 导航图、StminiTheme 主题系统，以及 CharacterAvatar、StminiComponents、StminiLabels 等通用 UI 组件。"
+        },
+        {
+          "id": "app-di",
+          "name": "Application DI & Bootstrap",
+          "kind": "subdomain",
+          "summary": "应用容器、启动引导与运行时协调",
+          "description": "包含 StminiAppContainer 依赖注入容器、AppBootstrapHolder、AppMemoryDistiller、AppStscriptHostBridge、InMemorySecretStore 与 RuntimeEpochCoordinator 等启动与运行时协调组件。"
+        },
+        {
+          "id": "app-platform",
+          "name": "Android Platform Adapters",
+          "kind": "subdomain",
+          "summary": "SAF 字节 IO、图片转码、TTS 与配置/密钥/模型目录持久化适配",
+          "description": "包含 AndroidSafByteIo、AndroidImageTranscoder、AndroidSpeechOutput、AppDisplayAndChatPrefs、FileModelCatalogCacheStore、PersistentAiConfigRepository、PersistentSpeechConfigRepository、PlainFileSecretStore 等 Android 平台适配器。"
+        },
+        {
+          "id": "app-webview",
+          "name": "WebView Host & Policies",
+          "kind": "subdomain",
+          "summary": "卡片 WebView 宿主、会话与安全策略、请求拦截和高度上报",
+          "description": "包含 StminiWebViewHost、WebViewHostCoordinator、NativeFrameSession、WebViewBootstrapBuilder、WebViewOriginPolicy、WebViewRequestInterceptor、WebViewSettingsPolicy、WebViewWindowPolicy、BlobUrlRegistry 与 HeightReportTracker 等 WebView 宿主与策略实现。"
+        },
+        {
+          "id": "app-feature-chat",
+          "name": "Chat Feature",
+          "kind": "subdomain",
+          "summary": "聊天界面、聊天列表、草稿、Markdown 与图片组件",
+          "description": "包含 ChatScreen、ChatViewModel、ChatsListScreen、ChatDraftStore、ChatDialogs、ChatImageComponents 与 ChatMarkdown 等聊天功能界面与状态管理。"
+        },
+        {
+          "id": "app-feature-manage",
+          "name": "Characters, Editors, Resources & Settings",
+          "kind": "subdomain",
+          "summary": "角色与群组管理、资源编辑器、资源中心及设置界面",
+          "description": "包含 feature/characters 角色与群组管理、feature/editors 各类资源编辑器、feature/resources 资源中心/记忆/柏宝绘/扩展中心，以及 feature/settings 的 AI、聊天生成、图片生成、扩展与通用设置界面及 ViewModel。"
+        }
+      ]
+    },
+    {
+      "id": "core-model",
+      "name": "Core Domain Model & Ports",
+      "kind": "module",
+      "summary": "不可变领域模型、Facade/Port 契约及结果、补丁与原始文档基础类型",
+      "description": "纯 JVM 领域契约模块，定义所有 Facade、Repository/Port 接口、领域结果、字段补丁、RawJsonDocument 以及资产、LLM、媒体、记忆、运行时与桥接模型。",
+      "children": [
+        {
+          "id": "core-model-contracts",
+          "name": "Domain Result, Facades & Ports",
+          "kind": "subdomain",
+          "summary": "领域结果类型、Facade 接口与 Port 边界",
+          "description": "包含 DomainResult/DomainError/PageRequest 等结果与分页契约、Facades 中的各领域 Facade 接口，以及 Ports 中的 Clock、SecretStore、RuntimeStatePersistencePort、各 Repository 与端口接口。"
+        },
+        {
+          "id": "core-model-assets",
+          "name": "Asset, Patch & Raw Document Models",
+          "kind": "subdomain",
+          "summary": "角色/世界书/预设等资产模型、字段补丁与原始 JSON 文档",
+          "description": "包含 AssetModels、BackupModels、ByteIo、FieldPatch、Freeze、Ids 与 RawJsonDocument，定义资产摘要/详情、无损原始文档、不可变集合与字节 IO 抽象。"
+        },
+        {
+          "id": "core-model-llm",
+          "name": "LLM, Media & Speech Models",
+          "kind": "subdomain",
+          "summary": "LLM 配置/请求、聊天生成偏好、媒体与语音模型",
+          "description": "包含 LlmModels、ChatGenPreferences、MediaModels、SpeechModels 与 ImageGenModels，覆盖提供商/池/路由、采样参数、流式事件、附件、TTS 与图片生成模型。"
+        },
+        {
+          "id": "core-model-memory",
+          "name": "Memory Models",
+          "kind": "subdomain",
+          "summary": "聊天记忆原子、召回与存储相关模型",
+          "description": "包含 MemoryModels 中定义的记忆原子、召回结果、记忆配置与向量索引相关不可变模型。"
+        },
+        {
+          "id": "core-model-runtime",
+          "name": "Runtime, Bridge & Recoverable Store Models",
+          "kind": "subdomain",
+          "summary": "WebView 桥接、扩展运行时与可恢复存储模型",
+          "description": "包含 BridgeModels、RuntimeModels 与 RecoverableStoreModels，定义帧注册/消息信封/能力、扩展运行时快照与 ScopeEpoch/Revision 模型，以及可恢复 Blob 操作记录模型。"
+        }
+      ]
+    },
+    {
+      "id": "core-engine",
+      "name": "Core Engine & Facades",
+      "kind": "module",
+      "summary": "Facade 实现及提示词、世界书、STscript、记忆、图片与群聊业务引擎",
+      "description": "纯 JVM 业务引擎，实现 core-model 中的 Facade 与端口编排，包含提示词转换、宏与推理解析、世界书激活、正则转换、STscript 执行、BASS 记忆召回与图片生成/群聊激活逻辑。",
+      "children": [
+        {
+          "id": "core-engine-facade",
+          "name": "Facade Implementations",
+          "kind": "subdomain",
+          "summary": "各领域 Facade 与附件接入实现",
+          "description": "包含 AiGatewayFacadeImpl、CharacterFacadeImpl、ChatFacadeImpl、GroupFacadeImpl、ResourceFacadeImpl、SpeechFacadeImpl 与 AttachmentIngestService，负责协调仓储、LLM、记忆与附件链路。"
+        },
+        {
+          "id": "core-engine-prompt",
+          "name": "Prompt, Macro & Reasoning",
+          "kind": "subdomain",
+          "summary": "提示词管理/转换、宏替换与推理内容解析",
+          "description": "包含 PromptManager、PromptConverters、OpenAiPresetParser、MacroEngine 与 ReasoningParser，处理预设解析、消息装配、宏变量展开与流式/非流式推理内容分离。"
+        },
+        {
+          "id": "core-engine-text",
+          "name": "World Info & Regex",
+          "kind": "subdomain",
+          "summary": "世界书解析/激活与正则引擎",
+          "description": "包含 WorldInfoParser、WorldInfoEngine、WorldInfoBuffer、RegexEngine 与 JsRegexTranslator，负责世界书条目解析、递归激活与 JS 正则兼容转换。"
+        },
+        {
+          "id": "core-engine-stscript",
+          "name": "STscript Engine",
+          "kind": "subdomain",
+          "summary": "STscript 解析、命令注册、权限扫描与执行作用域",
+          "description": "包含 StscriptParser、StscriptCommandRegistry、StscriptExecutor、StscriptPermissionScanner 与 StscriptScope，实现斜杠命令解析、权限检查、作用域/闭包控制与执行。"
+        },
+        {
+          "id": "core-engine-memory",
+          "name": "Memory & Recall",
+          "kind": "subdomain",
+          "summary": "聊天记忆门面、记忆园丁与召回协调/打分",
+          "description": "包含 MemoryFacadeImpl、MemoryGardener、RecallCoordinator 与 RecallScorer，实现记忆原子维护、词法/向量混合召回与聊天记忆钩子编排。"
+        },
+        {
+          "id": "core-engine-image-group",
+          "name": "Image Generation & Group Activation",
+          "kind": "subdomain",
+          "summary": "图片生成门面/提示词规划与群聊发言激活",
+          "description": "包含 ImageGenFacadeImpl、ImagePromptPlanner 与 GroupChatActivator，负责图片生成请求规划及群聊自然/列表/池化/手动发言策略。"
+        }
+      ]
+    },
+    {
+      "id": "core-llm",
+      "name": "Core LLM Clients & Model Catalog",
+      "kind": "module",
+      "summary": "模型目录与能力解析、配置解析及 OkHttp LLM/Embedding/Image/TTS 客户端",
+      "description": "纯 JVM LLM 适配模块，包含内置与远端模型目录、模型能力/配置解析、内存配置仓储，以及基于 OkHttp 的聊天流式、嵌入、图片生成与语音合成客户端。",
+      "children": [
+        {
+          "id": "core-llm-catalog",
+          "name": "Model Catalog & Capabilities",
+          "kind": "subdomain",
+          "summary": "内置/远端模型目录、Google 模型定义与能力解析",
+          "description": "包含 BundledModelCatalog、ModelCatalogRegistry、GoogleModels 与 ModelCapabilityResolver，负责离线兜底目录、models.dev 远端拉取与缓存、模型能力解析。"
+        },
+        {
+          "id": "core-llm-config",
+          "name": "Config & Repositories",
+          "kind": "subdomain",
+          "summary": "LLM 配置解析与 JVM 内存配置仓储",
+          "description": "包含 ModelConfigResolverImpl 与 JvmRepositories，负责提供商/池/路由配置解析及基于 SecretStore 的 JVM 配置仓储实现。"
+        },
+        {
+          "id": "core-llm-clients",
+          "name": "OkHttp Wire Clients",
+          "kind": "subdomain",
+          "summary": "LLM 流式、嵌入、图片与语音 HTTP 客户端及附件预算准入",
+          "description": "包含 OkHttpLlmClient、OkHttpEmbeddingClient、OkHttpImageGenClient、OkHttpSpeechClient 与 AttachmentBudgetAdmission，实现各线协议请求、SSE 流式事件、附件大小预算与 Base64 准入。"
+        }
+      ]
+    },
+    {
+      "id": "core-storage",
+      "name": "Core Storage & Codecs",
+      "kind": "module",
+      "summary": "可恢复 Blob 存储、卡片编解码、仓库、媒体/图片处理、记忆存储与 ZIP 备份",
+      "description": "纯 JVM 存储适配模块，提供崩溃可恢复 Blob 存储、PNG/CharX/BYAF/JSON 卡片编解码、资产/聊天/设置仓库、媒体附件与 Office 解析、图片清洗、记忆向量存储及整库压缩备份。",
+      "children": [
+        {
+          "id": "core-storage-store",
+          "name": "Recoverable Blob Store",
+          "kind": "subdomain",
+          "summary": "崩溃可恢复 Blob 存储与运行时状态持久化",
+          "description": "包含 RecoverableBlobStore 与 RecoverableRuntimeStatePersistence，负责 Blob 提交/恢复/孤儿识别、批量事务及 RuntimeStatePersistencePort 适配。"
+        },
+        {
+          "id": "core-storage-codec",
+          "name": "Card & Container Codecs",
+          "kind": "subdomain",
+          "summary": "PNG/CharX/BYAF/JSON 卡片与容器编解码",
+          "description": "包含 CodecContract、CardCodecFacade、PngCardCodec、JsonCardCodec、ByafCardCodec 与 ZipCodecs（CharxCardCodec），实现容器保真与语义保真编解码。"
+        },
+        {
+          "id": "core-storage-repository",
+          "name": "Asset & Chat Repositories",
+          "kind": "subdomain",
+          "summary": "角色/资产/群聊/聊天/设置仓库与事务支撑",
+          "description": "包含 JvmCharacterRepository、JvmAssetRepositories、JvmGroupChatSettingsRepositories、JvmAssetTransactionRunner 与 RepositorySupport，实现各领域持久化、乐观并发与事务协调。"
+        },
+        {
+          "id": "core-storage-media",
+          "name": "Media, Image & Image-Gen Storage",
+          "kind": "subdomain",
+          "summary": "图片清洗/转码、媒体附件存储、Office 解析与图片生成仓储",
+          "description": "包含 JvmImageSanitizer、JvmMediaAttachmentStore、JvmOfficeDocumentExtractor、MediaHeaderProbe 与 JvmImageGenRepository，负责媒体探测/清洗、附件与文档提取及图片生成配置/外观存储。"
+        },
+        {
+          "id": "core-storage-memory",
+          "name": "Memory & Vector Storage",
+          "kind": "subdomain",
+          "summary": "聊天记忆存储、原子协调与派生向量索引",
+          "description": "包含 JvmMemoryStore、JvmChatMemoryAtomicCoordinator 与 JvmDerivedVectorIndex，负责记忆持久化、原子更新与派生向量索引文件。"
+        },
+        {
+          "id": "core-storage-backup",
+          "name": "Backup Archive Service",
+          "kind": "subdomain",
+          "summary": "流式整库压缩备份与恢复服务",
+          "description": "包含 ZipBackupService，基于 RecoverableBlobStore 实现高效流式 ZIP 整库无损备份与恢复。"
+        }
+      ]
+    },
+    {
+      "id": "core-runtime",
+      "name": "Core Extension Runtime",
+      "kind": "module",
+      "summary": "扩展桥接、权限与文档存储、Tavern Helper 与小白X 协议实现",
+      "description": "纯 JVM 扩展运行时模块，提供 WebView 桥接实现、扩展能力清单/审批/文档与作用域变量存储，以及 Tavern Helper（含 MVU）与小白X 协议路由与状态服务。",
+      "children": [
+        {
+          "id": "core-runtime-extension",
+          "name": "Extension Facade & Stores",
+          "kind": "subdomain",
+          "summary": "扩展门面、能力清单检测、审批/文档存储与作用域变量",
+          "description": "包含 ExtensionFacadeImpl、CapabilityManifestDetector、ExtensionApprovalStoreImpl、ExtensionDocumentStoreImpl 与 ScopedVariableRepositoryImpl。"
+        },
+        {
+          "id": "core-runtime-bridge",
+          "name": "WebView Bridge",
+          "kind": "subdomain",
+          "summary": "WebView 桥接协议与请求分发",
+          "description": "包含 WebViewBridgeImpl，负责桥接信封处理、权限与能力校验及对扩展服务的请求转发。"
+        },
+        {
+          "id": "core-runtime-tavernhelper",
+          "name": "Tavern Helper & MVU",
+          "kind": "subdomain",
+          "summary": "Tavern Helper 路由、变量/聊天/世界书服务、脚本树与 MVU",
+          "description": "包含 TavernHelperRouter、TavernVariableService、TavernChatMessageService、TavernWorldbookService、TavernJson、ScriptTreeRepository 与 MvuService。"
+        },
+        {
+          "id": "core-runtime-xiaobaix",
+          "name": "XiaobaiX Runtime",
+          "kind": "subdomain",
+          "summary": "小白X 路由、变量解析、状态/世界书/上下文桥接与事件引擎",
+          "description": "包含 XiaobaiXRouter、XiaobaiVarResolver、XiaobaiStateService、XiaobaiWorldbookBridge、XiaobaiContextBridge、XiaobaiCallGenerateBridge 与 VareventEngine。"
+        }
+      ]
+    }
+  ],
+  "edges": [],
+  "auxiliary_paths": [
+    "gradlew",
+    "gradlew.bat",
+    "settings.gradle.kts",
+    "build.gradle.kts",
+    "gradle.properties",
+    ".gitignore",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md",
+    "gradle/libs.versions.toml",
+    "gradle/wrapper/gradle-wrapper.jar",
+    "gradle/wrapper/gradle-wrapper.properties",
+    "docs/**",
+    "app/build.gradle.kts",
+    "app/proguard-rules.pro",
+    "app/src/main/res/**",
+    "app/src/androidTest/**",
+    "core-model/build.gradle.kts",
+    "core-storage/build.gradle.kts",
+    "core-engine/build.gradle.kts",
+    "core-llm/build.gradle.kts",
+    "core-runtime/build.gradle.kts"
+  ]
+}

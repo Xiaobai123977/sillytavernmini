@@ -1,0 +1,122 @@
+{
+  "parent": "core-model-runtime",
+  "nodes": [
+    {
+      "id": "core-model-runtime-bridge",
+      "name": "WebView Bridge Protocol Models",
+      "kind": "component",
+      "summary": "帧注册/句柄、桥接信封、认证上下文、安全策略与响应状态模型",
+      "description": "BridgeModels.kt 定义 FrameKind、BridgeResponseStatus、BridgeMessageKind、OriginAuthMode，BridgeSecurityPolicy 安全策略，normalizeOrigin 规范化函数，FrameRegistration/FrameHandle（含 token 轮换）、BridgeRequestEnvelope、BridgeAuthContext 与 BridgeResponseEnvelope，构成 WebView 桥接协议与认证边界。",
+      "constraints": [
+        "origin 必须为 http/https 且禁止通配符 *，规范化为 scheme://host[:port]（默认端口省略）",
+        "FrameRegistration.frameId 长度不超过 128，runtimeId 非空，tokenGeneration > 0",
+        "FrameHandle.rotated 要求新 token 与原 token 不同并将 tokenGeneration 加一",
+        "BridgeSecurityPolicy.allowedExternalHttpsHosts 统一转小写并冻结"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/BridgeModels.kt",
+          "symbols": [
+            "FrameKind",
+            "BridgeResponseStatus",
+            "BridgeMessageKind",
+            "OriginAuthMode",
+            "BridgeSecurityPolicy",
+            "normalizeOrigin",
+            "FrameRegistration",
+            "FrameHandle",
+            "BridgeRequestEnvelope",
+            "BridgeAuthContext",
+            "BridgeResponseEnvelope"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-runtime-scope",
+      "name": "Extension Scope, Variables & Capabilities",
+      "kind": "component",
+      "summary": "变量作用域键、变量快照/提交结果、扩展文档快照、能力清单与消息补丁模型",
+      "description": "RuntimeModels.kt 定义 VariableScopeKind 七种变量作用域、ScopeKey、MessageIndexTarget、VariableSnapshot、ExtensionDocumentSnapshot、VariableCommitResult，CapabilityLevel/CapabilityManifest（含 detect 能力探测）、CapabilityUnsupportedError，ChatMessageRefreshMode、ChatMessagePatch（含 mergeDuplicate 合并语义）以及 MessageIndexTarget.resolveIndex 索引解析扩展函数。",
+      "constraints": [
+        "ScopeKey 严格校验各 VariableScopeKind 所需字段：MESSAGE 需 chatId+messageId+swipeId，CHAT 需 chatId，SCRIPT 需 scriptId，EXTENSION 需 extensionId，CHARACTER 需 characterId，PRESET 需 presetId",
+        "scopeId 仅 GLOBAL 作用域有效并规范化为 global",
+        "ChatMessagePatch.mergeDuplicate 在 overrideDuplicates=true 时新值覆盖旧值，否则保留既有值",
+        "MessageIndexTarget.resolveIndex 负数索引基于包含系统消息在内的完整消息数组解析",
+        "CapabilityManifest.detect 依据扩展命名空间与 html/script/iframe 特征判定 L0-L3 等级"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/RuntimeModels.kt",
+          "symbols": [
+            "VariableScopeKind",
+            "ScopeKey",
+            "MessageIndexTarget",
+            "VariableSnapshot",
+            "ExtensionDocumentSnapshot",
+            "VariableCommitResult",
+            "CapabilityLevel",
+            "CapabilityManifest",
+            "CapabilityUnsupportedError",
+            "ChatMessageRefreshMode",
+            "ChatMessagePatch",
+            "MessageIndexTarget.resolveIndex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-runtime-recoverable",
+      "name": "Recoverable Blob Store Models",
+      "kind": "component",
+      "summary": "可恢复 Blob 操作记录、提交状态与恢复汇总模型",
+      "description": "RecoverableStoreModels.kt 定义 BlobCommitState（PENDING/COMMITTED/ORPHANED）、BlobOperationRecord（operationId、sha256、version、状态与创建时间）及 RecoverySummary（committed/orphaned/pending 计数），供可恢复 Blob 存储层描述提交与崩溃恢复状态。",
+      "constraints": [
+        "BlobOperationRecord 记录 operationId、sha256、version、提交状态与创建时间",
+        "RecoverySummary 汇总 committed/orphaned/pending 计数"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/RecoverableStoreModels.kt",
+          "symbols": [
+            "BlobCommitState",
+            "BlobOperationRecord",
+            "RecoverySummary"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-runtime-bridge",
+      "to": "core-model-assets",
+      "label": "FrameRegistration/Envelope 引用 ChatId、MessageId 与 RawJsonDocument",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-runtime-bridge",
+      "to": "core-model-contracts",
+      "label": "桥接帧与消息处理以 DomainResult 表达结果",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-runtime-scope",
+      "to": "core-model-assets",
+      "label": "ScopeKey/VariableSnapshot/ChatMessagePatch 引用 ID、RawJsonDocument 与 ChatMessage",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-runtime-scope",
+      "to": "core-model-contracts",
+      "label": "CapabilityUnsupportedError 实现 DomainError 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-store",
+      "to": "core-model-runtime-recoverable",
+      "label": "可恢复 Blob 存储持久化并恢复 BlobOperationRecord 状态",
+      "direction": "oneway"
+    }
+  ]
+}

@@ -1,0 +1,349 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-facade-ai-gateway",
+      "name": "AI Gateway Facade",
+      "kind": "component",
+      "summary": "AiGatewayFacade 实现：暴露 AI 提供商/池/路由/请求日志 StateFlow，转发配置保存删除、模型发现诊断与生成计划解析。",
+      "description": "AiGatewayFacadeImpl 实现 AiGatewayFacade，将 providers、poolEntries、routingConfig、requestLogs 暴露为 StateFlow；save/deleteProvider、save/deletePoolEntry、updateRoutingConfig、listRequestLogs/clearRequestLogs 转发至 AiConfigRepository 与 RequestLogRepository；fetchModels/runDiagnostics 转发 LlmClient；resolvePlanSummary 调用 ModelConfigResolver.resolvePlan 并将成功结果转换为 GenerationPlanSummary，DomainResult.Err 原样透传。",
+      "constraints": [
+        "配置与密钥更新由仓储层串行化，Facade 不缓存可变副本",
+        "resolvePlan 返回的 DomainResult.Err 直接透传，不转换为成功摘要"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/AiGatewayFacadeImpl.kt",
+          "symbols": [
+            "AiGatewayFacadeImpl",
+            "AiGatewayFacadeImpl.resolvePlanSummary",
+            "AiGatewayFacadeImpl.fetchModels",
+            "AiGatewayFacadeImpl.runDiagnostics"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-attachment-ingest",
+      "name": "Attachment Ingest Service",
+      "kind": "service",
+      "summary": "附件准入服务：按 MIME/扩展名路由图片清洗、PDF 大小校验与文档文本提取，产出 PendingUserAttachment。",
+      "description": "AttachmentIngestService.prepareAttachment 对 image/* 或常见图片扩展名调用 ImageSanitizerPort.sanitize 并包装为 IMAGE 附件；PDF 读取上限 64 MiB 且校验非空后生成 PDF 附件；其余文档调用 DocumentExtractorPort.extract 生成 DOCUMENT_TEXT；保留 CancellationException 与 Error 传播，其余异常转为 Validation(attachment_prepare_failed)。",
+      "constraints": [
+        "PDF 附件上限 MAX_PDF_BYTES=64 MiB，空文件返回 invalid_pdf",
+        "仅通过 core-model 端口访问清洗与文档提取，不直接依赖 core-storage"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/AttachmentIngestService.kt",
+          "symbols": [
+            "AttachmentIngestService",
+            "AttachmentIngestService.prepareAttachment",
+            "AttachmentIngestService.MAX_PDF_BYTES"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-character",
+      "name": "Character Facade",
+      "kind": "component",
+      "summary": "CharacterFacade 实现：透传角色 CRUD、卡片导入导出、字段补丁与头像读写，并在事务中删除角色及设置引用。",
+      "description": "CharacterFacadeImpl 实现 CharacterFacade，将 characters、observeCharacter、listPage、getCharacter、createCharacter、importCard、exportCard、patchCharacter、getAvatarBytes、setAvatarBytes 委托 CharacterRepository；deleteCharacter 通过 AssetTransactionRunner.inTransaction 串联 repository.delete 与 settingsRepository.removeCharacterReferences，任一步失败即整体返回错误。",
+      "constraints": [
+        "删除角色与清理设置引用必须在同一事务中执行",
+        "事务中任一步返回 Err 时不得提交部分结果"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/CharacterFacadeImpl.kt",
+          "symbols": [
+            "CharacterFacadeImpl",
+            "CharacterFacadeImpl.deleteCharacter",
+            "CharacterFacadeImpl.importCard",
+            "CharacterFacadeImpl.exportCard"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-chat",
+      "name": "Chat Facade",
+      "kind": "component",
+      "summary": "聊天核心门面：会话生命周期、消息编辑/swipe/分支、群聊回合、提示词装配、流式 LLM 生成及记忆/图片钩子编排。",
+      "description": "ChatFacadeImpl 实现 ChatFacade，管理 sessions/activeSession/streamState/events；按 chatId 用 Mutex 串行化会话写入，用 activeMutex 与 AtomicReference 保证每会话仅一个活跃生成；sendUserMessage 校验 clientMessageId 幂等、附件大小与媒体存储，保存用户消息并异步启动 generate；generate 构建 PromptBuild（角色/Persona/世界书激活/宏/正则/预设/历史裁剪），调用 ModelConfigResolver.resolvePlan 与 LlmClient.stream，经 ReasoningParser 分离推理并应用 AI_OUTPUT/REASONING 正则，持久化助手消息后异步触发 memoryHook.onTurnCompleted 与 imageHook.onAssistantReply；支持 cancel/regenerate/swipe/deleteSwipe/editMessage/deleteMessage/forkBranch/triggerGroupTurn/bindSessionResources/renderMessagesForDisplay/previewPrompt；附件引用保存在消息 extra 中，删除消息/会话时清理未引用媒体。",
+      "constraints": [
+        "同一 chatId 同时仅允许一个活跃生成，冲突返回 Conflict(generation)",
+        "clientMessageId 幂等去重，重复请求返回已有消息 ID",
+        "媒体附件单文件上限 64 MiB，删除消息/会话后 best-effort 清理未引用附件",
+        "流式输出以约 25ms 节流发布；完成/失败/取消终态通过 AtomicReference CAS 保证只落一次"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/ChatFacadeImpl.kt",
+          "symbols": [
+            "ChatFacadeImpl",
+            "ChatFacadeImpl.sendUserMessage",
+            "ChatFacadeImpl.generate",
+            "ChatFacadeImpl.buildPrompt",
+            "ChatFacadeImpl.triggerGroupTurn",
+            "ChatFacadeImpl.renderMessagesForDisplay"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-group",
+      "name": "Group Facade",
+      "kind": "component",
+      "summary": "GroupFacade 实现：透传群组列表/查询/创建/补丁/成员设置/删除至 GroupRepository。",
+      "description": "GroupFacadeImpl 实现 GroupFacade，将 groups StateFlow 与 listGroups、getGroup、createGroup、patchGroup、setGroupMembers、deleteGroup 直接委托 GroupRepository；成员设置携带 baseRevision 供仓储做乐观并发校验。",
+      "constraints": [
+        "setGroupMembers 必须携带 baseRevision 并由仓储校验并发冲突"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/GroupFacadeImpl.kt",
+          "symbols": [
+            "GroupFacadeImpl",
+            "GroupFacadeImpl.setGroupMembers",
+            "GroupFacadeImpl.createGroup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-resource",
+      "name": "Resource Facade",
+      "kind": "component",
+      "summary": "ResourceFacade 实现：统一编排世界书、预设、全局正则、快捷回复集与 Persona 的仓储 CRUD，并在事务中删除世界书及清理设置引用。",
+      "description": "ResourceFacadeImpl 实现 ResourceFacade，暴露 worldbooks、presets、globalRegexScripts、quickReplySets、personas、activeWorldbookState、activePresetId 等 StateFlow；各资源的 list/get/create/import/export/patch/delete 委托对应 Repository；世界书全局启用、角色绑定、会话绑定与活跃预设写入 SettingsRepository；deleteWorldbook 在 AssetTransactionRunner.inTransaction 中执行删除并清理设置引用。",
+      "constraints": [
+        "删除世界书与清理设置引用必须在同一事务中执行",
+        "绑定与启用操作携带 baseRevision 进行乐观并发校验"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/ResourceFacadeImpl.kt",
+          "symbols": [
+            "ResourceFacadeImpl",
+            "ResourceFacadeImpl.deleteWorldbook",
+            "ResourceFacadeImpl.setCharacterWorldbookBindings",
+            "ResourceFacadeImpl.setChatWorldbookBindings"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-facade-speech",
+      "name": "Speech Facade",
+      "kind": "component",
+      "summary": "SpeechFacade 实现：TTS 配置保存/清理、预览与消息朗读切换、停止/按会话停止，并以代数令牌与串行停止保证抢占语义。",
+      "description": "SpeechFacadeImpl 实现 SpeechFacade，config 来自 SpeechConfigRepository；preview/toggleMessage 通过 supersede 递增 generation、取消旧 Job、异步串行调用 outputAdapter.stop()，再以 LAZY Job 启动 SYSTEM 引擎直接朗读或调用 SpeechClient.synthesize 后播放音频；playbackState 通过 StateFlow 反映 loading/playing/error；stopChat 仅在 activeChatId 匹配时停止；isCurrent/setState 在 gate 锁下校验代数，避免旧任务覆盖新状态。",
+      "constraints": [
+        "新一代播放必须等待上一代 stop 完成，stop 失败不得阻塞新一代启动",
+        "generation 令牌防止过期回调更新 playbackState",
+        "activeJob、activeChatId 与 playbackState 的更新受 gate 同步保护"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/SpeechFacadeImpl.kt",
+          "symbols": [
+            "SpeechFacadeImpl",
+            "SpeechFacadeImpl.supersede",
+            "SpeechFacadeImpl.launchPlayback",
+            "SpeechFacadeImpl.toggleMessage"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-facade-ai-gateway",
+      "to": "core-model-contracts",
+      "label": "AiGatewayFacade/AiConfigRepository/RequestLogRepository/ModelConfigResolver/LlmClient 端口与 DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-ai-gateway",
+      "to": "core-model-llm",
+      "label": "AiProviderConfig/AiPoolEntry/AiRoutingConfig/GenerationPlanSummary 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-ai-gateway",
+      "to": "core-llm-config",
+      "label": "AI 配置仓储与 ModelConfigResolver 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-ai-gateway",
+      "to": "core-llm-clients",
+      "label": "LlmClient 模型发现与诊断调用",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-attachment-ingest",
+      "to": "core-model-contracts",
+      "label": "ImageSanitizerPort/DocumentExtractorPort/DomainResult/DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-attachment-ingest",
+      "to": "core-model-assets",
+      "label": "BoundedByteSource 字节输入抽象",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-attachment-ingest",
+      "to": "core-model-llm",
+      "label": "PendingUserAttachment/AttachmentKind 媒体模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-attachment-ingest",
+      "to": "core-storage-media",
+      "label": "运行时注入 ImageSanitizerPort/DocumentExtractorPort 实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-character",
+      "to": "core-model-contracts",
+      "label": "CharacterFacade/CharacterRepository/SettingsRepository/AssetTransactionRunner",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-character",
+      "to": "core-model-assets",
+      "label": "CharacterSummary/CharacterDetail/FieldPatch/CardContainerFormat",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-character",
+      "to": "core-storage-repository",
+      "label": "JvmCharacterRepository/JvmAssetTransactionRunner 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-model-contracts",
+      "label": "ChatFacade/各 Repository/ModelConfigResolver/LlmClient/MediaAttachmentStore/ChatMemoryAtomicCoordinator 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-model-assets",
+      "label": "ChatSessionSnapshot/ChatMessage/CharacterDetail/RawJsonDocument 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-model-llm",
+      "label": "LlmMessage/LlmRequest/LlmStreamEvent/ChatGenPreferences/SamplingConfig/附件模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-engine-prompt",
+      "label": "PromptManager/OpenAiPresetParser/PromptConverters/MacroEngine/ReasoningParser",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-engine-text",
+      "label": "WorldInfoParser/WorldInfoEngine/RegexScriptParser/RegexEngine",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-engine-memory",
+      "label": "ChatMemoryHook 回合召回与蒸馏钩子",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-engine-image-group",
+      "label": "GroupChatActivator 与 ChatImageHook 图片规划钩子",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-llm-config",
+      "label": "ModelConfigResolver 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-llm-clients",
+      "label": "LlmClient 流式生成运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-storage-repository",
+      "label": "角色/世界书/预设/正则/Persona/群组/聊天/设置仓储实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-chat",
+      "to": "core-storage-media",
+      "label": "MediaAttachmentStore 媒体附件运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-group",
+      "to": "core-model-contracts",
+      "label": "GroupFacade/GroupRepository/DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-group",
+      "to": "core-model-assets",
+      "label": "GroupSummary/GroupDetail/FieldPatch 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-group",
+      "to": "core-storage-repository",
+      "label": "JvmGroupChatSettingsRepositories 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-resource",
+      "to": "core-model-contracts",
+      "label": "ResourceFacade/Worldbook/Preset/Regex/QuickReply/Persona/Settings Repository 与事务端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-resource",
+      "to": "core-model-assets",
+      "label": "世界书/预设/正则/快捷回复/Persona 摘要与详情模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-resource",
+      "to": "core-storage-repository",
+      "label": "资源仓储与事务运行器实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-speech",
+      "to": "core-model-contracts",
+      "label": "SpeechFacade/SpeechConfigRepository/SpeechClient/SpeechOutputAdapter 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-speech",
+      "to": "core-model-llm",
+      "label": "SpeechConfig/SpeechPlaybackState/SpeechAudioPayload/TtsEngineKind 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-speech",
+      "to": "core-llm-clients",
+      "label": "SpeechClient 语音合成运行时实现",
+      "direction": "oneway"
+    }
+  ]
+}

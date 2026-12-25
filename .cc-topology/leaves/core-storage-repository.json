@@ -1,0 +1,174 @@
+{
+  "parent": "core-storage-repository",
+  "nodes": [
+    {
+      "id": "core-storage-repository-support",
+      "name": "Repository Support",
+      "kind": "file",
+      "summary": "分页、乐观并发补丁应用与统一错误构造工具",
+      "description": "RepositorySupport.kt 提供 PageKey 与 paginate 分页（按 updatedAt+id 游标）、applyPatchAtCurrentRevision 乐观并发字段补丁应用，以及 notFound/conflict 领域错误构造，供各 JVM 仓储复用。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/RepositorySupport.kt",
+          "symbols": ["PageKey", "paginate", "applyPatchAtCurrentRevision", "notFound", "conflict"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-repository-transaction",
+      "name": "Asset Transaction Runner",
+      "kind": "class",
+      "summary": "跨仓储 Blob 批量事务协调器",
+      "description": "JvmAssetTransactionRunner 实现 AssetTransactionRunner，通过 Participant 在协程上下文中收集各仓储的待提交 Blob 变更，并在事务结束时以 RecoverableBlobStore 批量原子提交或回滚。",
+      "constraints": [
+        "同一事务内多个仓储的写入需合并为一次原子批量提交"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmAssetTransactionRunner.kt",
+          "symbols": ["JvmAssetTransactionRunner", "Participant"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-repository-character",
+      "name": "Character Repository",
+      "kind": "class",
+      "summary": "角色资产仓储：导入/导出、附件与头像、乐观并发更新",
+      "description": "JvmCharacterRepository 基于 RecoverableBlobStore 持久化角色资产，结合 CardCodecFacade 与 ZipSupport 完成角色卡导入导出、附件与头像存储、分页查询和乐观并发补丁更新；同时定义 CharacterCardCodecPort 与 FacadeCharacterCardCodec 适配编解码门面。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmCharacterRepository.kt",
+          "symbols": ["JvmCharacterRepository", "DecodedCharacterCard", "CharacterCardCodecPort", "FacadeCharacterCardCodec"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-repository-asset",
+      "name": "JSON Asset Repositories",
+      "kind": "class",
+      "summary": "世界书/预设/正则/快捷回复/人设等 JSON 资产仓储",
+      "description": "JvmAssetRepositories.kt 通过泛型 JvmJsonAssetRepository 与 RecoverableBlobStore 实现世界书、预设、正则、快捷回复与人设仓储，支持列表/详情、原始文档无损保存、乐观并发补丁更新与分页。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmAssetRepositories.kt",
+          "symbols": ["JvmWorldbookRepository", "JvmPresetRepository", "JvmRegexRepository", "JvmQuickReplyRepository", "JvmPersonaRepository"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-repository-chat",
+      "name": "Group, Chat & Settings Repositories",
+      "kind": "class",
+      "summary": "群组、聊天会话与全局设置仓储",
+      "description": "JvmGroupChatSettingsRepositories.kt 实现 JvmGroupRepository、JvmChatRepository 与 JvmSettingsRepository，持久化群组、聊天快照与设置原始文档，支持分页、消息预览生成、乐观并发更新并注册事务参与者。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmGroupChatSettingsRepositories.kt",
+          "symbols": ["JvmGroupRepository", "JvmChatRepository", "JvmSettingsRepository"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-repository-character",
+      "to": "core-storage-repository-support",
+      "label": "复用分页与补丁工具",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-asset",
+      "to": "core-storage-repository-support",
+      "label": "复用分页与补丁工具",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-chat",
+      "to": "core-storage-repository-support",
+      "label": "复用分页与补丁工具",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-character",
+      "to": "core-storage-repository-transaction",
+      "label": "注册事务参与者",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-asset",
+      "to": "core-storage-repository-transaction",
+      "label": "注册事务参与者",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-chat",
+      "to": "core-storage-repository-transaction",
+      "label": "注册事务参与者",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-character",
+      "to": "core-storage-codec",
+      "label": "卡片编解码与 ZIP 支持",
+      "description": "通过 CardCodecFacade 与 ZipSupport 完成角色卡导入导出",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-character",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-asset",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-chat",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-transaction",
+      "to": "core-storage-store",
+      "label": "批量原子提交",
+      "description": "通过 BlobBatchOperation 在 RecoverableBlobStore 上批量提交",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-support",
+      "to": "core-model-contracts",
+      "label": "领域错误与分页契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-transaction",
+      "to": "core-model-contracts",
+      "label": "事务契约",
+      "description": "实现 AssetTransactionRunner 接口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-character",
+      "to": "core-model-assets",
+      "label": "资产与补丁模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-asset",
+      "to": "core-model-assets",
+      "label": "资产与补丁模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-chat",
+      "to": "core-model-assets",
+      "label": "群聊/聊天/设置模型",
+      "direction": "oneway"
+    }
+  ]
+}

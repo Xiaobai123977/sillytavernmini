@@ -1,0 +1,145 @@
+{
+  "parent": "core-engine-image-group",
+  "nodes": [
+    {
+      "id": "core-engine-image-group-image-facade",
+      "name": "Image Generation Facade & Chat Hook",
+      "kind": "component",
+      "summary": "图片生成门面与聊天钩子：规划楼层配图、维护与回滚角色外观库、调用图片客户端生成并转码落盘、重写提示词、取消/删除及会话清理。",
+      "description": "ImageGenFacadeImpl 实现 ImageGenFacade 与 ChatImageHook，暴露 config/globalAppearances/floorImages StateFlow；onAssistantReply 在 autoPlanOnReply 开启时规划配图并在 autoGenerateImages 开启时异步生成；plan 合并全局与会话外观库构建规划提示词，调用 ModelConfigResolver 解析规划模型并通过 LlmClient 流式收集 JSON，解析 images/comic/changes，应用外观变更（保护 locked 条目并记录历史，上限 50），保存会话外观并按 maxImagesPerTurn 生成 QUEUED 的 FloorImageRecord；generate 取消同记录旧任务，构建 ImageGenRequest 调用 ImageGenClient.generate，可选转码 JPEG（4096px、16MiB、质量 90/82），写入 MediaAttachmentStore 后标记 READY 并记录元数据；另提供 regenerate/editAndRegenerate/rewritePrompt/cancel/deleteFloorImage/deleteChat/rollbackAppearance 及全局/会话外观读写方法。",
+      "constraints": [
+        "recordMutex 串行化楼层图片记录与外观写入；activeJobs 取消同一记录的旧生成任务",
+        "全局外观中未被会话覆盖的条目视为 locked，禁止 AI 修改",
+        "外观变更历史最多保留 HISTORY_CAP=50 条",
+        "自动规划/自动生成受 autoPlanOnReply 与 autoGenerateImages 控制，每轮最多 maxImagesPerTurn 张",
+        "转码失败回退原始字节，媒体删除失败忽略，不阻断主流程",
+        "取消生成时在 NonCancellable 上下文中将记录标记为 CANCELLED"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/image/ImageGenFacadeImpl.kt",
+          "symbols": [
+            "ImageGenFacadeImpl",
+            "ChatImageHook",
+            "ImageGenFacadeImpl.plan",
+            "ImageGenFacadeImpl.generate",
+            "ImageGenFacadeImpl.rewritePrompt",
+            "ImageGenFacadeImpl.rollbackAppearance",
+            "ImageGenFacadeImpl.applyAppearanceChanges"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-image-group-image-prompt-planner",
+      "name": "Image Prompt Planner",
+      "kind": "component",
+      "summary": "图片规划协议解析与模板工具：合并全局/会话外观库文本、渲染条件模板、解析规划 JSON 并执行 @角色名 标签兜底替换。",
+      "description": "ImagePromptPlanner.buildLibraryText 合并全局与会话外观条目，全局条目标记 locked=true 且优先，输出名称、锁定标记、原始或字段拼接描述及自然语言片段；renderTemplate 处理 {{#nl}}...{{/nl}} 与 {{^nl}}...{{/nl}} 条件块并替换 {{nl}}；parse 去除 <think> 块后优先尝试代码块内 JSON、再尝试全文，解析 images（tag/nl/negative/characters/size）、comic 原始 JSON 与 changes（name/fields 或 appearance/new），单条目解析失败跳过，无有效 JSON 返回 null；replaceCharacterFallback 将 @角色名 替换为对应标签。",
+      "constraints": [
+        "全局外观条目优先且标记 locked=true",
+        "解析优先代码块内 JSON，失败再尝试全文；单个条目解析失败跳过",
+        "模板条件块仅支持 {{#nl}} 与 {{^nl}}，{{nl}} 按开关替换"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/image/ImagePromptPlanner.kt",
+          "symbols": [
+            "ImagePromptPlanner",
+            "ImagePromptPlanner.PlannedImage",
+            "ImagePromptPlanner.AppearanceChange",
+            "ImagePromptPlanner.Plan",
+            "ImagePromptPlanner.buildLibraryText",
+            "ImagePromptPlanner.renderTemplate",
+            "ImagePromptPlanner.parse",
+            "ImagePromptPlanner.replaceCharacterFallback"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-image-group-group-chat-activator",
+      "name": "Group Chat Activator",
+      "kind": "component",
+      "summary": "群聊发言激活器：按 NATURAL/LIST/MANUAL/POOLED 策略选择发言成员，支持提及触发、活跃度概率、避免自回复与池化轮转。",
+      "description": "GroupChatActivator.select 过滤启用且未被禁用的成员，按策略选择：LIST 返回全部去重成员；MANUAL 仅在 autoMode 或 settings.autoMode 时随机选一人，否则返回空；POOLED 维护跨调用 spokenInPool 集合，非空输入或池耗尽时重置，避开当前上一位发言者并在全员发言后清空；NATURAL 默认排除上一位非用户/系统/旁白发言者（除非 allowSelfResponses），先按输入词与成员名做不区分大小写的词匹配触发，再按成员 talkativeness（默认 defaultTalkativeness）概率随机激活，无人激活时回退到活跃度>0 的成员或全体随机一人；resetPool 清空池状态。",
+      "constraints": [
+        "POOLED 状态跨调用保留，池耗尽或非空输入时重置",
+        "MANUAL 仅在 autoMode 或 settings.autoMode 为 true 时随机选择一名成员",
+        "NATURAL 默认排除上一位发言者（除非 allowSelfResponses），talkativeness 裁剪至 0..1",
+        "结果按出现顺序去重；无可用成员返回空列表",
+        "随机性来自注入的 Random，便于确定性测试"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/group/GroupChatActivator.kt",
+          "symbols": [
+            "GroupChatActivator",
+            "GroupChatActivator.select",
+            "GroupChatActivator.resetPool",
+            "GroupActivationStrategy",
+            "GroupMember",
+            "GroupMessage",
+            "GroupSettings"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-engine-image-group-image-prompt-planner",
+      "label": "外观库文本/模板渲染/规划 JSON 解析/@角色兜底替换",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-model-contracts",
+      "label": "ImageGenFacade/ImageGenRepository/ImageGenClient/ModelConfigResolver/LlmClient/MediaAttachmentStore/ImagePlatformTranscoder 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-model-llm",
+      "label": "ImageGenConfig/FloorImageRecord/CharAppearanceEntry/ComicLayout 与 LlmRequest/LlmStreamEvent",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-llm-config",
+      "label": "ModelConfigResolver 运行时解析规划模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-llm-clients",
+      "label": "LlmClient/ImageGenClient 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-image-group-image-facade",
+      "to": "core-storage-media",
+      "label": "ImageGenRepository/MediaAttachmentStore 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade",
+      "to": "core-engine-image-group-image-facade",
+      "label": "ChatFacadeImpl 通过 ChatImageHook 触发回复后规划与会话删除清理",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade",
+      "to": "core-engine-image-group-group-chat-activator",
+      "label": "ChatFacadeImpl.triggerGroupTurn 调用 select 选择群成员发言",
+      "direction": "oneway"
+    },
+    {
+      "from": "external",
+      "to": "core-engine-image-group-group-chat-activator",
+      "label": "调用方注入 Random 随机源（默认 Random.Default）",
+      "direction": "oneway"
+    }
+  ]
+}

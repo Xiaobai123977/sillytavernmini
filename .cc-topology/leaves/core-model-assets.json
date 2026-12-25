@@ -1,0 +1,239 @@
+{
+  "parent": "core-model-assets",
+  "nodes": [
+    {
+      "id": "core-model-assets-cards",
+      "name": "Asset & Chat Domain Models",
+      "kind": "component",
+      "summary": "角色/世界书/预设/正则/快捷回复/人设/群组/聊天会话等资产摘要与详情模型",
+      "description": "AssetModels.kt 定义卡片容器与规范版本、预设类型、群组激活策略、导入警告与结果，以及 CharacterSummary/CharacterDetail、WorldbookSummary/WorldbookDetail、ActiveWorldbookState、PresetSummary/PresetDetail、RegexScriptSummary/RegexScriptDetail、QuickReplySetSummary/QuickReplySetDetail、PersonaSummary/PersonaDetail、GroupSummary/GroupDetail、ChatSessionSummary、ChatMessage、ChatSessionSnapshot、SettingsSnapshot 等不可变模型。",
+      "constraints": [
+        "ChatMessage 要求 swipes 非空时 activeSwipeIndex 位于 swipes 索引范围内，swipes 为空时 activeSwipeIndex 必须为 0",
+        "ChatMessage.swipesData/swipesInfo 按 swipes 数量对齐并以 RawJsonDocument.empty() 补齐",
+        "ChatMessage.withoutSwipe 禁止删除最后一个 swipe，越界返回 Validation 错误",
+        "所有集合字段通过 freezeList/freezeSet/freezeMap 冻结为不可变"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/AssetModels.kt",
+          "symbols": [
+            "CardContainerFormat",
+            "CardSpecVersion",
+            "PresetKind",
+            "GroupActivationStrategy",
+            "ImportWarning",
+            "CardImportResult",
+            "CharacterSummary",
+            "CharacterDetail",
+            "WorldbookSummary",
+            "WorldbookDetail",
+            "ActiveWorldbookState",
+            "PresetSummary",
+            "PresetDetail",
+            "RegexScriptSummary",
+            "RegexScriptDetail",
+            "QuickReplySetSummary",
+            "QuickReplySetDetail",
+            "PersonaSummary",
+            "PersonaDetail",
+            "GroupSummary",
+            "GroupDetail",
+            "ChatSessionSummary",
+            "ChatMessage",
+            "ChatSessionSnapshot",
+            "SettingsSnapshot"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-backup",
+      "name": "Backup Models",
+      "kind": "component",
+      "summary": "备份导出选项、恢复模式与恢复报告模型",
+      "description": "BackupModels.kt 定义 BackupExportOptions（默认不含密钥）、BackupRestoreMode（OVERWRITE/MERGE）与 BackupReport（恢复/跳过 key 数、blob 数、恢复配置列表、是否包含密钥及警告）。",
+      "constraints": [
+        "BackupExportOptions.includeSecrets 默认为 false",
+        "BackupReport 记录 restoredKeys/skippedKeys/blobsCount 与 restoredConfigs、warnings"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/BackupModels.kt",
+          "symbols": [
+            "BackupExportOptions",
+            "BackupRestoreMode",
+            "BackupReport"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-byteio",
+      "name": "Byte IO Abstractions",
+      "kind": "component",
+      "summary": "字节源/有界字节源/字节汇抽象与内存实现",
+      "description": "ByteIo.kt 定义 ByteSource、BoundedByteSource、ByteSink 异步字节 IO 接口，以及防御性拷贝的 ByteArraySource 与 InMemoryByteSink 实现，用于卡片导入导出与流式读写边界。",
+      "constraints": [
+        "BoundedByteSource.readUpTo 超出上限时返回 null 且不超额缓冲",
+        "ByteArraySource 与 InMemoryByteSink 均做防御性字节拷贝"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/ByteIo.kt",
+          "symbols": [
+            "ByteSource",
+            "BoundedByteSource",
+            "ByteSink",
+            "ByteArraySource",
+            "InMemoryByteSink"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-fieldpatch",
+      "name": "Field Patch & Revisioned Document",
+      "kind": "component",
+      "summary": "字段级补丁操作、期望值校验与 RevisionedDocument 应用",
+      "description": "FieldPatch.kt 定义 PatchExpected（Absent/Present）、PatchValue（Set/Remove）、FieldPatchOp、FieldPatch 与 RevisionedDocument，并提供 FieldPatch.applyTo 在乐观并发 revision 基础上校验路径期望并生成 revision+1 的新文档。",
+      "constraints": [
+        "FieldPatchOp.path 必须非空且被冻结",
+        "FieldPatch 不允许相同路径或祖先-后代路径并存的多个操作",
+        "applyTo 在 baseRevision 大于当前 revision 时返回 Conflict；任一期望不匹配返回 Conflict 且不修改文档",
+        "应用成功返回 revision+1 的新 RevisionedDocument"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/FieldPatch.kt",
+          "symbols": [
+            "PatchExpected",
+            "PatchValue",
+            "FieldPatchOp",
+            "FieldPatch",
+            "RevisionedDocument",
+            "FieldPatch.applyTo"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-freeze",
+      "name": "Immutable Collection Helpers",
+      "kind": "component",
+      "summary": "列表/集合/映射的不可变冻结工具函数",
+      "description": "Freeze.kt 提供内部工具 freezeList、freezeSet、freezeMap，将输入复制并包装为不可变视图，保证所有领域模型对外暴露的集合不可修改且保留迭代顺序。",
+      "constraints": [
+        "返回的不可变视图保留输入迭代顺序（LinkedHashSet/LinkedHashMap）",
+        "freezeList 复制输入列表，避免外部持有可变引用"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/Freeze.kt",
+          "symbols": [
+            "freezeList",
+            "freezeSet",
+            "freezeMap"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-ids",
+      "name": "Domain Identifier Value Classes",
+      "kind": "component",
+      "summary": "角色/世界书/预设/会话/消息/提供商等内联值类 ID",
+      "description": "Ids.kt 定义 @JvmInline value class 形式的强类型标识符：CharacterId、WorldbookId、PresetId、RegexScriptId、QuickReplySetId、PersonaId、GroupId、ChatId、MessageId、ProviderId、PoolEntryId，构造时统一校验合法性。",
+      "constraints": [
+        "所有 ID 要求非空、长度不超过 128、不含斜杠、反斜杠与 .."
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/Ids.kt",
+          "symbols": [
+            "CharacterId",
+            "WorldbookId",
+            "PresetId",
+            "RegexScriptId",
+            "QuickReplySetId",
+            "PersonaId",
+            "GroupId",
+            "ChatId",
+            "MessageId",
+            "ProviderId",
+            "PoolEntryId"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-assets-rawjson",
+      "name": "Raw JSON Document",
+      "kind": "component",
+      "summary": "无损不可变原始 JSON 文档、规范化比较与路径补丁",
+      "description": "RawJsonDocument.kt 定义包装 JsonElement 的不可变原始文档，构造时深冻结 JSON，支持 canonicalEquals 规范化比较与 patchAt 按路径 Set/Remove 补丁，作为资产与消息元数据的无损载体。",
+      "constraints": [
+        "RawJsonDocument 构造即深冻结 JsonElement，实例不可变",
+        "canonicalEquals 对数值使用 BigDecimal 比较，忽略对象键顺序但保留数组顺序",
+        "patchAt 空路径返回 Validation(empty_path)，根或父节点非对象返回 Validation(path_type_mismatch)"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/RawJsonDocument.kt",
+          "symbols": [
+            "RawJsonDocument"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-assets-cards",
+      "to": "core-model-assets-rawjson",
+      "label": "详情模型持有 RawJsonDocument 原始文档与消息元数据",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-cards",
+      "to": "core-model-assets-ids",
+      "label": "使用强类型 ID 标识角色/世界书/会话/消息等",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-cards",
+      "to": "core-model-assets-freeze",
+      "label": "构造不可变集合字段",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-cards",
+      "to": "core-model-contracts",
+      "label": "ChatMessage.withoutSwipe 返回 DomainResult/DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-fieldpatch",
+      "to": "core-model-assets-rawjson",
+      "label": "补丁期望值与应用结果基于 RawJsonDocument",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-fieldpatch",
+      "to": "core-model-assets-freeze",
+      "label": "冻结 path 与 ops 列表",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-fieldpatch",
+      "to": "core-model-contracts",
+      "label": "applyTo 返回 DomainResult 并产生 Conflict/Validation 错误",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-rawjson",
+      "to": "core-model-contracts",
+      "label": "patchAt 返回 DomainResult 与 DomainError.Validation",
+      "direction": "oneway"
+    }
+  ]
+}

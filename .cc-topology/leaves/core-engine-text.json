@@ -1,0 +1,173 @@
+{
+  "parent": "core-engine-text",
+  "nodes": [
+    {
+      "id": "core-engine-text-worldinfo-parser",
+      "name": "World Info Parser",
+      "kind": "component",
+      "summary": "世界书解析器：兼容独立世界书与 V2/V3 角色卡 character_book，归一化条目字段并保留原始 JSON。",
+      "description": "WorldInfoParser.parse 读取 RawJsonDocument 根对象，优先解析顶层 entries，否则解析 character_book.entries；parseEntries 支持对象映射与数组两种条目容器，并通过 pick 同时兼容顶层字段与 extensions 内字段（camelCase/snake_case 双写）；解析 key/keysecondary、constant/selective/selectiveLogic、order、position、depth、role、disabled、probability、递归/定时/分组/匹配范围与触发器等全部 SillyTavern 世界书字段；WorldInfoPosition.parse 将数字与多种字符串别名归一化为枚举；每条条目保留原始 JsonObject 与 source。",
+      "constraints": [
+        "字段缺失时采用 SillyTavern 兼容默认值（position=BEFORE_CHAR、depth=4、role=system、probability=100）",
+        "disabled 优先读取 disable，其次读取 enabled 取反",
+        "delayUntilRecursion 同时接受布尔值（true 映射为 1）与整数值",
+        "每条 WorldInfoEntry 保留 raw JsonObject 以支持无损回写"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoParser.kt",
+          "symbols": [
+            "WorldInfoParser",
+            "WorldInfoParser.parse",
+            "WorldInfoEntry",
+            "WorldInfoPosition",
+            "WorldInfoPosition.parse"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-worldinfo-engine",
+      "name": "World Info Engine",
+      "kind": "component",
+      "summary": "世界书激活引擎：按扫描深度、关键词/次关键词、递归、分组、概率、token 预算与定时状态确定性激活条目并分桶。",
+      "description": "WorldInfoEngine.activate 按 order 降序排序条目，循环执行多轮激活：每轮根据 scanDepth 与可选附加文本（Persona/角色描述、性格、场景、作者注释等）构建扫描缓冲，过滤已激活、禁用、延迟、冷却、递归排除及延迟递归条目；WorldInfoBuffer 匹配主关键词并按 selectiveLogic 校验次关键词；支持 minActivations 深度递增、delayUntilRecursion 分层、递归扫描缓冲、分组互斥（组内计分或权重随机/groupOverride 优先）、概率失败记忆、token 预算与 ignoreBudget；最终经 applyTimedEffects 维护 sticky/cooldown/delay 状态，并由 makeBuckets 按位置输出 beforeChar/afterChar/AN/EM/atDepth/outlets 分桶。",
+      "constraints": [
+        "maxRecursionSteps<=0 时最多执行 100 轮",
+        "已激活条目不会重复激活；概率失败条目在同次调用内不再重试",
+        "预算耗尽时忽略 ignoreBudget 的条目仍可激活",
+        "sticky 条目在到期前不检查冷却与递归排除",
+        "TimedState 需由调用方跨轮持久化以保持 sticky/cooldown/delay 语义"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngine.kt",
+          "symbols": [
+            "WorldInfoEngine",
+            "WorldInfoEngine.activate",
+            "WorldInfoEngine.filterGroups",
+            "WorldInfoEngine.applyTimedEffects",
+            "WorldInfoActivationRequest",
+            "WorldInfoSettings",
+            "WorldInfoResult",
+            "WorldInfoBuckets",
+            "WorldInfoTimedState"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-worldinfo-buffer",
+      "name": "World Info Buffer",
+      "kind": "component",
+      "summary": "世界书扫描缓冲：对扫描文本执行字面量或 /pattern/flags 正则关键词匹配，支持大小写与整词边界。",
+      "description": "WorldInfoBuffer.matches 判断关键词是否为 /pattern/flags 正则字面量，是则通过 JsRegexTranslator 转换后用 Regex 匹配；否则按条目级或全局大小写设置做包含匹配；整词匹配时对不含空白的词使用非 ASCII 字母数字下划线边界正则（模拟上游 JS \\W 语义，CJK 视为边界）；matchingKeyCount 统计关键词列表命中数量。",
+      "constraints": [
+        "正则关键词仅接受 gimsuyd 标志，非法模式匹配失败返回 false 而不抛异常",
+        "整词边界仅以 [A-Za-z0-9_] 为词字符，CJK 字符按边界处理",
+        "含空白的关键词在整词模式下退化为普通包含匹配"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoBuffer.kt",
+          "symbols": [
+            "WorldInfoBuffer",
+            "WorldInfoBuffer.matches",
+            "WorldInfoBuffer.matchingKeyCount"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-regex-engine",
+      "name": "Regex Engine",
+      "kind": "component",
+      "summary": "SillyTavern 正则引擎：解析全局与角色卡内置正则脚本，编译 JS 风格 /pattern/flags 并执行替换、宏替换与四象限过滤。",
+      "description": "RegexScriptParser.parseGlobal/parseCard/parseArray 解析 regex/regex_scripts 数组与 data.extensions.regex_scripts，读取 findRegex、replaceString、trimStrings、placement、disabled、markdownOnly、promptOnly、runOnEdit、substituteRegex、minDepth/maxDepth；RegexEngine.compile 解析 /pattern/flags 并通过 JsRegexTranslator 翻译后编译；run 支持 NONE/RAW/ESCAPED 三种宏替换模式（ESCAPED 对宏结果做正则特殊字符转义），替换串支持 {{match}}、$n 与 $<name> 命名组并应用 trimStrings 与 characterOverride；apply 按 markdownOnly/promptOnly 四象限、runOnEdit 与深度范围过滤并按 placement 顺序执行。",
+      "constraints": [
+        "无 g 标志时仅替换首个匹配，后续匹配保持原样",
+        "isEdit=true 时仅执行 runOnEdit 脚本",
+        "minDepth>= -1 且 depth<minDepth 时跳过；maxDepth>=0 且 depth>maxDepth 时跳过",
+        "非法或空正则编译失败时 run 返回原输入而不抛出"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/regex/RegexEngine.kt",
+          "symbols": [
+            "RegexEngine",
+            "RegexEngine.compile",
+            "RegexEngine.run",
+            "RegexEngine.apply",
+            "RegexScriptParser",
+            "RegexScriptParser.parseGlobal",
+            "RegexScriptParser.parseCard",
+            "RegexScript",
+            "RegexApplyOptions",
+            "RegexPlacement",
+            "RegexSubstitution"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-js-regex-translator",
+      "name": "JS Regex Translator",
+      "kind": "component",
+      "summary": "JS 正则到 Android ICU 正则的兼容转换器：转义字符类外未转义的 }、] 与非量词 {，保留量词与 Unicode 属性转义。",
+      "description": "JsRegexTranslator.toAndroidIcuPattern 扫描模式字符串，跟踪字符类内外状态与反斜杠转义；在字符类外将裸露的 ] 与 } 转义为 \\] 与 \\}，对 { 调用 quantifierEndIndex 判断是否为 {n}/{n,}/{n,m} 量词，是则原样保留否则转义为 \\{；对 \\p{...}、\\P{...}、\\u{...}、\\x{...}、\\N{...} 等花括号转义整体跳过不修改。",
+      "constraints": [
+        "字符类内部不转换（除跟踪 ] 结束字符类外）",
+        "量词仅识别纯数字及可选逗号形式，其它 { 一律转义",
+        "Unicode 属性/码点花括号转义整体保留"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/regex/JsRegexTranslator.kt",
+          "symbols": [
+            "JsRegexTranslator",
+            "JsRegexTranslator.toAndroidIcuPattern",
+            "JsRegexTranslator.quantifierEndIndex"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-text-worldinfo-engine",
+      "to": "core-engine-text-worldinfo-buffer",
+      "label": "构建扫描缓冲并匹配关键词/次关键词",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-worldinfo-buffer",
+      "to": "core-engine-text-js-regex-translator",
+      "label": "正则关键词通过 toAndroidIcuPattern 转换",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-regex-engine",
+      "to": "core-engine-text-js-regex-translator",
+      "label": "编译前翻译 JS 正则模式",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-worldinfo-parser",
+      "to": "core-model-assets",
+      "label": "读取 RawJsonDocument 原始 JSON 文档",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-regex-engine",
+      "to": "core-model-assets",
+      "label": "解析 RawJsonDocument 中的正则脚本配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-worldinfo-engine",
+      "to": "external",
+      "label": "可注入随机源与 TokenCounter 用于概率与预算控制",
+      "direction": "oneway"
+    }
+  ]
+}

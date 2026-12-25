@@ -1,0 +1,339 @@
+{
+  "parent": "app-di",
+  "nodes": [
+    {
+      "id": "app-di-container",
+      "name": "StminiAppContainer",
+      "kind": "container",
+      "summary": "应用组合根：集中装配仓储、LLM 客户端、Facade、记忆、扩展运行时与 WebView 运行时。",
+      "description": "StminiAppContainer 是显式依赖注入容器，按文件目录初始化 RecoverableBlobStore、各 JVM 仓储与事务运行器、持久化配置/密钥/模型目录缓存、媒体与图片处理、OkHttp LLM/Embedding/ImageGen/Speech 客户端、各领域 Facade、记忆与向量索引、TavernHelper/XiaobaiX/Extension 运行时、STscript 执行器、WebView 宿主协调器及 ZIP 备份服务；同时提供偏好 StateFlow、字体导入删除、模型缓存与备份导出恢复。",
+      "constraints": [
+        "构造参数支持测试覆盖 modelConfigResolver/llmClient/secretStore/blobStore/aiConfigRepository/speechConfigRepository",
+        "close() 取消 catalogScope 并释放 speechOutput",
+        "备份恢复后通过 onRestored 重新加载各仓储与偏好状态",
+        "字体导入仅支持 .ttf/.otf 且不超过 32 MiB"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/StminiAppContainer.kt",
+          "symbols": [
+            "StminiAppContainer",
+            "EmbeddingSelection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-di-bootstrap",
+      "name": "AppBootstrapHolder",
+      "kind": "bootstrap",
+      "summary": "应用启动引导状态机：恢复持久化存储后构建容器，并暴露 Loading/Ready/Failed 状态。",
+      "description": "AppBootstrapHolder 在 IO 协程中执行一次性初始化：创建并恢复 RecoverableBlobStore、PlainFileSecretStore、PersistentAiConfigRepository、PersistentSpeechConfigRepository，恢复扩展设置后构造 StminiAppContainer，并通过 StateFlow 暴露 AppBootstrapState。",
+      "constraints": [
+        "initializeOnce 幂等且仅执行一次",
+        "blob.recoverOnStartup 与配置 recoverOnStartup 在容器构造前完成",
+        "CancellationException 与 Error 直接抛出，其余异常转为 Failed 状态"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/AppBootstrapHolder.kt",
+          "symbols": [
+            "AppBootstrapHolder",
+            "AppBootstrapState"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-di-memory-distiller",
+      "name": "AppMemoryDistiller",
+      "kind": "service",
+      "summary": "LLM 驱动的聊天记忆蒸馏与压缩服务，连接 MemoryGardener、RecallCoordinator 与 MemoryStore。",
+      "description": "AppMemoryDistiller 读取聊天记忆配置与检查点，校验默认模型 PlanStatus.READY，构造蒸馏提示词并流式调用 LlmClient，校验聊天 revision 后通过 RecallCoordinator.distillAndCommit 提交原子记忆与检查点；支持自动蒸馏间隔与显式压缩报告。",
+      "constraints": [
+        "仅当 profile.distillationEnabled 时执行蒸馏",
+        "默认模型未 READY 返回 memory_model_unavailable",
+        "提交前校验聊天 revision，变化时返回 Conflict",
+        "显式 through 消息不存在返回 NotFound，旧检查点消息消失返回 Conflict"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/AppMemoryDistiller.kt",
+          "symbols": [
+            "AppMemoryDistiller"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-di-stscript-host-bridge",
+      "name": "AppStscriptHostBridge",
+      "kind": "bridge",
+      "summary": "STscript 宿主桥：将依赖宿主的斜杠命令路由到聊天/角色/资源/群组/扩展 Facade。",
+      "description": "AppStscriptHostBridge 实现 StscriptHostBridge.execute，处理 abort/stop、send、sys、instruct*、char-*、delchat、getchatname、context、closechat、member-*、regenerate/continue 等命令，并将结果封装为 ScriptExecutionResult；未绑定命令返回 CapabilityUnsupportedError。",
+      "constraints": [
+        "send/regenerate/closechat 等命令需要活动会话",
+        "群组命令要求活动会话绑定 groupId",
+        "未实现命令返回 stscript_command_unimplemented 或 capability_unsupported"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/AppStscriptHostBridge.kt",
+          "symbols": [
+            "AppStscriptHostBridge"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-di-inmemory-secret-store",
+      "name": "InMemorySecretStore",
+      "kind": "store",
+      "summary": "内存 SecretStore 兜底实现，用于未接入持久化密钥存储时的默认容器。",
+      "description": "InMemorySecretStore 使用 ConcurrentHashMap 保存 SecretMaterial，支持 get/put/delete/has，put 要求 ref 非空；进程退出后数据丢失。",
+      "constraints": [
+        "ref 不得为空白",
+        "仅内存保存，不提供持久化或加密"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/InMemorySecretStore.kt",
+          "symbols": [
+            "InMemorySecretStore"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-di-runtime-epoch-coordinator",
+      "name": "RuntimeEpochCoordinator",
+      "kind": "coordinator",
+      "summary": "运行时 epoch 撤销协调器：按固定顺序撤销桥接、作用域变量、扩展文档、上下文桥与清理钩子。",
+      "description": "RuntimeEpochCoordinator 聚合 WebViewBridgeImpl、ScopedVariableRepositoryImpl、ExtensionDocumentStoreImpl、XiaobaiContextBridge 及可选清理钩子；revokeEpoch 先校验 epoch 可解析为 Long，再依次调用各组件 revokeEpoch 并执行注册的清理钩子。",
+      "constraints": [
+        "epoch 必须为数字字符串，否则抛出 IllegalArgumentException",
+        "撤销顺序固定：bridge -> scopedVariables -> extensionDocuments -> contextBridge -> cleanup hooks"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/RuntimeEpochCoordinator.kt",
+          "symbols": [
+            "RuntimeEpochCoordinator"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-di-bootstrap",
+      "to": "app-di-container",
+      "label": "构建 StminiAppContainer 并注入持久化适配器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-bootstrap",
+      "to": "app-platform",
+      "label": "使用 PlainFileSecretStore、PersistentAiConfigRepository、PersistentSpeechConfigRepository 与 AtomicJsonFile",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-bootstrap",
+      "to": "core-storage-store",
+      "label": "创建并恢复 RecoverableBlobStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-bootstrap",
+      "to": "core-model-contracts",
+      "label": "使用 Clock 与 DomainResult 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-platform",
+      "label": "装配 SAF、图片转码、TTS、配置仓储与模型目录缓存",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-webview",
+      "label": "创建 WebViewHostCoordinator、StminiWebViewHost 与 NativeFrameSession 运行时",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-di-memory-distiller",
+      "label": "注入 AppMemoryDistiller 作为记忆蒸馏/压缩实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-di-stscript-host-bridge",
+      "label": "创建 AppStscriptHostBridge 并注入 StscriptExecutor",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-di-runtime-epoch-coordinator",
+      "label": "创建 RuntimeEpochCoordinator 并注入 WebViewHostCoordinator",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "app-di-inmemory-secret-store",
+      "label": "默认 SecretStore 兜底实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-engine-facade",
+      "label": "装配 Character/Resource/Group/Chat/AiGateway/Speech 等 Facade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-engine-memory",
+      "label": "装配 MemoryFacadeImpl、RecallCoordinator 与 MemoryGardener",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-engine-image-group",
+      "label": "装配 ImageGenFacadeImpl",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-engine-stscript",
+      "label": "创建 StscriptExecutor 与 StscriptSlashBridge",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-storage-repository",
+      "label": "创建各 JVM 仓储与资产事务运行器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-storage-store",
+      "label": "创建 RecoverableBlobStore 与 RecoverableRuntimeStatePersistence",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-storage-media",
+      "label": "创建 JvmMediaAttachmentStore、JvmImageSanitizer 与 JvmOfficeDocumentExtractor",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-storage-memory",
+      "label": "创建 JvmMemoryStore、JvmDerivedVectorIndex 与 JvmChatMemoryAtomicCoordinator",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-storage-backup",
+      "label": "创建 ZipBackupService 支持备份导出与恢复",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-llm-clients",
+      "label": "创建 OkHttpLlmClient、OkHttpEmbeddingClient、OkHttpImageGenClient 与 OkHttpSpeechClient",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-llm-catalog",
+      "label": "创建 ModelCatalogRegistry 并刷新模型目录缓存",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-llm-config",
+      "label": "创建 ModelConfigResolverImpl 与 JvmAiConfigRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-runtime-bridge",
+      "label": "创建 WebViewBridgeImpl 并绑定桥接处理器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-runtime-tavernhelper",
+      "label": "创建 TavernHelperRouter 与变量/消息/世界书/脚本树服务",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-runtime-xiaobaix",
+      "label": "创建 XiaobaiXRouter、XiaobaiStateService、ContextBridge 等",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-container",
+      "to": "core-runtime-extension",
+      "label": "创建 ExtensionFacadeImpl、审批/文档存储与作用域变量仓储",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-memory-distiller",
+      "to": "core-engine-memory",
+      "label": "调用 MemoryGardener、RecallCoordinator 与 MemoryStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-memory-distiller",
+      "to": "core-model-memory",
+      "label": "使用 MemoryCheckpoint/RecallProfile/RecallAtom 等记忆模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-memory-distiller",
+      "to": "core-model-llm",
+      "label": "使用 LlmClient、ModelConfigResolver 与 LlmRequest 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-stscript-host-bridge",
+      "to": "core-engine-stscript",
+      "label": "实现 StscriptHostBridge 并使用 StscriptCommandNames",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-stscript-host-bridge",
+      "to": "core-engine-facade",
+      "label": "通过各领域 Facade 执行宿主命令",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-inmemory-secret-store",
+      "to": "core-model-contracts",
+      "label": "实现 SecretStore 并保存 SecretMaterial",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-runtime-epoch-coordinator",
+      "to": "core-runtime-bridge",
+      "label": "撤销 WebViewBridgeImpl epoch",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-runtime-epoch-coordinator",
+      "to": "core-runtime-extension",
+      "label": "撤销 ScopedVariableRepositoryImpl 与 ExtensionDocumentStoreImpl epoch",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-di-runtime-epoch-coordinator",
+      "to": "core-runtime-xiaobaix",
+      "label": "撤销 XiaobaiContextBridge epoch",
+      "direction": "oneway"
+    }
+  ]
+}

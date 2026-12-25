@@ -1,0 +1,200 @@
+{
+  "parent": "core-engine-memory",
+  "nodes": [
+    {
+      "id": "core-engine-memory-facade",
+      "name": "Memory Facade & Chat Hook",
+      "kind": "component",
+      "summary": "记忆门面与聊天钩子：记忆列表/删除、召回预览、压缩与蒸馏触发、记忆配置补丁、RecallAtom/Profile/Checkpoint 管理，以及聊天回合召回与完成钩子。",
+      "description": "MemoryFacadeImpl 实现 MemoryFacade 与 ChatMemoryHook，维护 MemoryCenterSnapshot StateFlow；listMemories 按 scopeId 解码作用域并分页映射为 MemoryEntrySummary，同时更新 summary.totalEntries；previewRecall/recallContext 委托 RecallCoordinator.recallForTurn 并将命中格式化为短句列表；triggerCompaction/distillMemories 分别调用注入的 compactor/distiller 回调，缺失时返回 Validation 错误；deleteMemory 读取原子后以 atom.version 作为期望版本删除；updateMemoryConfig 将 FieldPatch 应用到内存配置 JSON 并同步 embeddingEnabled；listRecallAtoms/saveRecallAtom/deleteRecallAtom/getRecallProfile/saveRecallProfile/getMemoryCheckpoint 透传 MemoryStore，保存或删除成功后刷新摘要；onTurnCompleted 调用 turnDistiller 并在非取消异常时返回 IntegrityFailed。",
+      "constraints": [
+        "compactor/distiller/turnDistiller 未注入时分别返回 Validation 错误或 Ok(Unit)",
+        "onTurnCompleted 仅透传 CancellationException，其余异常包装为 IntegrityFailed(memory_distillation_failed)",
+        "deleteMemory 使用读取到的 atom.version 作为期望版本",
+        "updateMemoryConfig 仅更新内存 StateFlow 快照，不直接持久化"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/MemoryFacadeImpl.kt",
+          "symbols": [
+            "MemoryFacadeImpl",
+            "ChatMemoryHook",
+            "MemoryFacadeImpl.previewRecall",
+            "MemoryFacadeImpl.recallContext",
+            "MemoryFacadeImpl.onTurnCompleted",
+            "MemoryFacadeImpl.distillMemories",
+            "MemoryFacadeImpl.updateMemoryConfig"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-memory-gardener",
+      "name": "Memory Gardener",
+      "kind": "component",
+      "summary": "记忆园丁：构建蒸馏提示词，解析 LLM 返回的 JSON 为 profile/原子变更计划，并生成带乐观版本校验的提交闭包。",
+      "description": "MemoryGardener.buildPrompt 输出角色/全局 scope、当前 core、容量余量、可写卡片 JSON（排除 locked 原子）、变更格式与约束说明及对话转录；parse 截取首个 { 到最后一个 } 的 JSON，校验 atoms 数组，合并 existingAtoms 与 globalAtoms 并按 id 去重，跳过 locked 原子与非法 scope 变更，处理 delete、kind、text、triggers、alwaysOn 及新增容量限制，生成递增版本的 RecallProfile 与可选 globalProfile，最终返回 Distillation（含 upsertAtoms/deleteAtomIds/global 变更与 prompt）；commit 返回 suspend 闭包，调用 MemoryStore.commitDistillation 并携带期望版本与快照。",
+      "constraints": [
+        "locked 原子禁止修改或删除",
+        "仅允许修改目标 scope 或（allowGlobal 时）global scope 的原子，且不得跨 scope 移动既有原子",
+        "新增原子受角色/全局容量限制，超限时跳过",
+        "同一 id 在单次响应中仅处理首个变更",
+        "解析失败返回 Validation(invalid_distillation)"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/MemoryGardener.kt",
+          "symbols": [
+            "MemoryGardener",
+            "MemoryGardener.Distillation",
+            "MemoryGardener.buildPrompt",
+            "MemoryGardener.parse",
+            "MemoryGardener.commit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-memory-recall-coordinator",
+      "name": "Recall Coordinator",
+      "kind": "component",
+      "summary": "召回协调器：合并角色与全局原子，结合嵌入与派生向量索引执行混合召回，并编排蒸馏提交、向量索引增量更新与重建。",
+      "description": "RecallCoordinator.recallForTurn 在空查询或 topK<=0 时返回空列表，读取角色原子与可选全局原子；当 embeddings、vectorIndex 与模型标识齐备时嵌入查询并检索角色/全局向量（topK*4），结果汇入 vectorScores，异常时静默回退词法；随后调用 RecallScorer.rank 并映射为 MemoryRecallHit。distillAndCommit 要求 gardener 可用，读取或初始化 profile 与原子、全局 profile 与原子，调用 gardener.parse 后通过 store.commitDistillation 原子提交，提交失败返回 IntegrityFailed(memory_commit_failed)，成功后增量删除/重建受影响非 alwaysOn 原子的向量索引；rebuildVectorIndex 校验索引/嵌入客户端/模型标识后调用 index.rebuild，失败返回 rebuildRequired=true 的 VectorIndexBatchResult。",
+      "constraints": [
+        "向量或嵌入不可用及调用异常时静默回退为纯词法召回",
+        "持久化提交成功优先于向量索引更新，索引更新异常不影响提交结果",
+        "蒸馏提交前确保 profile 已初始化，遇到 Conflict 视为已存在继续",
+        "rebuildVectorIndex 失败返回 rebuildRequired=true 的 VectorIndexBatchResult 而非抛异常",
+        "scope 解析规则：global、character:<id>、chat:<id>，其余视为 chat id"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/RecallCoordinator.kt",
+          "symbols": [
+            "RecallCoordinator",
+            "RecallCoordinator.recallForTurn",
+            "RecallCoordinator.distillAndCommit",
+            "RecallCoordinator.rebuildVectorIndex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-memory-recall-scorer",
+      "name": "Recall Scorer",
+      "kind": "component",
+      "summary": "BASS 兼容召回打分器：BM25 词法打分、触发器加权、向量余弦阈值过滤与 RRF 混合融合，并按 topK 与字符预算裁剪。",
+      "description": "RecallScorer.lexical 对查询与原子文本分词，使用 BM25（k1=1.2、b=0.75）与 IDF 计算词法得分，命中触发器时以 (score+1)*triggerBoost 加权，支持精确词集匹配与 minScore 过滤，按得分降序、atom.id 升序排序；rank 先选取 alwaysOn 原子（按 id 排序）并占用 topK 与字符预算，再对非 alwaysOn 原子做词法打分与余弦分数（>=minCosine=0.55）排序，采用 RRF 融合（fusionK=20、vectorWeight=0.4，即 (1-w)/(k+lexRank)+w/(k+vecRank)），按 fusedScore 降序、id 升序贪心选入字符预算内的候选；terms 对非 CJK 词去除停用词，对 CJK 文本按相邻码点二元组切分。",
+      "constraints": [
+        "向量余弦分数低于 minCosine=0.55 不参与融合",
+        "alwaysOn 原子优先入选并优先消耗 topK 与字符预算",
+        "混合融合使用 RRF（fusionK=20，vectorWeight=0.4），无向量时退化为词法分数",
+        "CJK 文本按相邻码点二元组切分，英文去除停用词",
+        "分数相同时按 atom.id 字典序稳定排序"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/RecallScorer.kt",
+          "symbols": [
+            "RecallScorer",
+            "ScoredRecall",
+            "RecallScorer.lexical",
+            "RecallScorer.rank"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-memory-facade",
+      "to": "core-engine-memory-recall-coordinator",
+      "label": "previewRecall/recallContext 调用 recallForTurn",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-facade",
+      "to": "core-model-contracts",
+      "label": "MemoryFacade/MemoryStore/ChatMemoryAtomicCoordinator/Clock/IdGenerator/DomainResult 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-facade",
+      "to": "core-model-memory",
+      "label": "MemoryCenterSnapshot/RecallAtom/RecallProfile/MemoryCheckpoint 等记忆模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-facade",
+      "to": "core-storage-memory",
+      "label": "运行时注入 JvmMemoryStore 与 JvmChatMemoryAtomicCoordinator",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade",
+      "to": "core-engine-memory-facade",
+      "label": "ChatFacadeImpl 通过 ChatMemoryHook 调用 recallContext/onTurnCompleted",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-gardener",
+      "to": "core-model-contracts",
+      "label": "IdGenerator/Clock/DomainResult/DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-gardener",
+      "to": "core-model-memory",
+      "label": "RecallAtom/RecallProfile/MemoryCheckpoint/RecallKind",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-gardener",
+      "to": "core-storage-memory",
+      "label": "commit 闭包调用 MemoryStore.commitDistillation 运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-engine-memory-gardener",
+      "label": "distillAndCommit 调用 parse 生成蒸馏计划",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-engine-memory-recall-scorer",
+      "label": "rank 执行混合召回排序与预算裁剪",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-model-contracts",
+      "label": "MemoryStore/EmbeddingClient 端口与 DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-model-memory",
+      "label": "RecallAtom/DerivedVectorIndex/EmbeddingModelIdentity/VectorIndexBatchResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-storage-memory",
+      "label": "运行时注入 JvmMemoryStore/JvmDerivedVectorIndex",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-coordinator",
+      "to": "core-llm-clients",
+      "label": "EmbeddingClient 由 OkHttpEmbeddingClient 实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-memory-recall-scorer",
+      "to": "core-model-memory",
+      "label": "RecallAtom 模型",
+      "direction": "oneway"
+    }
+  ]
+}

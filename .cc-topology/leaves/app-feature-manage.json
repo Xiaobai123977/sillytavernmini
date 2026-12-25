@@ -1,0 +1,1386 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-feature-manage-characters",
+      "name": "CharactersScreen",
+      "kind": "screen",
+      "summary": "角色与群组管理主界面：角色/群组列表、卡片导入导出、头像选择与打开聊天或编辑器入口。",
+      "description": "CharactersScreen 支持 embedded 与非 embedded 两种模式，收集 characterFacade.characters 与 groupFacade.groups，展示角色/群组卡片列表；通过 SAF 选择器导入/导出角色卡、选择头像（readUriBytesCapped 限制 32 MiB），复用 CharactersViewModel 完成导入报告、打开/恢复会话与错误提示。",
+      "constraints": [
+        "头像读取上限 MAX_AVATAR_PICK_BYTES = 32 MiB",
+        "卡片导入/导出经 SafAssetTransferCoordinator 与 CharacterFacade 执行",
+        "导入后通过 CapabilityManifestDetector 生成兼容性报告"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/CharactersScreen.kt",
+          "symbols": [
+            "CharactersScreen",
+            "readUriBytesCapped"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-characters-viewmodel",
+      "name": "CharactersViewModel",
+      "kind": "viewmodel",
+      "summary": "角色列表状态与操作：刷新、卡片导入报告、导出、打开或恢复角色/群组会话。",
+      "description": "CharactersViewModel 定义 CharactersUiState 与 CharactersEffect，初始化时读取 characterFacade.characters，提供 refreshCharacters、importCard、showImportedCard、exportCard、openCharacter、openOrResumeCharacter、openOrResumeGroup 等方法，调用 SafAssetTransferCoordinator、CharacterFacade、ChatFacade 与 CapabilityManifestDetector，并通过 SharedFlow 发送 OpenChat/Message 效果。",
+      "constraints": [
+        "导入卡片后立即刷新角色列表",
+        "openOrResume* 优先复用该角色/群组最新更新的会话，否则新建会话",
+        "错误信息写入 UiState.error"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/CharactersViewModel.kt",
+          "symbols": [
+            "CharactersViewModel",
+            "CharactersUiState",
+            "CharactersEffect"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-character-editor",
+      "name": "CharacterEditorScreen",
+      "kind": "screen",
+      "summary": "角色编辑器：编辑角色基础字段、头像、内嵌世界书/正则入口、导出与发起新聊天。",
+      "description": "CharacterEditorScreen 按 characterId 加载角色详情，编辑名称、创建者、描述、性格、场景、首条消息等字段并通过 CharacterFacade 提交字段补丁；支持头像选择与裁剪、内嵌世界书/正则页面跳转回调、卡片导出以及创建新会话，并通过 ResourceFacade 读取世界书与激活状态。",
+      "constraints": [
+        "角色修改通过 CharacterFacade 字段补丁与版本校验提交",
+        "内嵌世界书/正则跳转通过回调交由导航层处理"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/CharacterEditorScreen.kt",
+          "symbols": [
+            "CharacterEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-group-editor",
+      "name": "GroupEditorScreen",
+      "kind": "screen",
+      "summary": "群组编辑器：编辑群组名称、发言策略、成员顺序与禁用状态。",
+      "description": "GroupEditorScreen 按 groupId 加载 GroupDetail，编辑群组名称、激活策略（GroupActivationStrategy）、是否允许自我响应、成员顺序与禁用成员集合，并通过 GroupFacade 更新群组配置。",
+      "constraints": [
+        "成员顺序与禁用列表以 CharacterId 有序集合维护",
+        "加载后通过 applyLoaded 同步本地可编辑状态"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/GroupEditorScreen.kt",
+          "symbols": [
+            "GroupEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-worldbook-editor",
+      "name": "WorldbookEditorScreen",
+      "kind": "screen",
+      "summary": "世界书编辑器：条目列表、条目编辑对话框与 OBJECT/ARRAY 双格式 entries 解析写回。",
+      "description": "WorldbookEditorScreen 支持全局世界书与角色内嵌世界书（worldbookId 或 characterId），解析 entries 的 OBJECT/ARRAY 两种存储格式为可编辑条目，编辑关键词、内容、启用状态、插入位置等字段并写回 JsonObject，通过 ResourceFacade/CharacterFacade 提交；包含 WorldbookEntryDialog。",
+      "constraints": [
+        "支持 OBJECT 与 ARRAY 两种 entries 存储格式无损读写",
+        "世界书归属由 worldbookId 或 characterId 二选一确定"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/WorldbookEditorScreen.kt",
+          "symbols": [
+            "WorldbookEditorScreen",
+            "WorldbookEntryDialog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-preset-editor",
+      "name": "PresetEditorScreen",
+      "kind": "screen",
+      "summary": "预设编辑器：提示词条目编辑、顺序调整与预设字段管理。",
+      "description": "PresetEditorScreen 按 presetId 加载 PresetDetail，编辑预设名称与提示词条目（PresetPromptEntry）内容/角色/启用状态，维护提示词顺序（PresetOrderRow）并通过 ResourceFacade 提交字段补丁。",
+      "constraints": [
+        "提示词顺序调整后按顺序提交补丁",
+        "预设修改通过 ResourceFacade 乐观并发校验"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/PresetEditorScreen.kt",
+          "symbols": [
+            "PresetEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-regex-editor",
+      "name": "RegexEditorScreen",
+      "kind": "screen",
+      "summary": "全局正则编辑器：编辑正则脚本匹配/替换/作用范围与导入导出。",
+      "description": "RegexEditorScreen 按 regexId 加载全局正则详情，支持从 JSON 文件导入正则脚本、编辑脚本字段并通过 ResourceFacade 提交，复用 RegexScriptFormFields 表单组件并使用 RegexEngine 执行正则测试。",
+      "constraints": [
+        "导入 JSON 经 parseRegexImportJson 解析为 JsonObject 列表",
+        "修改通过 ResourceFacade 提交并处理 DomainResult"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/RegexEditorScreen.kt",
+          "symbols": [
+            "RegexEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-character-regex",
+      "name": "CharacterRegexScreen",
+      "kind": "screen",
+      "summary": "角色内嵌正则编辑器：JSON 导入解析、表单字段编辑与快速测试。",
+      "description": "CharacterRegexScreen 按 characterId 编辑角色内嵌正则脚本，定义 EditableRegexScript、parseRegexImportJson、RegexScriptFormFields，支持导入 JSON 正则、编辑放置位置/匹配/替换/启用标志，并通过 RegexEngine 执行快速测试；数据读写经 CharacterFacade。",
+      "constraints": [
+        "parseRegexImportJson 同时接受单个对象与数组形式导入",
+        "正则测试经 RegexEngine 在 Dispatchers.IO 执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/CharacterRegexScreen.kt",
+          "symbols": [
+            "CharacterRegexScreen",
+            "parseRegexImportJson",
+            "RegexScriptFormFields",
+            "EditableRegexScript"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-persona-editor",
+      "name": "PersonaEditorScreen",
+      "kind": "screen",
+      "summary": "人设编辑器：编辑用户人设名称、描述与绑定选项。",
+      "description": "PersonaEditorScreen 按 personaId 加载 PersonaDetail，编辑人设名称、描述等字段并通过 ResourceFacade 提交字段补丁。",
+      "constraints": [
+        "修改经 ResourceFacade 提交并处理 DomainResult"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/PersonaEditorScreen.kt",
+          "symbols": [
+            "PersonaEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-quick-reply-editor",
+      "name": "QuickReplyEditorScreen",
+      "kind": "screen",
+      "summary": "快捷回复集编辑器：编辑按钮标签、消息内容与发送/注入行为。",
+      "description": "QuickReplyEditorScreen 按 quickReplyId 加载 QuickReplySetDetail，编辑快捷回复按钮（EditableQrButton）的名称、标签、消息内容以及 disableSend/injectInput/placeBeforeInput 等行为标志，并通过 ResourceFacade 提交。",
+      "constraints": [
+        "按钮列表与字段修改通过 ResourceFacade 提交"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/QuickReplyEditorScreen.kt",
+          "symbols": [
+            "QuickReplyEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-resources-screen",
+      "name": "ResourcesScreen",
+      "kind": "screen",
+      "summary": "资源中心主界面：分组抽屉导航角色/人设/世界书/记忆/柏宝绘/预设/正则/快捷回复/扩展与脚本。",
+      "description": "ResourcesScreen 使用 ResourceSection 枚举分组展示角色与群聊、人设、世界书、记忆、柏宝绘、预设、正则、快捷回复、扩展与脚本等资源页；内嵌 CharactersScreen，并组合 MemoryCenterSection、BaiBaiCenterSection、ExtensionsCenterSection；提供 BridgeSecurityPolicy.withAllowExternalHttps 辅助开关外部 HTTPS；负责 SAF 导入导出入口与跳转编辑器的回调分发。",
+      "constraints": [
+        "同一时刻仅一个资源分组处于选中状态",
+        "外部 HTTPS 开关通过 BridgeSecurityPolicy.withAllowExternalHttps 生成新策略"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/ResourcesScreen.kt",
+          "symbols": [
+            "ResourcesScreen",
+            "BridgeSecurityPolicy.withAllowExternalHttps"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-resources-viewmodel",
+      "name": "ResourcesViewModel",
+      "kind": "viewmodel",
+      "summary": "资源中心状态与操作：SAF 导入导出、世界书启用、记忆召回/压缩/蒸馏、脚本执行与正则管理。",
+      "description": "ResourcesViewModel 定义 ResourcesUiState/ResourcesEffect，提供 setQuery/setScript、setWorldbookEnabled、importWorldbook/exportWorldbook、importPreset/exportPreset、importQuickReply/exportQuickReply、recall/loadAtoms/loadProfile/loadCheckpoint/compact/distill、toggleExternalHttps、rebuildSandbox、executeScript、createRegex/patchRegex/deleteRegex/renameRegex 等操作，调用 ResourceFacade、SafAssetTransferCoordinator、MemoryFacade、ExtensionFacade、StscriptExecutor 与 WebViewHostCoordinator。",
+      "constraints": [
+        "所有操作结果经 report() 写入状态或效果流",
+        "rebuildSandbox 通过 WebViewHostCoordinator.requestRebuild 撤销旧 epoch"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/ResourcesViewModel.kt",
+          "symbols": [
+            "ResourcesViewModel",
+            "ResourcesUiState",
+            "ResourcesEffect"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-memory-center",
+      "name": "MemoryCenterSection",
+      "kind": "screen",
+      "summary": "记忆中心：记忆配置、原子列表、召回预览、检查点、压缩与蒸馏操作。",
+      "description": "MemoryCenterSection 提供全局记忆配置编辑、原子列表分页加载、召回预览查询、记忆检查点查看、手动压缩与蒸馏触发；通过 MemoryFacade 读写记忆状态，并调用 ChatFacade 获取会话上下文。",
+      "constraints": [
+        "记忆配置与原子修改通过 MemoryFacade 执行",
+        "操作结果通过 onMessage 回调向父界面反馈"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/MemoryCenterSection.kt",
+          "symbols": [
+            "MemoryCenterSection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-baibai-center",
+      "name": "BaiBaiCenterSection",
+      "kind": "screen",
+      "summary": "柏宝绘图片中心：方案/预设配置、图片记录浏览、生成与删除。",
+      "description": "BaiBaiCenterSection 提供 NovelAI 方案与 ComfyUI 预设配置、图片记录浏览、图片生成触发与图片操作；通过 ImageGenFacade/ImageGenRepository/ImageGenClient 读取配置与生成记录，使用 MediaAttachmentStore 解码图片并复用 ImageLightboxDialog、rememberDecodedMediaBitmap 展示；naiVibeModelKey 负责模型键规范化。",
+      "constraints": [
+        "图片生成与记录删除通过 ImageGenFacade 执行",
+        "图片字节读取与解码在 Dispatchers.IO 执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/BaiBaiCenterSection.kt",
+          "symbols": [
+            "BaiBaiCenterSection",
+            "naiVibeModelKey"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-extensions-center",
+      "name": "ExtensionsCenterSection",
+      "kind": "screen",
+      "summary": "扩展与脚本中心：扩展列表、脚本树、作用域变量与 TavernHelper/小白X 入口。",
+      "description": "ExtensionsCenterSection 展示扩展审批与能力状态、脚本树（ScriptTreeRepository）、作用域变量（ScopedVariableRepository）以及 TavernHelper/小白X 设置入口；通过 ExtensionFacade、CharacterFacade、ChatFacade 与 ResourceFacade 查询和更新扩展相关数据。",
+      "constraints": [
+        "扩展审批与能力状态来自 ExtensionFacade 运行时状态",
+        "变量与脚本树只读展示，修改通过对应仓储/门面执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/ExtensionsCenterSection.kt",
+          "symbols": [
+            "ExtensionsCenterSection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-screen",
+      "name": "SettingsScreen",
+      "kind": "screen",
+      "summary": "设置主界面：AI/聊天生成/语音/图片生成/扩展/外观/备份/开发者入口与配置摘要。",
+      "description": "SettingsScreen 收集 providers/poolEntries、chatGenPreferences、displayPreferences、extensionFacade.runtimeState、imageGenFacade.config、speechFacade.config、角色与会话数量，计算各设置项摘要并展示分组入口，点击回调交由导航层打开各子页面。",
+      "constraints": [
+        "各设置摘要由对应 StateFlow 实时计算",
+        "修改操作跳转到对应子页面完成"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsScreen.kt",
+          "symbols": [
+            "SettingsScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-viewmodel",
+      "name": "SettingsViewModel",
+      "kind": "viewmodel",
+      "summary": "设置状态管理：外观模式、快速连接配置保存与模型拉取、校验错误与提示消息。",
+      "description": "SettingsViewModel 定义 SettingsUiState、SettingsEffect 与 AppearanceStore，提供 setAppearance、saveQuickConnection、saveAndFetchModels 等方法，调用 AiGatewayFacade 保存服务商/池条目并运行连通性诊断，调用 SpeechFacade 与 ModelCatalogRegistry 获取配置与模型列表。",
+      "constraints": [
+        "appearance 仅接受 跟随系统/浅色/深色 三个值",
+        "快速连接保存后写入默认池条目并执行 runDiagnostics",
+        "校验失败写入 validationErrors"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsViewModel.kt",
+          "symbols": [
+            "SettingsViewModel",
+            "SettingsUiState",
+            "SettingsEffect",
+            "AppearanceStore"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-sub-screens",
+      "name": "SettingsSubScreens",
+      "kind": "screen",
+      "summary": "设置子页面集合：图片生成、语音、备份恢复、外观设置与 SettingsViewModel 组合函数。",
+      "description": "SettingsSubScreens.kt 提供 rememberSettingsViewModel（基于 SharedPreferences stmini_ui 的 AppearanceStore 实现）、SettingsImageGenScreen（复用 SettingsImageGenSection）、SettingsSpeechScreen、SettingsBackupScreen（备份导出与恢复 SAF 选择）、SettingsAppearanceScreen（主题/字号/字体导入删除），调用容器中的 displayPreferences、speechFacade、exportBackupToUri/restoreBackupFromUri、importCustomFont/deleteCustomFont。",
+      "constraints": [
+        "外观模式写入 SharedPreferences 并同步 AppearancePreference.mode",
+        "备份导入导出经 SAF Uri 与容器 backupService 执行",
+        "自定义字体仅支持 .ttf/.otf"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsSubScreens.kt",
+          "symbols": [
+            "rememberSettingsViewModel",
+            "SettingsImageGenScreen",
+            "SettingsSpeechScreen",
+            "SettingsBackupScreen",
+            "SettingsAppearanceScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-ai",
+      "name": "SettingsAiScreen",
+      "kind": "screen",
+      "summary": "AI 服务商设置页：服务商列表、模板快速添加、模型池管理、嵌入模型选择与模型拉取缓存。",
+      "description": "SettingsAiScreen 展示并管理 AI 服务商与模型池条目，内置 ProviderTemplate 模板快速创建服务商，提供 AddPoolModelDialog/EditPoolEntryDialog 对话框，支持拉取并缓存模型列表、选择嵌入服务商与模型，并通过 AiGatewayFacade 与容器持久化偏好。",
+      "constraints": [
+        "服务商与池条目修改经 AiGatewayFacade 持久化",
+        "模型列表缓存通过 fetchAndCacheModels 写入 provider-models.json"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsAiScreen.kt",
+          "symbols": [
+            "SettingsAiScreen",
+            "AddPoolModelDialog",
+            "EditPoolEntryDialog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-ai-provider-editor",
+      "name": "SettingsAiProviderEditorScreen",
+      "kind": "screen",
+      "summary": "AI 服务商编辑器：编辑服务商名称、类型、Base URL、线协议、请求头与 API Key。",
+      "description": "SettingsAiProviderEditorScreen 按 providerId 加载服务商配置，编辑名称、ProviderKind、Base URL、OpenAiWireMode、默认/敏感请求头、启用状态与 API Key，通过 AiGatewayFacade 保存或删除服务商，并管理该服务商的模型缓存。",
+      "constraints": [
+        "API Key 通过 SecretUpdate 提交，不在界面中回显明文",
+        "敏感请求头由 PersistentAiConfigRepository 存入 SecretStore"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsAiProviderEditorScreen.kt",
+          "symbols": [
+            "SettingsAiProviderEditorScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-chat-gen",
+      "name": "SettingsChatGenScreen",
+      "kind": "screen",
+      "summary": "聊天生成设置页：流式开关、上下文与采样参数、世界书扫描与默认群聊策略。",
+      "description": "SettingsChatGenScreen 编辑 ChatGenPreferences：流式开关、maxContextTokens、默认采样参数、世界书扫描深度/预算/递归/大小写/全词匹配/最大递归步数、折叠思考、自动滚动、回车发送与默认群组激活策略，通过容器 updateChatGenPreferences 持久化。",
+      "constraints": [
+        "修改通过 StminiAppContainer.updateChatGenPreferences 写入 chat-gen-prefs.json",
+        "数值参数由 AppPrefsCodec 夹紧到合法范围"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsChatGenScreen.kt",
+          "symbols": [
+            "SettingsChatGenScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-image-gen",
+      "name": "SettingsImageGenSection",
+      "kind": "screen",
+      "summary": "图片生成设置区段：NovelAI 方案与 ComfyUI 预设、后端切换与密钥配置。",
+      "description": "SettingsImageGenSection 编辑 ImageGenConfig：选择 NAI/COMFYUI 后端，管理 NovelAI 方案与 ComfyUI 预设的地址、模型、尺寸、采样参数与密钥引用，通过 ImageGenFacade 保存配置，并通过 SecretStore 管理密钥。",
+      "constraints": [
+        "图片生成配置通过 ImageGenFacade 持久化",
+        "密钥经 SecretStore 保存引用，不落盘明文"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsImageGenSection.kt",
+          "symbols": [
+            "SettingsImageGenSection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-manage-settings-extensions",
+      "name": "SettingsExtensionScreens",
+      "kind": "screen",
+      "summary": "扩展设置页集合：TavernHelper/MVU、小白X 与开发者模式设置及状态查看。",
+      "description": "SettingsExtensionScreens.kt 提供 SettingsTavernHelperScreen、SettingsXiaobaiXScreen 与 SettingsDeveloperScreen，编辑 ExtensionRuntimeConfig 的 TavernHelper/MVU/小白X/代码块渲染/变量版本/开发者模式等开关，查看模型目录缓存、STscript 执行、扩展安全策略、小白X 状态服务与 WebView 宿主重建等调试能力。",
+      "constraints": [
+        "扩展开关通过 StminiAppContainer.updateExtensionRuntimeConfig 生成 FieldPatch 提交",
+        "开发者模式开关记录在 ExtensionRuntimeConfig.developerMode"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsExtensionScreens.kt",
+          "symbols": [
+            "SettingsTavernHelperScreen",
+            "SettingsXiaobaiXScreen",
+            "SettingsDeveloperScreen"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "app-feature-manage-characters",
+      "label": "用户交互与 SAF 文档选择器回调",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "app-feature-manage-characters-viewmodel",
+      "label": "复用 CharactersViewModel 执行导入与打开会话",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "app-di",
+      "label": "通过 StminiAppContainer 访问角色/群组/聊天 Facade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "app-shell",
+      "label": "使用主题令牌、通用 UI 组件、CharacterAvatar 与格式化函数",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "core-engine-facade",
+      "label": "读取 CharacterFacade/GroupFacade 列表并执行卡片操作",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "core-model-assets",
+      "label": "使用 CharacterSummary、GroupSummary、CardImportResult 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters-viewmodel",
+      "to": "app-di",
+      "label": "通过容器调用 SafAssetTransferCoordinator、CharacterFacade 与 ChatFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters-viewmodel",
+      "to": "core-engine-facade",
+      "label": "刷新角色、导入导出卡片与打开/恢复会话",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters-viewmodel",
+      "to": "core-runtime-extension",
+      "label": "使用 CapabilityManifestDetector 检测卡片能力清单",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters-viewmodel",
+      "to": "core-model-assets",
+      "label": "使用 CharacterId、GroupId、ChatId、CardImportResult 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-characters-viewmodel",
+      "to": "core-model-contracts",
+      "label": "返回 DomainResult 并写入错误状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-editor",
+      "to": "app-di",
+      "label": "通过容器访问 CharacterFacade、ResourceFacade 与 SAF 协调器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌、通用组件与 CharacterAvatar",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-editor",
+      "to": "core-engine-facade",
+      "label": "读取/补丁角色详情并管理头像与导出",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-editor",
+      "to": "core-model-assets",
+      "label": "使用 CharacterDetail、CharacterId、FieldPatch 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-group-editor",
+      "to": "app-di",
+      "label": "通过容器访问 GroupFacade 与 CharacterFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-group-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-group-editor",
+      "to": "core-engine-facade",
+      "label": "加载并更新群组名称、策略与成员配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-group-editor",
+      "to": "core-model-assets",
+      "label": "使用 GroupDetail、GroupId、CharacterId 与 GroupActivationStrategy",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-group-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-worldbook-editor",
+      "to": "app-di",
+      "label": "通过容器访问 ResourceFacade 与 CharacterFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-worldbook-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-worldbook-editor",
+      "to": "core-engine-facade",
+      "label": "读写全局与角色内嵌世界书",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-worldbook-editor",
+      "to": "core-model-assets",
+      "label": "使用 WorldbookDetail、WorldbookId、CharacterId 与 FieldPatch",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-worldbook-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-preset-editor",
+      "to": "app-di",
+      "label": "通过容器访问 ResourceFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-preset-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-preset-editor",
+      "to": "core-engine-facade",
+      "label": "加载并补丁预设与提示词顺序",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-preset-editor",
+      "to": "core-model-assets",
+      "label": "使用 PresetDetail、PresetId、FieldPatch 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-preset-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "app-di",
+      "label": "通过容器访问 ResourceFacade 与 RegexEngine",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "app-feature-manage-character-regex",
+      "label": "复用 RegexScriptFormFields 与 parseRegexImportJson",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "core-engine-facade",
+      "label": "读写全局正则脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "core-engine-text",
+      "label": "使用 RegexEngine 执行正则快速测试",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "core-model-assets",
+      "label": "使用 RegexScriptId、RegexScriptDetail 与 FieldPatch 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-regex-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "app-di",
+      "label": "通过容器访问 CharacterFacade 与 RegexEngine",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "core-engine-facade",
+      "label": "读写角色内嵌正则脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "core-engine-text",
+      "label": "使用 RegexEngine、RegexScript 与 RegexPlacement",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "core-model-assets",
+      "label": "使用 CharacterId、FieldPatch 与 RawJsonDocument 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-character-regex",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-persona-editor",
+      "to": "app-di",
+      "label": "通过容器访问 ResourceFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-persona-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-persona-editor",
+      "to": "core-engine-facade",
+      "label": "加载并补丁人设详情",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-persona-editor",
+      "to": "core-model-assets",
+      "label": "使用 PersonaDetail、PersonaId 与 FieldPatch 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-persona-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-quick-reply-editor",
+      "to": "app-di",
+      "label": "通过容器访问 ResourceFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-quick-reply-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-quick-reply-editor",
+      "to": "core-engine-facade",
+      "label": "加载并补丁快捷回复集",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-quick-reply-editor",
+      "to": "core-model-assets",
+      "label": "使用 QuickReplySetDetail、QuickReplySetId 与 FieldPatch 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-quick-reply-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-characters",
+      "label": "在角色分组中内嵌 CharactersScreen",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-memory-center",
+      "label": "记忆分组渲染 MemoryCenterSection",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-baibai-center",
+      "label": "柏宝绘分组渲染 BaiBaiCenterSection",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-extensions-center",
+      "label": "扩展分组渲染 ExtensionsCenterSection",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-resources-viewmodel",
+      "label": "创建并调用 ResourcesViewModel 执行资源操作",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-feature-manage-character-regex",
+      "label": "复用 parseRegexImportJson 解析正则导入文件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-di",
+      "label": "通过容器访问 Character/Group/Resource Facade 与 SAF 协调器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "app-shell",
+      "label": "使用主题令牌、通用组件与格式化函数",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "core-engine-facade",
+      "label": "读取/操作角色、群组与全局资源",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "core-runtime-extension",
+      "label": "使用 BridgeSecurityPolicy 更新扩展安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "core-model-assets",
+      "label": "使用 CharacterId、WorldbookId、PresetId、RegexScriptId 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-screen",
+      "to": "core-model-runtime",
+      "label": "使用 BridgeSecurityPolicy 运行时安全模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "app-di",
+      "label": "通过容器调用 ResourceFacade、MemoryFacade、ExtensionFacade 与 StscriptExecutor",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "app-platform",
+      "label": "通过 SafAssetTransferCoordinator 执行 SAF 导入导出",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "app-webview",
+      "label": "调用 WebViewHostCoordinator.requestRebuild 重建沙箱",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-engine-facade",
+      "label": "管理世界书/预设/快捷回复/正则与全局配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-engine-memory",
+      "label": "调用 MemoryFacade 执行召回、压缩与蒸馏",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-engine-stscript",
+      "label": "通过 StscriptExecutor 执行 STscript 脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-runtime-extension",
+      "label": "读取/更新扩展安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-model-assets",
+      "label": "使用 WorldbookId、PresetId、RegexScriptId、QuickReplySetId 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-model-memory",
+      "label": "使用 MemoryRecallHit、RecallAtom、RecallProfile、CompactionReport 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-resources-viewmodel",
+      "to": "core-model-contracts",
+      "label": "返回 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "app-di",
+      "label": "通过容器访问 MemoryFacade 与 ChatFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "core-engine-facade",
+      "label": "获取会话信息配合记忆操作",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "core-engine-memory",
+      "label": "读写记忆配置、原子、检查点并触发压缩/蒸馏",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "core-model-memory",
+      "label": "使用 RecallAtom、RecallProfile、MemoryCheckpoint、MemoryAccessPolicy 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-memory-center",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与分页结果",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "app-di",
+      "label": "通过容器访问 ImageGenFacade、ImageGenClient、ImageGenRepository 与 MediaAttachmentStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "app-feature-chat",
+      "label": "复用 ImageLightboxDialog 与 rememberDecodedMediaBitmap",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-engine-image-group",
+      "label": "调用 ImageGenFacade 生成/管理图片",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-engine-facade",
+      "label": "读取当前会话上下文配合图片生成",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-llm-clients",
+      "label": "使用 ImageGenClient 执行图片生成请求",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-storage-media",
+      "label": "通过 MediaAttachmentStore 读取图片字节",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-model-llm",
+      "label": "使用 ImageGenConfig、ImageGenPlan、FloorImageRecord 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-baibai-center",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "app-di",
+      "label": "通过容器访问 ExtensionFacade、ScopedVariableRepository 与 ScriptTreeRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "core-engine-facade",
+      "label": "读取角色/会话/资源信息关联扩展状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "core-runtime-extension",
+      "label": "读取扩展运行时状态、审批与作用域变量",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "core-runtime-tavernhelper",
+      "label": "通过 ScriptTreeRepository 读取脚本树",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "core-model-runtime",
+      "label": "使用扩展运行时快照与作用域变量模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-extensions-center",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "app-di",
+      "label": "通过容器读取各领域 Facade 配置 StateFlow",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "app-shell",
+      "label": "使用主题令牌、通用设置组件与格式化函数",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "app-platform",
+      "label": "读取 ExtensionRuntimeConfig 与显示偏好",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "core-engine-facade",
+      "label": "读取 AI/图片/语音/角色/会话配置与统计",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "core-runtime-extension",
+      "label": "读取扩展运行时状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-screen",
+      "to": "core-model-llm",
+      "label": "使用 ChatGenPreferences、ImageBackendKind、TtsEngineKind 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-viewmodel",
+      "to": "app-di",
+      "label": "通过容器访问 AiGatewayFacade、SpeechFacade 与 ModelCatalogRegistry",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-viewmodel",
+      "to": "core-engine-facade",
+      "label": "保存服务商/池条目、执行诊断并读取语音配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-viewmodel",
+      "to": "core-llm-catalog",
+      "label": "读取模型目录与远端模型信息",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-viewmodel",
+      "to": "core-model-llm",
+      "label": "使用 AiProviderConfig、RemoteModelInfo、SecretMaterial 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-viewmodel",
+      "to": "core-model-contracts",
+      "label": "返回 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "app-feature-manage-settings-image-gen",
+      "label": "SettingsImageGenScreen 复用 SettingsImageGenSection",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "app-feature-manage-settings-viewmodel",
+      "label": "rememberSettingsViewModel 创建并绑定 AppearanceStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "app-di",
+      "label": "通过容器访问偏好、字体导入、备份恢复与语音 Facade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "app-platform",
+      "label": "使用 AppThemeMode、DisplayPreferences 与 ExtensionRuntimeConfig",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "app-shell",
+      "label": "使用主题 AppearancePreference 与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "core-storage-backup",
+      "label": "通过容器 backupService 导出/恢复备份",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "core-engine-facade",
+      "label": "读写语音配置与播放测试",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "core-model-llm",
+      "label": "使用 SpeechConfig、BackupExportOptions、BackupRestoreMode 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-sub-screens",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "app-feature-manage-settings-viewmodel",
+      "label": "通过 rememberSettingsViewModel 调用保存与模型拉取逻辑",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "app-feature-manage-settings-ai-provider-editor",
+      "label": "通过 onOpenProvider 回调跳转服务商编辑器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "app-di",
+      "label": "通过容器访问 AiGatewayFacade、模型缓存与嵌入选择",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "core-engine-facade",
+      "label": "管理 AI 服务商与模型池条目",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "core-model-llm",
+      "label": "使用 AiProviderConfig、AiPoolEntry、RemoteModelInfo 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai-provider-editor",
+      "to": "app-di",
+      "label": "通过容器访问 AiGatewayFacade 与模型缓存",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai-provider-editor",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai-provider-editor",
+      "to": "core-engine-facade",
+      "label": "加载、保存或删除 AI 服务商配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai-provider-editor",
+      "to": "core-model-llm",
+      "label": "使用 AiProviderConfig、ProviderKind、SecretUpdate 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-ai-provider-editor",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-chat-gen",
+      "to": "app-di",
+      "label": "通过容器读取并更新 ChatGenPreferences",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-chat-gen",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-chat-gen",
+      "to": "core-model-llm",
+      "label": "使用 ChatGenPreferences 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-chat-gen",
+      "to": "core-model-assets",
+      "label": "使用 GroupActivationStrategy 枚举",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "app-di",
+      "label": "通过容器访问 ImageGenFacade、ImageGenClient 与 SecretStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "core-engine-image-group",
+      "label": "读取并保存图片生成配置与预设",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "core-engine-facade",
+      "label": "读取 AI 服务商列表辅助密钥配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "core-llm-clients",
+      "label": "使用 ImageGenClient 测试图片生成",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "core-model-llm",
+      "label": "使用 ImageGenConfig、ComfyPreset、ImageBackendKind 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-image-gen",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 SecretStore 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "app-di",
+      "label": "通过容器访问 ExtensionFacade、XiaobaiStateService、模型目录与 WebView 协调器",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "app-platform",
+      "label": "读取/更新 ExtensionRuntimeConfig 与 CodeBlockCollapseMode",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "app-webview",
+      "label": "调用 WebViewHostCoordinator 重建宿主或查看宿主状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-runtime-extension",
+      "label": "读取扩展运行时状态与安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-runtime-xiaobaix",
+      "label": "调用 XiaobaiStateService 查看/操作小白X状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-engine-stscript",
+      "label": "通过 StscriptExecutor 执行调试脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-engine-facade",
+      "label": "读取模型/角色/会话信息辅助调试",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-llm-catalog",
+      "label": "查看模型目录缓存状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-model-runtime",
+      "label": "使用扩展运行时与作用域变量模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-settings-extensions",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    }
+  ]
+}

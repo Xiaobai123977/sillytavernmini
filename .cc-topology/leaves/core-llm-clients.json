@@ -1,0 +1,206 @@
+{
+  "parent": "core-llm-clients",
+  "nodes": [
+    {
+      "id": "core-llm-clients-chat",
+      "name": "OkHttp LLM Chat Client",
+      "kind": "component",
+      "summary": "多协议聊天流式/非流式客户端，支持故障转移、模型发现与连通性诊断",
+      "description": "OkHttpLlmClient 实现 LlmClient.stream，按 GenerationPlan 目标依次尝试并受 maxFailoverAttempts 限制，在未产生可观测事件前对可重试失败执行故障转移；prepareRequest 依据 ProviderKind 与 OpenAiWireMode 构造 OpenAI Chat Completions/Responses、Anthropic、Gemini 请求并注入附件预算准入结果，parseStream/parseNonStreaming 解析 SSE 与 JSON 事件（文本、思考、工具调用、结构化输出、完成/失败）；fetchModels 按提供商类型拉取并富化模型列表，runDiagnostics 执行 DNS/TLS/鉴权/生成探测，recordAttemptLog 经脱敏后写入请求日志。",
+      "constraints": [
+        "仅在尚未输出可观测事件时对 retryable 失败执行跨目标故障转移",
+        "尝试次数受 max(1, routingConfig.maxFailoverAttempts) 限制",
+        "每次请求在 finally 中取消 OkHttp Call 并记录脱敏请求日志",
+        "OpenAI 工具名按 ^[a-zA-Z0-9_-]{1,64}$ 规范化"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpLlmClient.kt",
+          "symbols": [
+            "OkHttpLlmClient",
+            "OkHttpLlmClient.stream",
+            "OkHttpLlmClient.fetchModels",
+            "OkHttpLlmClient.runDiagnostics",
+            "OkHttpLlmClient.prepareRequest",
+            "OkHttpLlmClient.parseStream",
+            "OkHttpLlmClient.parseNonStreaming",
+            "OkHttpLlmClient.recordAttemptLog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-clients-attachment-budget",
+      "name": "Attachment Budget Admission",
+      "kind": "component",
+      "summary": "附件内联前的 Base64 字符预算、文件大小与编码合法性准入校验",
+      "description": "AttachmentBudgetAdmission.admit 遍历消息附件，对已内联 Base64 校验字符集与 28 MiB 编码预算；对仅有 attachmentId 的附件校验声明大小在 1 B..64 MiB 之间、从 MediaAttachmentStore 读取字节并校验实际大小与声明一致，再编码为内联 Base64 并扣减剩余预算，超限或非法时抛出 IllegalArgumentException/IllegalStateException。",
+      "constraints": [
+        "ATTACHMENT_BUDGET_BASE64_CHARS = 28 * 1024 * 1024（跨全部附件累计）",
+        "单个附件文件上限 MAX_ATTACHMENT_BYTES = 64 MiB",
+        "Base64 仅允许 A-Z a-z 0-9 + / = 字符",
+        "实际字节大小必须与声明 sizeBytes 一致"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/AttachmentBudgetAdmission.kt",
+          "symbols": [
+            "AttachmentBudgetAdmission",
+            "AttachmentBudgetAdmission.admit",
+            "ATTACHMENT_BUDGET_BASE64_CHARS"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-clients-embedding",
+      "name": "OkHttp Embedding Client",
+      "kind": "component",
+      "summary": "OpenAI 兼容与 Gemini 批量嵌入请求、向量维度/数量校验与请求日志",
+      "description": "OkHttpEmbeddingClient 实现 EmbeddingClient.embed，拒绝空输入与 Anthropic 提供商，按提供商构造 /v1/embeddings 或 Gemini v1beta batchEmbedContents 请求，解析并校验索引覆盖与向量维度一致，产出带实际维度身份的 EmbeddingBatch；将 HTTP 状态映射为 AUTH_FAILED/RATE_LIMITED/SERVER_ERROR/BAD_REQUEST 等领域错误，并在 finally 中写入脱敏请求日志。",
+      "constraints": [
+        "Anthropic 不提供原生嵌入端点，返回 UNSUPPORTED_WIRE_MODE",
+        "OpenAI 响应索引集合必须严格等于 0 until texts.size",
+        "所有向量维度必须一致且数量匹配输入数量"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpEmbeddingClient.kt",
+          "symbols": [
+            "OkHttpEmbeddingClient",
+            "OkHttpEmbeddingClient.embed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-clients-imagegen",
+      "name": "OkHttp Image Generation Client",
+      "kind": "component",
+      "summary": "NovelAI 与 ComfyUI 原生图片生成客户端，含并发闸门、重试与响应大小上限",
+      "description": "OkHttpImageGenClient 实现 ImageGenClient.generate，按 ImageBackendKind 分发到 NovelAI（nai-diffusion v4/v5 参数、质量标签、Vibe 编码缓存、精确参考图 multipart、ZIP 首图解压、429/IO 重试与每端点 Semaphore 并发闸门）或 ComfyUI（工作流模板渲染、LoRA/VAE/模型节点拼装、轮询与结果下载）；提供 encodeVibe、renderWorkflowTemplate、buildMossPrompt 以及 32 MiB 图片响应上限。",
+      "constraints": [
+        "单张图片/响应字节上限 MAX_IMAGE = 32 MiB",
+        "MAX_ATTEMPTS = 3，429 按 Retry-After 或指数退避延迟（上限 30 秒）",
+        "NovelAI 每个 endpoint 由 Semaphore(maxConcurrency) 控制并发",
+        "Vibe 缓存与精确参考图在 v5-medium 等模型下禁用"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpImageGenClient.kt",
+          "symbols": [
+            "OkHttpImageGenClient",
+            "OkHttpImageGenClient.generate",
+            "OkHttpImageGenClient.encodeVibe",
+            "OkHttpImageGenClient.renderWorkflowTemplate",
+            "OkHttpImageGenClient.buildMossPrompt",
+            "OkHttpImageGenClient.MAX_IMAGE"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-clients-speech",
+      "name": "OkHttp Speech Client",
+      "kind": "component",
+      "summary": "OpenAI 兼容 TTS 语音合成客户端，支持鉴权模式与音频响应校验",
+      "description": "OkHttpSpeechClient 实现 SpeechClient.synthesize，向 baseUrl + speechPath（默认 audio/speech）发送 model/input/voice/response_format=mp3 及可选 speed/instructions 的 JSON 请求，按 SpeechAuthMode 注入 Bearer 或 x-api-key 鉴权，读取上限 16 MiB 的响应；若响应以 JSON 对象/数组开头则解析为错误信息，否则返回 SpeechAudioPayload(audio/mpeg)。",
+      "constraints": [
+        "响应大小上限 MAX_BYTES = 16 MiB",
+        "调用超时 120 秒",
+        "speed 取值钳制在 0.25..4.0",
+        "以 JSON 开头（{ 或 [）的响应体视为错误而非音频"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpSpeechClient.kt",
+          "symbols": [
+            "OkHttpSpeechClient",
+            "OkHttpSpeechClient.synthesize",
+            "OkHttpSpeechClient.MAX_BYTES"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-llm-clients-chat",
+      "to": "core-llm-clients-attachment-budget",
+      "label": "admit attachments before request",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-chat",
+      "to": "core-llm-catalog",
+      "label": "ModelCatalogRegistry enrich & GoogleModels fetch",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-chat",
+      "to": "core-llm-config",
+      "label": "AiConfigRepository / SecretStore / RequestLogRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-chat",
+      "to": "core-model-llm",
+      "label": "LlmClient / LlmRequest / LlmStreamEvent / GenerationPlan",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-chat",
+      "to": "external",
+      "label": "provider HTTP endpoints (OpenAI/Anthropic/Gemini)",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-attachment-budget",
+      "to": "core-model-contracts",
+      "label": "MediaAttachmentStore / LlmMessage / ResolvedModelCapabilities",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-embedding",
+      "to": "core-llm-config",
+      "label": "AiConfigRepository / SecretStore / RequestLogRedactor",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-embedding",
+      "to": "core-model-llm",
+      "label": "EmbeddingClient / EmbeddingBatch",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-embedding",
+      "to": "external",
+      "label": "embeddings HTTP endpoints",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-imagegen",
+      "to": "core-model-llm",
+      "label": "ImageGenClient / ImageGenRequest / GeneratedImage",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-imagegen",
+      "to": "external",
+      "label": "NovelAI & ComfyUI HTTP endpoints",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-speech",
+      "to": "core-model-llm",
+      "label": "SpeechClient / SpeechConfig / SpeechAudioPayload",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-speech",
+      "to": "external",
+      "label": "TTS HTTP endpoint",
+      "direction": "oneway"
+    }
+  ]
+}

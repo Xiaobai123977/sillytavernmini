@@ -1,0 +1,451 @@
+{
+  "parent": "app-feature-chat",
+  "nodes": [
+    {
+      "id": "app-feature-chat-chat-screen",
+      "name": "ChatScreen & ChatRoomScreen",
+      "kind": "screen",
+      "summary": "聊天室主界面：消息列表、输入区、快捷回复、流式生成、附件、语音、图片与 WebView 卡片宿主编排。",
+      "description": "ChatScreen.kt 提供 ChatScreen 入口与 ChatRoomScreen 聊天室页面，组合 ChatTopBar、ChatSearchBar、ChatMessageList、ChatInlineCardBox、ChatBottomComposer、ChatDialogsHost、UserMessageBubble、AssistantVoiceBlock 等私有组件；通过 StminiAppContainer 读取聊天/角色/群组/资源/语音/图片/扩展 Facade 与 WebView 宿主，将消息楼层以 message_<id> 为 floorId 渲染到 WebView，并处理草稿、附件、快捷回复、流式草稿、图片与语音播放。",
+      "constraints": [
+        "楼层标识固定为 message_<messageId>",
+        "输入草稿通过 ChatDraftStore 按 ChatId 保存，发送后清空",
+        "WebView 卡片高度来自 WebViewHostCoordinator.cardHeightsDp",
+        "所有消息与资源操作通过容器 Facade 执行，不直接访问存储"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatScreen.kt",
+          "symbols": [
+            "ChatScreen",
+            "ChatRoomScreen"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chat-viewmodel",
+      "name": "ChatViewModel",
+      "kind": "viewmodel",
+      "summary": "聊天状态管理：活动会话、流式草稿、待发送附件、错误与提示词预览，并协调会话切换、编辑与语音。",
+      "description": "ChatViewModel.kt 定义 ChatUiState、ChatEffect 与 ChatViewModel，管理 activeChatId、streamingDraftText/Thinking、pendingAttachments、error、promptPreview；提供 selectChat、prepareAttachment、removeAttachment、toggleSpeech、stopSpeech、onStream、switchChat、editMessage、send 等方法，调用 ChatFacade、AttachmentIngestService、SpeechFacade、WebViewHostCoordinator、XiaobaiContextBridge、MemoryFacade 与 StscriptExecutor。",
+      "constraints": [
+        "附件先经 AttachmentIngestService.prepareAttachment 处理后才进入 pendingAttachments",
+        "切换会话时若 chatId 变化则请求 WebViewHostCoordinator 重建宿主",
+        "流式事件仅更新当前 activeChatId 对应的草稿状态",
+        "Completed 事件触发 openSession 并向 xiaobaiContextBridge 发布 message_received"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatViewModel.kt",
+          "symbols": [
+            "ChatViewModel",
+            "ChatUiState",
+            "ChatEffect"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chats-list",
+      "name": "ChatsListScreen",
+      "kind": "screen",
+      "summary": "聊天会话列表页：展示、搜索、时间格式化、创建/导入入口与打开聊天室。",
+      "description": "ChatsListScreen.kt 提供 ChatsListScreen 与 formatRelativeTime：收集 chatFacade.sessions、characterFacade.characters、groupFacade.groups，按角色/群组映射头像与名称，支持会话搜索、相对时间展示、新建会话、导入卡片并复用 CharactersViewModel 发起导入与打开会话。",
+      "constraints": [
+        "会话列表数据来自 ChatFacade.sessions StateFlow",
+        "formatRelativeTime 对 <=0 的时间戳返回空字符串",
+        "导入卡片复用 CharactersViewModel 与 SAF 导入链路"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatsListScreen.kt",
+          "symbols": [
+            "ChatsListScreen",
+            "formatRelativeTime"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chat-dialogs",
+      "name": "ChatDialogs",
+      "kind": "dialog",
+      "summary": "聊天相关对话框：会话切换、会话资源、提示词预览与作用域变量查看。",
+      "description": "ChatDialogs.kt 提供 SessionSwitcherDialog、SessionResourcesDialog、PromptPreviewDialog、ScopedVariablesDialog，分别用于切换/删除会话、查看当前会话绑定的世界书/预设/正则/人设等资源、查看提示词装配预览，以及浏览作用域变量 JSON；通过容器访问 ChatFacade、ResourceFacade 与 ScopedVariableRepository。",
+      "constraints": [
+        "删除会话前必须经过二次确认",
+        "会话切换与删除操作通过 ChatFacade 执行",
+        "变量与提示词预览以只读 JSON 形式展示"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatDialogs.kt",
+          "symbols": [
+            "SessionSwitcherDialog",
+            "SessionResourcesDialog",
+            "PromptPreviewDialog",
+            "ScopedVariablesDialog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chat-markdown",
+      "name": "ChatMarkdown",
+      "kind": "ui",
+      "summary": "消息 Markdown/HTML 卡片解析与渲染：think 标签分离、HTML 块提取、代码块折叠与编辑风排版。",
+      "description": "ChatMarkdown.kt 提供 ParsedVoiceMessage、ExtractedHtmlContent、extractHtmlCardBlocks、containsCommunityHtmlCard、extractThinkingAndBody、CollapsibleThinkingBlock、MdBlock、parseMarkdownBlocks、EditorialMarkdownText 等，负责从聊天消息中提取 <think> 推理内容与 HTML 卡片块，并解析标题、列表、表格、代码块等 Markdown 结构进行 Compose 渲染。",
+      "constraints": [
+        "HTML 卡片块与可见 Markdown 分离输出",
+        "代码块按折叠模式支持展开/折叠",
+        "解析过程需容忍不完整或不规范的 Markdown 输入"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatMarkdown.kt",
+          "symbols": [
+            "extractHtmlCardBlocks",
+            "containsCommunityHtmlCard",
+            "extractThinkingAndBody",
+            "CollapsibleThinkingBlock",
+            "parseMarkdownBlocks",
+            "EditorialMarkdownText"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chat-image",
+      "name": "ChatImageComponents",
+      "kind": "ui",
+      "summary": "聊天图片组件：媒体位图解码、楼层图片卡片与图片灯箱。",
+      "description": "ChatImageComponents.kt 提供 rememberDecodedMediaBitmap、FloorImageCard 与 ImageLightboxDialog，使用 MediaAttachmentStore 按 mediaId 读取字节并在 IO 线程解码为 ImageBitmap，展示楼层图片记录及其状态、尺寸与操作，并支持全屏灯箱查看与图片相关操作。",
+      "constraints": [
+        "媒体字节读取与位图解码在 Dispatchers.IO 执行",
+        "mediaId 为空或读取失败时返回 null 并展示占位状态",
+        "删除图片等操作前使用 ConfirmDeleteDialog 确认"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatImageComponents.kt",
+          "symbols": [
+            "rememberDecodedMediaBitmap",
+            "FloorImageCard",
+            "ImageLightboxDialog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-chat-draft",
+      "name": "ChatDraftStore",
+      "kind": "store",
+      "summary": "按 ChatId 保存聊天输入草稿的内存存储。",
+      "description": "ChatDraftStore 为 Kotlin object，使用 ConcurrentHashMap 按 ChatId.value 保存未发送的输入文本，提供 get/set/clear；set 写入空字符串时移除条目，clear 删除指定会话草稿。",
+      "constraints": [
+        "草稿仅保存在内存中，不跨进程持久化",
+        "set 空文本等价于删除草稿",
+        "按 ChatId 隔离不同会话草稿"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatDraftStore.kt",
+          "symbols": [
+            "ChatDraftStore"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "app-feature-chat-chat-screen",
+      "label": "用户交互与 AndroidView WebView 生命周期事件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-chat-viewmodel",
+      "label": "创建并调用 ChatViewModel 管理聊天状态与动作",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-chat-draft",
+      "label": "读取/保存/清空当前会话输入草稿",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-chat-dialogs",
+      "label": "通过 ChatDialogsHost 展示会话/资源/预览/变量对话框",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-chat-markdown",
+      "label": "渲染消息 Markdown、推理折叠块并提取 HTML 卡片",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-chat-image",
+      "label": "渲染楼层图片卡片与图片灯箱",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-di",
+      "label": "通过 StminiAppContainer 访问各领域 Facade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-shell",
+      "label": "使用主题令牌、通用 UI 组件与 CharacterAvatar",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-platform",
+      "label": "读取 CodeBlockCollapseMode 与 ExtensionRuntimeConfig",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-webview",
+      "label": "创建/托管 StminiWebViewHost 并提交 WebViewRenderRequest",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "core-engine-facade",
+      "label": "调用 ChatFacade、CharacterFacade、GroupFacade、ResourceFacade、SpeechFacade 与 ImageGenFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "core-runtime-extension",
+      "label": "读取 ExtensionFacade 运行时状态与安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "core-model-assets",
+      "label": "使用 ChatMessage、ChatSessionSnapshot、CharacterSummary 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "core-model-llm",
+      "label": "使用 ChatGenPreferences、媒体与生成相关模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "core-model-contracts",
+      "label": "使用 DomainResult 与 DomainError 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "app-di",
+      "label": "通过 StminiAppContainer 调用 Facade 与运行时服务",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "app-platform",
+      "label": "prepareAttachment 使用 SafByteSource 读取 SAF 字节",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "app-webview",
+      "label": "会话切换时调用 WebViewHostCoordinator.requestRebuild",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-engine-facade",
+      "label": "调用 ChatFacade、SpeechFacade 与 MemoryFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-engine-memory",
+      "label": "触发记忆相关会话操作",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-engine-stscript",
+      "label": "通过 StscriptExecutor 执行斜杠命令",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-runtime-extension",
+      "label": "读取扩展运行时状态与审批配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-runtime-xiaobaix",
+      "label": "通过 XiaobaiContextBridge.publishAll 发布消息事件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-model-assets",
+      "label": "使用 ChatId、MessageId、ChatMessage、ChatSessionSnapshot 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-model-llm",
+      "label": "使用 PendingUserAttachment、GenerationStreamState 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-model-contracts",
+      "label": "返回 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chats-list",
+      "to": "app-di",
+      "label": "通过容器读取 ChatFacade、CharacterFacade 与 GroupFacade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chats-list",
+      "to": "app-shell",
+      "label": "使用主题、通用组件、CharacterAvatar 与格式化工具",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chats-list",
+      "to": "app-feature-manage",
+      "label": "复用 CharactersViewModel 执行卡片导入与会话打开",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chats-list",
+      "to": "core-engine-facade",
+      "label": "通过 ChatFacade/CharacterFacade/GroupFacade 读取会话与角色数据",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chats-list",
+      "to": "core-model-assets",
+      "label": "使用 ChatSessionSummary、CharacterSummary、GroupSummary 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "app-di",
+      "label": "通过容器访问 ChatFacade、ResourceFacade 与 ScopedVariableRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "app-shell",
+      "label": "使用编辑风对话框样式与通用 UI 组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "core-engine-facade",
+      "label": "查询/删除会话并读取提示词与资源配置",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "core-runtime-extension",
+      "label": "读取作用域变量与扩展安全策略",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "core-model-assets",
+      "label": "使用 ChatSessionSummary、ChatId 与资源摘要模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "core-model-runtime",
+      "label": "使用 BridgeSecurityPolicy 与作用域变量相关模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-dialogs",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 与分页结果",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-markdown",
+      "to": "app-shell",
+      "label": "使用主题令牌与编辑风排版样式",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-markdown",
+      "to": "core-model-assets",
+      "label": "解析 ChatMessage 内容与额外数据",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "external",
+      "label": "Android BitmapFactory 解码媒体位图",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "app-di",
+      "label": "通过容器访问 MediaAttachmentStore 与图片生成 Facade",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "app-shell",
+      "label": "使用编辑风卡片、输入框、按钮与图标组件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "core-storage-media",
+      "label": "通过 MediaAttachmentStore 读取媒体字节",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "core-engine-image-group",
+      "label": "调用 ImageGenFacade 执行图片生成/删除等操作",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "core-model-llm",
+      "label": "使用 FloorImageRecord、ImageGenConfig、ImageRecordStatus 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-image",
+      "to": "core-model-contracts",
+      "label": "处理 DomainResult 结果",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-draft",
+      "to": "core-model-assets",
+      "label": "使用 ChatId 作为草稿键",
+      "direction": "oneway"
+    }
+  ]
+}

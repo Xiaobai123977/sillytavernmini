@@ -1,0 +1,62 @@
+{
+  "parent": "core-runtime-bridge",
+  "nodes": [
+    {
+      "id": "core-runtime-bridge-webview-bridge",
+      "name": "WebView Bridge",
+      "kind": "bridge",
+      "summary": "WebView 桥接协议核心：帧注册、消息鉴权、能力校验、任务取消与 epoch 撤销",
+      "description": "实现 WebViewBridgePort，管理 frame 注册表与 FrameHandle 令牌代次，校验 auth.frameId/runtimeId/tokenGeneration/scopeEpoch，解析并限制桥接信封大小，按方法与审批授权调用注入 handler，并提供活动帧计数、token 轮换、window proxy 绑定及撤销时协程取消。",
+      "constraints": [
+        "单条消息 UTF-8 字节数不得超过 16MB，非 JSON 对象返回 PROTOCOL_ERROR",
+        "frameId、runtimeId、tokenGeneration、scopeEpoch 任一校验失败返回 DENIED 或 EXPIRED_EPOCH",
+        "注销帧、轮换 token 或撤销 epoch 会取消该帧运行中的桥接任务",
+        "已撤销 epoch 的帧注册与消息处理被拒绝"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/WebViewBridgeImpl.kt",
+          "symbols": ["WebViewBridgeImpl"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "core-runtime-bridge-webview-bridge",
+      "label": "WebView 或原生宿主注入的已鉴权桥接信封",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-bridge-webview-bridge",
+      "to": "core-runtime-extension",
+      "label": "读取持久审批授权并在 epoch 撤销时同步撤销审批",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "core-runtime-bridge-webview-bridge",
+      "to": "core-runtime-tavernhelper",
+      "label": "通过注入 handler 转发 tavern.* 请求",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-bridge-webview-bridge",
+      "to": "core-runtime-xiaobaix",
+      "label": "通过注入 handler 转发 xiaobai.*/xiaobaix.* 请求",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-bridge-webview-bridge",
+      "to": "core-model-runtime",
+      "label": "使用 FrameRegistration、FrameHandle、BridgeRequestEnvelope 等协议模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-bridge-webview-bridge",
+      "to": "core-engine-stscript",
+      "label": "可选 SlashCommandPort 斜杠命令转发",
+      "direction": "oneway"
+    }
+  ]
+}

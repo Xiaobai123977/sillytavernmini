@@ -1,0 +1,213 @@
+{
+  "parent": "core-model-contracts",
+  "nodes": [
+    {
+      "id": "core-model-contracts-domain-result",
+      "name": "Domain Result & Error Contracts",
+      "kind": "component",
+      "summary": "统一领域结果、错误分类、游标分页与可选字段包装",
+      "description": "DomainResult.Ok/Err 与 sealed DomainError（NotFound、Conflict、Validation、IntegrityFailed、AuthOrConfig、LlmFailure、Cancelled）构成 core-model 及所有上层模块的统一结果边界；LlmErrorCode 枚举 LLM 失败原因；PageRequest/PageResult 定义以 updatedAtEpochMs DESC、id ASC 排序的不透明 Base64 游标分页；OptionalField 区分 Unset 与显式值（含显式 null），用于 Facade 边界的部分更新语义。",
+      "constraints": [
+        "PageRequest.limit 必须位于 1..200 区间",
+        "DomainError.Conflict 的 fields 集合在构造时冻结为不可变集合",
+        "OptionalField.Unset 与 Explicit(null) 语义不同，前者表示未提供字段，后者表示显式清空",
+        "PageResult 的 items 为不可变列表"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/DomainResult.kt",
+          "symbols": [
+            "DomainResult",
+            "DomainResult.Ok",
+            "DomainResult.Err",
+            "DomainError",
+            "DomainError.NotFound",
+            "DomainError.Conflict",
+            "DomainError.Validation",
+            "DomainError.IntegrityFailed",
+            "DomainError.AuthOrConfig",
+            "DomainError.LlmFailure",
+            "DomainError.Cancelled",
+            "LlmErrorCode",
+            "PageRequest",
+            "PageResult",
+            "OptionalField"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-contracts-facades",
+      "name": "Domain Facade Interfaces",
+      "kind": "component",
+      "summary": "角色/资源/群组/AI 网关/聊天/扩展/记忆等 Facade 接口与流式状态契约",
+      "description": "Facades.kt 定义各领域对外门面：CharacterFacade、ResourceFacade、GroupFacade、AiGatewayFacade、ChatFacade、ExtensionFacade、MemoryFacade/RecallMemoryFacade；并包含生成流状态 GenerationStreamSnapshot/GenerationStreamLifecycle/GenerationStreamState、ChatUiEvent、PromptPreviewSnapshot、记忆中心摘要模型以及 ExtensionApprovalRequest 审批状态机（approve/deny/expire/revokePersistedGrant/consume）。",
+      "constraints": [
+        "ChatFacade.bindSessionResources 严格乐观并发，baseRevision 必须等于当前 revision",
+        "ExtensionApprovalRequest 仅 PENDING 可 approve/deny；persist=false 的批准只能 consume 一次",
+        "ExtensionFacade.resolveApproval 必须在状态转换时原子校验 expectedRevision",
+        "ResourceFacade.deleteWorldbook 需通过 AssetTransactionRunner 原子删除本体并清理全局/角色/会话引用",
+        "PromptPreviewSnapshot 返回的列表均冻结为不可变"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/Facades.kt",
+          "symbols": [
+            "CharacterFacade",
+            "ResourceFacade",
+            "GroupFacade",
+            "AiGatewayFacade",
+            "GenerationStreamSnapshot",
+            "GenerationStreamLifecycle",
+            "GenerationStreamState",
+            "ChatUiEvent",
+            "PromptPreviewSnapshot",
+            "ChatFacade",
+            "ExtensionApprovalRequest",
+            "ExtensionApprovalStatus",
+            "ExtensionRuntimeSnapshot",
+            "ExtensionFacade",
+            "MemoryEntrySummary",
+            "MemoryRecallHit",
+            "CompactionReport",
+            "MemoryCenterSnapshot",
+            "MemoryFacade",
+            "RecallMemoryFacade"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-contracts-ports",
+      "name": "Repository & Port Boundaries",
+      "kind": "component",
+      "summary": "时钟/密钥/持久化端口、各资产仓储接口、LLM/媒体/语音/桥接/记忆/脚本执行端口",
+      "description": "Ports.kt 声明纯 JVM 端口：Clock、IdGenerator、SecretStore、RuntimeStatePersistencePort、AssetTransactionRunner；Character/Worldbook/Preset/Regex/QuickReply/Persona/Group/Chat/Settings/AiConfig/RequestLog 仓储接口与 ModelCatalogCacheStore；ModelConfigResolver、LlmClient、ImagePlatformTranscoder、SlashCommandPort、ImageSanitizerPort、DocumentExtractorPort、MediaAttachmentStore、SpeechClient/SpeechConfigRepository/SpeechOutputAdapter/SpeechFacade、WebViewBridgePort、ScopedVariableRepository、ExtensionDocumentStore/ExtensionApprovalStore、EmbeddingClient、MemoryStore、ChatMemoryAtomicCoordinator、ScriptCommandRegistry/Executor 等。",
+      "constraints": [
+        "MemoryStore.commitDistillation 需在单事务内完成 atom/profile/checkpoint 写入并校验 expectedGlobalVersion",
+        "ExtensionApprovalStore.revokeEpoch 过期本 epoch 的 pending 与一次性批准，持久授权保留",
+        "WebViewBridgePort 要求认证上下文 BridgeAuthContext，旧 handleRawMessage 已弃用",
+        "ChatMemoryAtomicCoordinator 保证聊天变更与记忆检查点游标失效在同一事务内完成",
+        "EmbeddingBatch 保证每个向量维度与声明的 EmbeddingModelIdentity 一致"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/Ports.kt",
+          "symbols": [
+            "Clock",
+            "IdGenerator",
+            "SecretStore",
+            "RuntimeStatePersistencePort",
+            "AssetTransactionRunner",
+            "CharacterRepository",
+            "WorldbookRepository",
+            "PresetRepository",
+            "RegexRepository",
+            "QuickReplyRepository",
+            "PersonaRepository",
+            "GroupRepository",
+            "ChatRepository",
+            "SettingsRepository",
+            "AiConfigRepository",
+            "RequestLogRepository",
+            "ModelCatalogCacheStore",
+            "ModelCatalogStatus",
+            "ModelConfigResolver",
+            "LlmClient",
+            "ImagePlatformTranscoder",
+            "SlashPermissionTier",
+            "SlashClassification",
+            "SlashCommandPort",
+            "ImageSanitizerPort",
+            "DocumentExtractorPort",
+            "MediaAttachmentStore",
+            "SpeechClient",
+            "SpeechConfigRepository",
+            "SpeechOutputAdapter",
+            "SpeechFacade",
+            "WebViewBridgePort",
+            "ScopedVariableRepository",
+            "ExtensionDocumentStore",
+            "ExtensionApprovalStore",
+            "EmbeddingBatch",
+            "EmbeddingClient",
+            "MemoryStore",
+            "ChatMemoryAtomicCoordinator",
+            "ScriptCommandContext",
+            "ScriptExecutionResult",
+            "ScriptCommandExecutor",
+            "ScriptCommandRegistry"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-contracts-domain-result",
+      "label": "facade 方法返回 DomainResult/DomainError 并复用 OptionalField 分页契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-ports",
+      "to": "core-model-contracts-domain-result",
+      "label": "端口方法以 DomainResult 与 PageRequest/PageResult 表达结果",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-contracts-ports",
+      "label": "ExtensionFacade.bridgePort 暴露 WebViewBridgePort",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-assets",
+      "label": "引用角色/资源/群组/聊天模型与 RawJsonDocument",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-llm",
+      "label": "引用 AiProviderConfig/AiPoolEntry/LlmMessage/RedactedRequestLog 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-memory",
+      "label": "RecallMemoryFacade 引用 RecallAtom/RecallProfile/MemoryCheckpoint",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-facades",
+      "to": "core-model-runtime",
+      "label": "ExtensionFacade 引用 BridgeSecurityPolicy 与 ExtensionRuntimeSnapshot 依赖",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-ports",
+      "to": "core-model-assets",
+      "label": "仓储端口引用 CharacterDetail/WorldbookDetail/ChatSessionSnapshot/FieldPatch 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-ports",
+      "to": "core-model-llm",
+      "label": "LlmClient/ModelConfigResolver 引用 GenerationPlan/LlmRequest/LlmStreamEvent 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-ports",
+      "to": "core-model-memory",
+      "label": "MemoryStore/EmbeddingClient 引用 RecallAtom/EmbeddingBatch 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-contracts-ports",
+      "to": "core-model-runtime",
+      "label": "WebViewBridgePort/ScopedVariableRepository 引用 FrameRegistration/VariableSnapshot 等模型",
+      "direction": "oneway"
+    }
+  ]
+}

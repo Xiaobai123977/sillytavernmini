@@ -1,0 +1,291 @@
+{
+  "parent": "app-shell",
+  "nodes": [
+    {
+      "id": "app-shell-manifest",
+      "name": "Android Manifest",
+      "kind": "manifest",
+      "summary": "声明应用权限、Application 类、入口 Activity 与基础运行配置。",
+      "description": "AndroidManifest.xml 声明 INTERNET 权限，注册 StminiApplication 为应用入口，MainActivity 为 LAUNCHER 导出 Activity，并开启 usesCleartextTraffic、allowBackup 与 RTL 支持。",
+      "constraints": [
+        "MainActivity 导出且为 LAUNCHER 入口",
+        "usesCleartextTraffic=true，允许明文 HTTP 流量"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/AndroidManifest.xml"
+        }
+      ]
+    },
+    {
+      "id": "app-shell-application",
+      "name": "StminiApplication",
+      "kind": "component",
+      "summary": "Application 生命周期入口：创建 AppBootstrapHolder 并触发一次性异步引导。",
+      "description": "StminiApplication 在 onCreate 中构造 AppBootstrapHolder 并调用 initializeOnce；通过 bootstrapHolder 暴露引导状态，container 属性仅在引导 Ready 后返回 StminiAppContainer，否则抛出错误。",
+      "constraints": [
+        "onCreate 必须完成 bootstrapHolder 创建并启动 initializeOnce",
+        "container 仅在 AppBootstrapState.Ready 时可访问"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/StminiApplication.kt",
+          "symbols": [
+            "StminiApplication"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-main-activity",
+      "name": "MainActivity",
+      "kind": "component",
+      "summary": "单 Activity Compose 入口：监听引导状态并在 Ready 后渲染主题化导航图。",
+      "description": "MainActivity 启用 edge-to-edge，收集 AppBootstrapHolder.bootstrapState：Loading 显示准备提示，Failed 显示错误详情，Ready 时读取 DisplayPreferences、解析导入字体并通过 StminiTheme 包裹 StminiNavGraph。",
+      "constraints": [
+        "仅在 AppBootstrapState.Ready 时进入 StminiNavGraph",
+        "字体解析缓存仅保留当前 importedFonts 中的有效字体 id"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/MainActivity.kt",
+          "symbols": [
+            "MainActivity"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-navigation",
+      "name": "StminiNavGraph",
+      "kind": "navigation",
+      "summary": "应用主导航图：底部聊天/资源/设置三主入口与聊天、角色、编辑器、资源、设置子路由。",
+      "description": "StminiNavGraph 使用 Compose Navigation 注册 chats/resources/settings 主目的地及 chat/{chatId}、角色与群组编辑、世界书/预设/正则/人设/快捷回复编辑器、各类设置子页面路由，并在主页面显示自定义底部导航栏。",
+      "constraints": [
+        "聊天 ID 等路由参数经 URLEncoder/URLDecoder 编解码",
+        "仅主目的地显示底部导航栏"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/navigation/StminiNavGraph.kt",
+          "symbols": [
+            "StminiNavGraph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-theme",
+      "name": "StminiTheme",
+      "kind": "theme",
+      "summary": "编辑风格主题系统：调色板、字体排版、形状与外观偏好。",
+      "description": "StminiTheme.kt 定义 BuiltInSerifFontFamily、StminiShapes、AppearancePreference、StminiPalette、StminiThemeTokens、LocalSystemDensity 等主题令牌，按 DisplayPreferences 解析明暗配色、字体与字号，并通过 StminiTheme 组合局部提供。",
+      "constraints": [
+        "外观模式由 AppearancePreference 与 DisplayPreferences 共同决定",
+        "字体解析失败时回退到内置字体"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/theme/StminiTheme.kt",
+          "symbols": [
+            "StminiTheme",
+            "StminiThemeTokens",
+            "StminiShapes",
+            "AppearancePreference",
+            "BuiltInSerifFontFamily"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-components",
+      "name": "Stmini UI Components",
+      "kind": "ui-kit",
+      "summary": "通用编辑风 Compose 组件与图标集合。",
+      "description": "StminiComponents.kt 提供 StminiIcons、HairlineDivider、EditorialHeader、EditorialCard、SettingsGroupCard/Row、HairlineListRow、SunkenSegmentedBar/Chip、PrimaryCtaButton、SecondaryOutlineButton、EditorialTextField、EditorialSwitchRow、StatusBanner、ConfirmDeleteDialog、EmptyStateCard 及 JsonPatchHelper 等复用组件。",
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/ui/StminiComponents.kt",
+          "symbols": [
+            "StminiIcons",
+            "EditorialHeader",
+            "EditorialCard",
+            "PrimaryCtaButton",
+            "ConfirmDeleteDialog",
+            "JsonPatchHelper"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-labels",
+      "name": "Stmini Labels & Formatting",
+      "kind": "ui",
+      "summary": "领域枚举中文标签与数值/字节格式化工具。",
+      "description": "StminiLabels.kt 为 ProviderKind、TtsEngineKind、ImageBackendKind、BackupRestoreMode、AppThemeMode、CodeBlockCollapseMode、HostLifecycleState 等提供 labelZh 扩展，并提供 diagnosticStepLabelZh、displaySizeLabelZh、formatBytesZh、formatDecimal、formatFloat 等格式化函数。",
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/ui/StminiLabels.kt",
+          "symbols": [
+            "ProviderKind.labelZh",
+            "TtsEngineKind.labelZh",
+            "AppThemeMode.labelZh",
+            "formatBytesZh",
+            "formatDecimal"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-shell-character-avatar",
+      "name": "CharacterAvatar",
+      "kind": "ui",
+      "summary": "角色头像加载缓存、展示组件与头像灯箱。",
+      "description": "CharacterAvatar.kt 提供 CharacterAvatarCache（LRU/状态流缓存）、CharacterAvatar 组件与 CharacterAvatarLightboxDialog，按 CharacterId 从容器头像仓储读取字节、采样解码并展示。",
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/ui/CharacterAvatar.kt",
+          "symbols": [
+            "CharacterAvatarCache",
+            "CharacterAvatar",
+            "CharacterAvatarLightboxDialog"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "app-shell-manifest",
+      "label": "Android 系统解析清单并启动应用",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-manifest",
+      "to": "app-shell-application",
+      "label": "声明 android:name=.StminiApplication",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-manifest",
+      "to": "app-shell-main-activity",
+      "label": "声明 LAUNCHER Activity .MainActivity",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-application",
+      "to": "app-di",
+      "label": "构造并启动 AppBootstrapHolder 异步引导",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-main-activity",
+      "to": "app-shell-application",
+      "label": "读取 bootstrapHolder 与引导状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-main-activity",
+      "to": "app-shell-navigation",
+      "label": "Ready 状态渲染 StminiNavGraph",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-main-activity",
+      "to": "app-shell-theme",
+      "label": "使用 StminiTheme 包裹应用内容",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-main-activity",
+      "to": "app-di",
+      "label": "收集 AppBootstrapState 与 DisplayPreferences",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-main-activity",
+      "to": "app-platform",
+      "label": "解析 DisplayPreferences 与导入字体文件",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-navigation",
+      "to": "app-shell-theme",
+      "label": "读取 AppearancePreference 与主题色板",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-navigation",
+      "to": "app-shell-components",
+      "label": "使用 HairlineDivider 与 StminiIcons",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-navigation",
+      "to": "app-feature-chat",
+      "label": "注册并渲染聊天列表与聊天室页面",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-navigation",
+      "to": "app-feature-manage",
+      "label": "注册并渲染角色/编辑器/资源/设置页面",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-navigation",
+      "to": "app-di",
+      "label": "向各页面传递 StminiAppContainer",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-theme",
+      "to": "app-platform",
+      "label": "读取 AppThemeMode 与 DisplayPreferences",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-components",
+      "to": "app-shell-theme",
+      "label": "使用 StminiShapes、StminiThemeTokens 与内置字体",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-components",
+      "to": "core-model-assets",
+      "label": "JsonPatchHelper 使用字段补丁与 JSON 文档模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-labels",
+      "to": "app-platform",
+      "label": "为 AppThemeMode/CodeBlockCollapseMode 提供中文标签",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-labels",
+      "to": "app-webview",
+      "label": "为 HostLifecycleState 提供中文标签",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-labels",
+      "to": "core-model-llm",
+      "label": "为 ProviderKind/TtsEngineKind/ImageBackendKind 等提供中文标签",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-character-avatar",
+      "to": "app-di",
+      "label": "通过容器读取角色头像数据",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-shell-character-avatar",
+      "to": "core-model-assets",
+      "label": "使用 CharacterId/DomainResult 模型",
+      "direction": "oneway"
+    }
+  ]
+}

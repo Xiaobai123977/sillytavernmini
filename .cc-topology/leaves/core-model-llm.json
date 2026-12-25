@@ -1,0 +1,213 @@
+{
+  "parent": "core-model-llm",
+  "nodes": [
+    {
+      "id": "core-model-llm-providers",
+      "name": "LLM Provider, Routing & Stream Models",
+      "kind": "component",
+      "summary": "AI 提供商/池条目/路由配置、生成计划、LLM 消息/请求与流式事件模型",
+      "description": "LlmModels.kt 定义 SecretMaterial/SecretUpdate 密钥包装，ProviderKind/OpenAiWireMode、SamplingConfig、AiProviderConfig、AiPoolEntry、AiRoutingConfig，PlanStatus/PlanResolveRequest/ResolvedExecutionTarget/PlanTargetSummary/GenerationPlanSummary/GenerationPlan，以及 LlmMessage、LlmRequest、TokenUsage、LlmStreamEvent、RemoteModelInfo、RedactedRequestLog、DiagnosticStepResult、ConnectivityDiagnosticReport。",
+      "constraints": [
+        "SecretMaterial.toString 固定输出 [REDACTED]，仅 unsafeReveal 可读取原文",
+        "AiProviderConfig.baseUrl 必须为 http/https 且规范化 scheme/host 小写并去除末尾斜杠",
+        "OPENAI_COMPATIBLE 提供商必须指定 apiWireMode，其他类型必须为 null",
+        "AiPoolEntry.weight 必须 >= 1",
+        "ResolvedExecutionTarget/GenerationPlan 的 toString 不暴露密钥"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/LlmModels.kt",
+          "symbols": [
+            "SecretMaterial",
+            "SecretUpdate",
+            "ProviderKind",
+            "OpenAiWireMode",
+            "SamplingConfig",
+            "AiProviderConfig",
+            "AiPoolEntry",
+            "AiRoutingConfig",
+            "PlanStatus",
+            "PlanResolveRequest",
+            "ResolvedExecutionTarget",
+            "PlanTargetSummary",
+            "GenerationPlanSummary",
+            "GenerationPlan",
+            "LlmMessage",
+            "LlmRequest",
+            "TokenUsage",
+            "LlmStreamEvent",
+            "RemoteModelInfo",
+            "RedactedRequestLog",
+            "DiagnosticStepResult",
+            "ConnectivityDiagnosticReport"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-llm-chat-prefs",
+      "name": "Chat Generation Preferences",
+      "kind": "component",
+      "summary": "聊天生成、采样默认值、世界书扫描与交互偏好模型",
+      "description": "ChatGenPreferences.kt 定义纯 Kotlin 偏好数据类，覆盖流式开关、上下文与回复 token 上限、默认采样参数（temperature/topP/topK/penalty）、世界书扫描深度/预算/递归/大小写/整词/最大递归步数，以及折叠思考、发送自动滚动、回车发送与默认群聊策略。",
+      "constraints": [
+        "默认 streamEnabled=true、maxContextTokens=8192、worldInfoScanDepth=4、worldInfoTokenBudget=2048",
+        "默认群聊策略为 GroupActivationStrategy.NATURAL"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/ChatGenPreferences.kt",
+          "symbols": [
+            "ChatGenPreferences"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-llm-media",
+      "name": "Attachment & Media Models",
+      "kind": "component",
+      "summary": "聊天附件、图片安全附件、文档抽取样本与模型能力模型",
+      "description": "MediaModels.kt 定义 AttachmentKind、ImageDimensions、SafeImageAttachment、ExtractedDocumentSample、ChatAttachmentRef、PendingUserAttachment、LlmAttachmentPart，以及 ModelCapabilities/ResolvedModelCapabilities，支撑图片转码、PDF/文档文本提取与 LLM 附件装配。",
+      "constraints": [
+        "SafeImageAttachment/PendingUserAttachment 构造时复制字节数组并在访问时返回副本",
+        "LlmAttachmentPart 区分引用（ofReference，无内联数据）与内联（ofInline，base64Data）两种形态",
+        "ResolvedModelCapabilities 默认 vision=false、pdf=false"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/MediaModels.kt",
+          "symbols": [
+            "AttachmentKind",
+            "ImageDimensions",
+            "SafeImageAttachment",
+            "ExtractedDocumentSample",
+            "ChatAttachmentRef",
+            "PendingUserAttachment",
+            "LlmAttachmentPart",
+            "ModelCapabilities",
+            "ResolvedModelCapabilities"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-llm-speech",
+      "name": "Speech & TTS Models",
+      "kind": "component",
+      "summary": "TTS 引擎配置、自动朗读模式、播放状态与音频载荷模型",
+      "description": "SpeechModels.kt 定义 TtsEngineKind、AutoSpeakMode、SpeechAuthMode、SpeechConfig（引擎、自动朗读、气泡、baseUrl、speechPath、模型/音色/语速/指令、鉴权方式与密钥引用）、SpeechPlaybackState 与防御性拷贝的 SpeechAudioPayload。",
+      "constraints": [
+        "SpeechConfig.baseUrl 非空时必须是合法 http/https URI 且去除末尾斜杠",
+        "speed 必须有限并收敛到 0.25..4.0",
+        "ready 仅在 SYSTEM 引擎或 OPENAI_COMPATIBLE 且 apiReady 时为 true",
+        "SpeechAudioPayload 构造时复制字节数组并在访问时返回副本"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/SpeechModels.kt",
+          "symbols": [
+            "TtsEngineKind",
+            "AutoSpeakMode",
+            "SpeechAuthMode",
+            "SpeechConfig",
+            "SpeechPlaybackState",
+            "SpeechAudioPayload"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-model-llm-imagegen",
+      "name": "Image Generation Models & Ports",
+      "kind": "component",
+      "summary": "图片生成配置、NAI/ComfyUI 预设、角色外观、楼层图片记录及生成客户端/仓储/门面接口",
+      "description": "ImageGenModels.kt 定义 ImageBackendKind、ImageOrientation、ImageRecordStatus、PreciseReferenceType、AppearanceSource、ComfyPresetKind/Mode，ImageGenConfig、NaiEndpoint/NaiVibeRef/NaiPreciseRefConfig/NaiPlan/ArtistPreset/NaiVibeItem/NaiPreciseRefItem、ComfyServer/ComfySimpleConfig/ComfyPreset、ComicItem/ComicLayout、CharAppearanceEntry/CharAppearanceChange、ImageCharacterPrompt、ImageGenMeta、FloorImageRecord、ImageGenRequest、GeneratedImage，以及 ImageGenClient/ImageGenRepository/ImageGenFacade 接口。",
+      "constraints": [
+        "FloorImageRecord 状态由 ImageRecordStatus 表示（QUEUED/GENERATING/READY/FAILED/CANCELLED）",
+        "ImageGenFacade.deleteFloorImage 默认返回 unsupported 校验错误"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/ImageGenModels.kt",
+          "symbols": [
+            "ImageBackendKind",
+            "ImageOrientation",
+            "ImageRecordStatus",
+            "PreciseReferenceType",
+            "AppearanceSource",
+            "ComfyPresetKind",
+            "ComfyPresetMode",
+            "ImageGenConfig",
+            "NaiEndpoint",
+            "NaiVibeRef",
+            "NaiPreciseRefConfig",
+            "NaiPlan",
+            "ArtistPreset",
+            "NaiVibeItem",
+            "NaiPreciseRefItem",
+            "ComfyServer",
+            "ComfySimpleConfig",
+            "ComfyPreset",
+            "ComicItem",
+            "ComicLayout",
+            "CharAppearanceEntry",
+            "CharAppearanceChange",
+            "ImageCharacterPrompt",
+            "ImageGenMeta",
+            "FloorImageRecord",
+            "ImageGenRequest",
+            "GeneratedImage",
+            "ImageGenClient",
+            "ImageGenRepository",
+            "ImageGenFacade"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-llm-providers",
+      "to": "core-model-llm-media",
+      "label": "LlmMessage 携带 LlmAttachmentPart 附件与模型能力引用",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-providers",
+      "to": "core-model-assets",
+      "label": "使用 ProviderId/PoolEntryId 等强类型 ID",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-providers",
+      "to": "core-model-contracts",
+      "label": "LlmStreamEvent.Failed 使用 DomainError.LlmFailure，错误码枚举定义于契约分片",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-chat-prefs",
+      "to": "core-model-assets",
+      "label": "默认群聊策略引用 GroupActivationStrategy",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-speech",
+      "to": "core-model-assets",
+      "label": "SpeechPlaybackState 引用 MessageId",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-imagegen",
+      "to": "core-model-assets",
+      "label": "FloorImageRecord 引用 ChatId/MessageId",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-llm-imagegen",
+      "to": "core-model-contracts",
+      "label": "ImageGenClient/Repository/Facade 以 DomainResult 表达结果并暴露 StateFlow",
+      "direction": "oneway"
+    }
+  ]
+}

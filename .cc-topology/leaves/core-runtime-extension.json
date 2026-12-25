@@ -1,0 +1,132 @@
+{
+  "parent": "core-runtime-extension",
+  "nodes": [
+    {
+      "id": "core-runtime-extension-facade",
+      "name": "Extension Facade",
+      "kind": "service",
+      "summary": "扩展运行时门面：管理桥接安全策略、扩展设置、活动帧计数快照与审批解析",
+      "description": "实现 ExtensionFacade，持有 ExtensionApprovalStore 与 WebViewBridgePort，维护 settingsRevision 与 policyRevision 乐观并发，持久化 extension-settings，并在策略或帧数变化时发布 ExtensionRuntimeSnapshot。",
+      "constraints": [
+        "安全策略与设置更新使用 revision 乐观并发校验",
+        "设置持久化异常映射为 DomainError.IntegrityFailed，取消异常继续上抛"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/ExtensionFacadeImpl.kt",
+          "symbols": ["ExtensionFacadeImpl"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-extension-approval-store",
+      "name": "Extension Approval Store",
+      "kind": "repository",
+      "summary": "扩展能力审批存储：创建、查询、解析审批请求与持久授权，支持 epoch 撤销",
+      "description": "实现 ExtensionApprovalStore，以 Mutex 串行化管理 ExtensionApprovalRequest，提供 pending/persisted 查询、按 frameId/runtimeId/capability/scopeEpoch 查找授权、审批解析、一次性授权消费以及按 epoch 批量过期。",
+      "constraints": [
+        "重复 requestId 返回 Conflict，已撤销 scopeEpoch 拒绝新请求",
+        "resolve、revokePersistedGrant、consumeOneTimeGrant 均校验 expectedRevision",
+        "审批变更通过 approvals StateFlow 发布"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/ExtensionApprovalStoreImpl.kt",
+          "symbols": ["ExtensionApprovalStoreImpl"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-extension-document-store",
+      "name": "Extension Document Store",
+      "kind": "repository",
+      "summary": "扩展文档存储：按 extensionId 与 namespace 保存原始 JSON 文档，支持 epoch 与乐观 revision",
+      "description": "实现 ExtensionDocumentStore，维护 extensionId/namespace 维度的文档单元、epoch 映射与撤销集合，提供 read/write/delete、readRaw/writeRaw、命名空间辅助方法、reloadFromStore，并通过 RuntimeStatePersistencePort 持久化 extension-documents。",
+      "constraints": [
+        "scopeEpoch 不匹配或已撤销返回 Conflict",
+        "baseRevision 不匹配返回 VariableCommitResult.Conflict",
+        "对象写入采用深合并并原样保留 RawJsonDocument 字段"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/ExtensionDocumentStoreImpl.kt",
+          "symbols": ["ExtensionDocumentStoreImpl"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-extension-scoped-variable-repository",
+      "name": "Scoped Variable Repository",
+      "kind": "repository",
+      "summary": "作用域变量仓储：按 ScopeKey 稳定身份保存 revisioned JSON 变量并支持 epoch 撤销",
+      "description": "实现 ScopedVariableRepository，按 ScopeKey 分锁串行化 read/write/patch，支持 bumpScopeEpoch、revokeEpoch、activeEpochFor 与 reloadFromStore；每个作用域通过 SHA-256 哈希键 variable-* 经 RuntimeStatePersistencePort 持久化。",
+      "constraints": [
+        "同一 ScopeKey 写入互斥，patch 仅接受 JSON 对象合并",
+        "已撤销 epoch 的读取返回 Conflict，写入返回 ExpiredEpoch",
+        "epoch 撤销只拒绝旧访问，不删除稳定作用域数据"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/ScopedVariableRepositoryImpl.kt",
+          "symbols": ["ScopedVariableRepositoryImpl"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-extension-capability-detector",
+      "name": "Capability Manifest Detector",
+      "kind": "component",
+      "summary": "能力清单检测器：扫描角色卡 JSON 识别扩展能力特征并判定 CapabilityLevel",
+      "description": "从 RawJsonDocument 的 extensions 与全部字符串值中识别 tavern_helper、th_scripts、LittleWhiteBox、lwb-state3、regex_scripts、world、varevent、mvu、html_script 与外部资源特征，统计格式与 URL，生成 CapabilityManifest 并标记未实现能力。",
+      "constraints": [
+        "仅 regex_scripts 视为已实现，其余检测能力进入 unsupported",
+        "能力等级按特征集合判定为 L0 至 L3",
+        "外部资源检测覆盖 link/script/img 与 font-face 的 https 引用"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/CapabilityManifestDetector.kt",
+          "symbols": ["CapabilityManifestDetector"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-runtime-extension-facade",
+      "to": "core-runtime-extension-approval-store",
+      "label": "resolveApproval 与 pendingApprovals StateFlow",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-extension-facade",
+      "to": "core-runtime-bridge",
+      "label": "WebViewBridgePort：更新安全策略并监听活动帧数",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "core-runtime-extension-facade",
+      "to": "core-storage-store",
+      "label": "通过 RuntimeStatePersistencePort 持久化 extension-settings",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-extension-document-store",
+      "to": "core-storage-store",
+      "label": "通过 RuntimeStatePersistencePort 持久化 extension-documents",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-extension-scoped-variable-repository",
+      "to": "core-storage-store",
+      "label": "通过 RuntimeStatePersistencePort 持久化 variable-*",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-extension-capability-detector",
+      "to": "core-model",
+      "label": "使用并输出 CapabilityManifest 与 CapabilityLevel 模型",
+      "direction": "oneway"
+    }
+  ]
+}

@@ -1,0 +1,240 @@
+{
+  "parent": "core-runtime-tavernhelper",
+  "nodes": [
+    {
+      "id": "core-runtime-tavernhelper-router",
+      "name": "Tavern Helper Router",
+      "kind": "router",
+      "summary": "Tavern Helper 已鉴权协议路由：校验上下文并按变量/消息/世界书/脚本/MVU 前缀分发",
+      "description": "实现 TavernHelperRouter，校验 BridgeAuthContext 与请求一致性，按 tavern.variables、tavern.messages、tavern.worldbook、tavern.scripts、tavern.mvu 前缀转发到对应服务，并委托 tavern.generate 与 tavern.triggerSlash，显式拒绝 updateCheck、developer、devtab 等未支持能力。",
+      "constraints": [
+        "auth.frameId/runtimeId/tokenGeneration 与请求不一致返回 AuthOrConfig",
+        "仅支持白名单 protocol 前缀与 tavern.generate/triggerSlash，其余返回 unsupported",
+        "tavern.updateCheck、developer、devtab 方法固定拒绝"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernHelperRouter.kt",
+          "symbols": ["TavernHelperRouter"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-variable-service",
+      "name": "Tavern Variable Service",
+      "kind": "service",
+      "summary": "Tavern Helper 变量服务：七类作用域映射到稳定 ScopeKey 并执行 revisioned 读写",
+      "description": "定义 TavernVariableScope（global/preset/character/chat/message/script/extension），将作用域解析为 ScopeKey 并委托 ScopedVariableRepository 执行快照读取、替换、深合并插入与条件更新，message 作用域支持最新非 system 消息与显式索引。",
+      "constraints": [
+        "所有写操作携带 scopeEpoch 与 baseRevision，由仓储负责陈旧写与 epoch 冲突检测",
+        "变量路径更新沿用已解析 ScopeKey 的身份归一化",
+        "未知作用域类型在解析时立即失败"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernVariableService.kt",
+          "symbols": ["TavernVariableScope", "TavernVariableService"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-chat-message-service",
+      "name": "Tavern Chat Message Service",
+      "kind": "service",
+      "summary": "Tavern Helper chat_message 适配：消息范围读取、批量补丁、创建与删除",
+      "description": "提供 TavernChatMessage 与 TavernChatMessageCreate 模型，基于 ChatRepository 读取聊天快照，按 range 获取消息，合并并应用 ChatMessagePatch，创建或删除消息，维护 ChatSessionSnapshot 的 revision、swipe 与隐藏状态。",
+      "constraints": [
+        "写入以 expectedRevision 乐观并发保存整个 ChatSessionSnapshot",
+        "refreshMode 仅保留在协议边界，持久化始终执行单次严格保存",
+        "负索引消息 ID 按聊天消息数组尾部解释"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernChatMessageService.kt",
+          "symbols": ["TavernChatMessage", "TavernChatMessageCreate", "TavernChatMessageService"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-worldbook-service",
+      "name": "Tavern Worldbook Service",
+      "kind": "service",
+      "summary": "世界书条目服务：分页汇总、条目增删改排、克隆与作用域绑定",
+      "description": "提供 TavernWorldbookEntry 稳定 ID 视图，基于 WorldbookRepository 读取与修改条目（patchEntry、createEntry、deleteEntry、reorder、clone），并通过 SettingsRepository 管理全局、角色与聊天世界书绑定。",
+      "constraints": [
+        "条目修改基于 baseRevision 乐观并发提交",
+        "条目 ID 缺失或重复时拒绝写入，原始条目字段无损保留",
+        "绑定操作在缺少 SettingsRepository 时返回 Validation 错误"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernWorldbookService.kt",
+          "symbols": ["TavernWorldbookEntry", "TavernWorldbookService"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-script-tree-repository",
+      "name": "Script Tree Repository",
+      "kind": "repository",
+      "summary": "Tavern Helper 脚本树仓储：无损读写 tavern_helper 与旧版 th_scripts",
+      "description": "基于 ExtensionDocumentStore 管理 tavern_helper/character 命名空间脚本树，提供文档快照、replaceTrees、patchScript、importCard/exportCard、readCard/writeCard 与旧版 th_scripts 导入，保留 legacy 脚本的字符串或对象原始形态。",
+      "constraints": [
+        "文档读写携带 scopeEpoch 与 revision，支持冲突检测",
+        "导入导出保留 card extensions 中未涉及的字段",
+        "LegacyTavernScript 保留 wasString 与 raw 原始表示"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/ScriptTreeRepository.kt",
+          "symbols": ["LegacyTavernScript", "ScriptTreeSnapshot", "ScriptTreeDocumentSnapshot", "ScriptTreeRepository"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-json",
+      "name": "Tavern JSON Utilities",
+      "kind": "utility",
+      "summary": "Tavern Helper 内部 JSON 工具：深合并、路径解析与读写删除",
+      "description": "提供 internal JSON 构造辅助、frozen 冻结、deepMerge 深合并、JsonPathPart/JsonPathLookup 与 parseJsonPath/pathParts/setJsonPath/removeJsonPath，供变量、消息、世界书、脚本与 MVU 服务共享无副作用 JSON 操作。",
+      "constraints": [
+        "路径解析对非法括号、空段、非数字数组索引抛出 IllegalArgumentException",
+        "数组索引越界时 setJsonPath 抛出 IllegalArgumentException"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernJson.kt",
+          "symbols": ["JsonPathLookup", "JsonPathPart", "deepMerge", "parseJsonPath", "pathParts", "setJsonPath", "removeJsonPath"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-mvu-service",
+      "name": "MVU Service",
+      "kind": "engine",
+      "summary": "MVU 命令引擎：解析 initvar 与变量操作命令并应用到聊天变量",
+      "description": "定义 MvuLifecycle、MvuCommand、MvuApplyResult 与 MvuBeforeMessageUpdate，解析 [initvar] 与 _.set/insert/remove/unset/assign/add 命令，执行确定性 JSON 路径更新、聊天消息应用与更新前生命周期通知。",
+      "constraints": [
+        "仅支持声明命令子集，未闭合括号、非法路径与未知操作返回 Validation 错误",
+        "initvar 仅在旧数据为空对象时初始化",
+        "remove/unset 无需值参数，其余命令值按宽松 JSON 解析"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/MvuService.kt",
+          "symbols": ["MvuLifecycle", "MvuCommand", "MvuApplyResult", "MvuBeforeMessageUpdate", "MvuService"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-variable-service",
+      "label": "tavern.variables.* 路由",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-chat-message-service",
+      "label": "tavern.messages.* 路由",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-worldbook-service",
+      "label": "tavern.worldbook.* 路由",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-script-tree-repository",
+      "label": "tavern.scripts.* 路由",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-mvu-service",
+      "label": "tavern.mvu.* 路由",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "变量更新使用路径读写辅助",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-engine-facade",
+      "label": "tavern.generate 委托生成代理",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-engine-stscript",
+      "label": "tavern.triggerSlash 委托 SlashCommandPort",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-variable-service",
+      "to": "core-runtime-extension",
+      "label": "ScopedVariableRepository 读写与 epoch/revision 校验",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-variable-service",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "使用 deepMerge 合并变量",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-chat-message-service",
+      "to": "core-storage-repository",
+      "label": "ChatRepository 读取快照与乐观并发保存",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-chat-message-service",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "使用深合并与 JSON 辅助构造消息补丁",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-worldbook-service",
+      "to": "core-storage-repository",
+      "label": "WorldbookRepository 与 SettingsRepository",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-worldbook-service",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "使用 deepMerge 合并条目字段",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-script-tree-repository",
+      "to": "core-runtime-extension",
+      "label": "ExtensionDocumentStore 命名空间文档读写",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-script-tree-repository",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "使用 JSON 深合并与字段辅助",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-mvu-service",
+      "to": "core-runtime-tavernhelper-chat-message-service",
+      "label": "applyMessageUpdate 读取快照并写回消息更新",
+      "direction": "roundtrip"
+    },
+    {
+      "from": "core-runtime-tavernhelper-mvu-service",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "使用 JSON 路径操作与深合并",
+      "direction": "oneway"
+    }
+  ]
+}

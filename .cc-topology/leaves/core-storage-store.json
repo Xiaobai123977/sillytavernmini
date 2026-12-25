@@ -1,0 +1,66 @@
+{
+  "parent": "core-storage-store",
+  "nodes": [
+    {
+      "id": "core-storage-store-blob",
+      "name": "Recoverable Blob Store",
+      "kind": "class",
+      "summary": "崩溃可恢复 Blob 存储：原子写入、启动恢复、孤儿清理与批量事务",
+      "description": "RecoverableBlobStore 以本地目录保存按 key 索引的字节 Blob，通过临时文件写入、原子移动与操作记录实现崩溃可恢复提交；提供 BlobBatchOperation 批量事务、启动时恢复未完成操作与孤儿 Blob 识别清理，完整性损坏时抛出 BlobStoreIntegrityException。",
+      "constraints": [
+        "写入需先落临时文件再原子移动，避免半写状态",
+        "启动需恢复未完成的 BlobOperationRecord 并识别孤儿 Blob",
+        "完整性失败映射为 DomainError.IntegrityFailed"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/store/RecoverableBlobStore.kt",
+          "symbols": ["RecoverableBlobStore", "BlobBatchOperation", "BlobStoreIntegrityException"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-store-runtime-state",
+      "name": "Recoverable Runtime State Persistence",
+      "kind": "class",
+      "summary": "RuntimeStatePersistencePort 的可恢复 Blob 存储适配",
+      "description": "RecoverableRuntimeStatePersistence 将运行时状态的读写委托给 RecoverableBlobStore，为扩展运行时提供基于可恢复 Blob 的状态持久化实现。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/store/RecoverableRuntimeStatePersistence.kt",
+          "symbols": ["RecoverableRuntimeStatePersistence"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-store-runtime-state",
+      "to": "core-storage-store-blob",
+      "label": "委托 Blob 读写",
+      "description": "运行时状态持久化通过 RecoverableBlobStore 完成读写与恢复",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-store-blob",
+      "to": "core-model-runtime",
+      "label": "使用可恢复存储模型",
+      "description": "依赖 BlobCommitState、BlobOperationRecord、RecoverySummary 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-store-blob",
+      "to": "core-model-assets",
+      "label": "使用字节 IO 抽象",
+      "description": "依赖 ByteSource/ByteSink 字节 IO 抽象",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-store-blob",
+      "to": "external",
+      "label": "JVM 文件系统 IO",
+      "description": "依赖 java.io/java.nio 文件通道与原子移动能力",
+      "direction": "oneway"
+    }
+  ]
+}

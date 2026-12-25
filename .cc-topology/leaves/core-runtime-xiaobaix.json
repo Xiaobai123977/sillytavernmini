@@ -1,0 +1,202 @@
+{
+  "parent": "core-runtime-xiaobaix",
+  "nodes": [
+    {
+      "id": "core-runtime-xiaobaix-router",
+      "name": "XiaobaiX Router",
+      "kind": "router",
+      "summary": "小白X 协议路由：鉴权校验、排除能力拒绝、事件去重合并与 handler 分发",
+      "description": "实现 XiaobaiXRouter，校验已鉴权 BridgeAuthContext 与请求一致性，规范化 xiaobai./xiaobai 方法前缀，永久拒绝 ebook、os、agent、cloud 等排除能力，并按 eventId 缓存响应（LRU 256）同时合并并发中的相同事件请求。",
+      "constraints": [
+        "auth.frameId/runtimeId/tokenGeneration 必须与请求一致",
+        "EXCLUDED 中的能力命名空间永久拒绝并返回 capability_unsupported",
+        "相同 eventId 的并发请求共享 CompletableDeferred 结果，异常时清理 in-flight 状态"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiXRouter.kt",
+          "symbols": ["XiaobaiXRouter"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-var-resolver",
+      "name": "Xiaobai Variable Resolver",
+      "kind": "service",
+      "summary": "小白X 变量解析：路径读取、字符串内嵌 YAML/JSON 展开与 xbgetvar 宏替换",
+      "description": "实现 XiaobaiVarResolver，解析点号与方括号变量路径并读取 ScopedVariableRepository 快照，支持字符串值的嵌套 YAML/JSON 展开、xbgetvar 紧凑值输出、xbgetvarYaml 输出以及 {{xbgetvar::...}} 系列宏替换。",
+      "constraints": [
+        "非法变量路径返回 Validation 错误",
+        "变量读取遵循 scoped repository 的 scopeEpoch 校验"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiVarResolver.kt",
+          "symbols": ["XiaobaiVarResolver"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-state-service",
+      "name": "Xiaobai State Service",
+      "kind": "service",
+      "summary": "小白X 状态服务：隔离 LittleWhiteBox_state2 与 lwb-state3 命名空间读写",
+      "description": "实现 XiaobaiStateService，通过 ExtensionDocumentStore 读写扩展命名空间文档，通过 ScopedVariableRepository 读写作用域内 state 容器中的指定命名空间，并保留容器内其他字段。",
+      "constraints": [
+        "命名空间不得为空白，作用域状态根必须是 JSON 对象",
+        "文档命名空间写入透传 baseRevision 冲突检测"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiStateService.kt",
+          "symbols": ["XiaobaiStateService"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-worldbook-bridge",
+      "name": "Xiaobai Worldbook Bridge",
+      "kind": "bridge",
+      "summary": "小白X 世界书桥接：无损解码 entries/originalData 信封并保留条目身份字段",
+      "description": "实现 XiaobaiWorldbookBridge，解码含 entries 与 originalData 的 JSON 信封为 Document，转发 WorldbookRepository 的 importJson/exportJson/patch，并在替换条目时保留顺序、稳定身份字段、originalData 与未提及字段。",
+      "constraints": [
+        "世界书根必须为 JSON 对象，entries 必须为数组或有序对象",
+        "替换条目时固定保留 id、uid、entryId、entry_id 等稳定身份字段"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiWorldbookBridge.kt",
+          "symbols": ["XiaobaiWorldbookBridge"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-context-bridge",
+      "name": "Xiaobai Context Bridge",
+      "kind": "bridge",
+      "summary": "小白X 上下文事件桥：按帧就绪状态与代次实现有界 FIFO 事件投递",
+      "description": "实现 XiaobaiContextBridge，按 frameId 与 scopeEpoch 维护 generation、ready、recreating 与 draining 状态，使用默认 512 条有界队列缓存 ContextEvent，在 markReady 后顺序投递并在帧重建或注销时取消旧代次任务。",
+      "constraints": [
+        "maxPendingPerFrame 必须大于 0，队列满时丢弃最旧事件",
+        "事件名不得为空，未注册或已失活帧发布返回 false",
+        "generation 变化或帧失活时停止当前 drain 循环"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiContextBridge.kt",
+          "symbols": ["XiaobaiContextBridge"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-call-generate-bridge",
+      "name": "Xiaobai CallGenerate Bridge",
+      "kind": "bridge",
+      "summary": "小白X callGenerate 适配器：可取消生成调用与调用前后 epoch 校验",
+      "description": "实现 XiaobaiCallGenerateBridge，将 callGenerate 请求绑定到宿主提供的挂起生成端口，在调用前后校验 scopeEpoch 是否仍有效并在协程取消时继续上抛 CancellationException。",
+      "constraints": [
+        "未绑定生成端口返回 CapabilityUnsupportedError(xiaobaix.generate)",
+        "调用前后 epoch 失效返回 DomainError.Cancelled",
+        "取消异常不吞掉并原样上抛"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiCallGenerateBridge.kt",
+          "symbols": ["XiaobaiCallGenerateBridge"]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-varevent-engine",
+      "name": "Varevent Engine",
+      "kind": "engine",
+      "summary": "Varevent 事件引擎：解析事件块、求值条件表达式并按块逆序选择匹配事件",
+      "description": "实现 VareventEngine，解析 varevent 块与事件分节字段，基于变量读取回调对 &&/||/比较/变量引用条件求值，按块逆序查找首个匹配且含非空 action 的事件，并返回 EventDescriptor 与 display 动作。",
+      "constraints": [
+        "不支持的条件语法返回 varevent_unsupported_condition，非法条件返回 varevent_invalid_condition",
+        "actions 全部为空的事件被跳过",
+        "条件解析器拒绝剩余未消费 token"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/VareventEngine.kt",
+          "symbols": ["VareventEngine"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-var-resolver",
+      "label": "变量读取与宏解析 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-state-service",
+      "label": "状态命名空间 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-worldbook-bridge",
+      "label": "世界书信封 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-context-bridge",
+      "label": "上下文事件与帧就绪 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-call-generate-bridge",
+      "label": "callGenerate handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-varevent-engine",
+      "label": "varevent 解析与求值 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-var-resolver",
+      "to": "core-runtime-extension",
+      "label": "ScopedVariableRepository 读取变量快照",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-state-service",
+      "to": "core-runtime-extension",
+      "label": "ExtensionDocumentStore 与 ScopedVariableRepository 命名空间读写",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-worldbook-bridge",
+      "to": "core-storage-repository",
+      "label": "WorldbookRepository 导入、导出与字段补丁",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-context-bridge",
+      "to": "app-webview",
+      "label": "向 WebView iframe 顺序投递上下文事件",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-call-generate-bridge",
+      "to": "external",
+      "label": "宿主绑定的可取消生成端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-varevent-engine",
+      "to": "external",
+      "label": "调用方提供的变量读取回调 readPath",
+      "direction": "oneway"
+    }
+  ]
+}

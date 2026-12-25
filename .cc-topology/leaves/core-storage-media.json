@@ -1,0 +1,140 @@
+{
+  "parent": "core-storage-media",
+  "nodes": [
+    {
+      "id": "core-storage-media-header-probe",
+      "name": "Media Header Probe",
+      "kind": "object",
+      "summary": "图片魔数 MIME 与尺寸头解析",
+      "description": "MediaHeaderProbe 从字节头识别图片格式（PNG/GIF/WebP/JPEG 等）并解析宽高尺寸，同时提供 magicMime 魔数 MIME 判定，供图片清洗与附件处理复用。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/media/MediaHeaderProbe.kt",
+          "symbols": ["MediaHeaderProbe"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-media-sanitizer",
+      "name": "Image Sanitizer",
+      "kind": "class",
+      "summary": "图片安全清洗与超限转码",
+      "description": "JvmImageSanitizer 实现 ImageSanitizerPort：在源大小、输出大小与边长限制内校验图片，符合要求时直接放行，否则通过 ImagePlatformTranscoder 转码为 JPEG 并限制在 2048 边与 16MB 输出内。",
+      "constraints": [
+        "源上限 64MB、输出上限 16MB、最大边长 2048",
+        "需通过首帧有效性与魔数/尺寸探测，不满足则转码为 JPEG"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/media/JvmImageSanitizer.kt",
+          "symbols": ["JvmImageSanitizer"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-media-attachment",
+      "name": "Media Attachment Store",
+      "kind": "class",
+      "summary": "基于 Blob 存储的媒体附件仓储",
+      "description": "JvmMediaAttachmentStore 实现 MediaAttachmentStore，将媒体附件以 media_att:<id> 键持久化到 RecoverableBlobStore，并将异常映射为完整性领域错误。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/media/JvmMediaAttachmentStore.kt",
+          "symbols": ["JvmMediaAttachmentStore"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-media-office",
+      "name": "Office Document Extractor",
+      "kind": "class",
+      "summary": "Office/HTML 文档文本提取",
+      "description": "JvmOfficeDocumentExtractor 实现 DocumentExtractorPort，解析 DOCX/XLSX/PPTX 等 ZIP 封装文档与 HTML，安全解析 XML（禁用外部实体）、规范化条目路径并输出截断采样的文本。",
+      "constraints": [
+        "单条目上限 32MB、总解压上限 128MB、采样上限 64MB",
+        "ZIP 条目路径需规范化，拒绝穿越",
+        "XML 解析需禁用外部实体与 DTD"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/media/JvmOfficeDocumentExtractor.kt",
+          "symbols": ["JvmOfficeDocumentExtractor"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-media-imagegen",
+      "name": "Image Gen Repository",
+      "kind": "class",
+      "summary": "图片生成配置、角色外观与楼层图片仓储",
+      "description": "JvmImageGenRepository 实现 ImageGenRepository，以 RecoverableBlobStore 持久化图片生成配置、全局/按聊天角色外观与楼层图片记录，使用 Mutex 串行写入并通过 StateFlow 暴露状态，支持 reloadFromStore 重新加载。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/image/JvmImageGenRepository.kt",
+          "symbols": ["JvmImageGenRepository"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-media-sanitizer",
+      "to": "core-storage-media-header-probe",
+      "label": "探测 MIME 与尺寸",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-attachment",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-imagegen",
+      "to": "core-storage-store",
+      "label": "Blob 持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-header-probe",
+      "to": "core-model-llm",
+      "label": "使用 ImageDimensions",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-sanitizer",
+      "to": "core-model-contracts",
+      "label": "清洗端口与结果模型",
+      "description": "实现 ImageSanitizerPort，使用 DomainResult/DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-attachment",
+      "to": "core-model-contracts",
+      "label": "附件存储端口",
+      "description": "实现 MediaAttachmentStore 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-office",
+      "to": "core-model-contracts",
+      "label": "文档提取端口",
+      "description": "实现 DocumentExtractorPort 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-imagegen",
+      "to": "core-model-llm",
+      "label": "图片生成模型",
+      "description": "依赖 ImageGenConfig、CharAppearanceEntry、FloorImageRecord 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-media-office",
+      "to": "external",
+      "label": "XML/ZIP 解析",
+      "description": "依赖 javax.xml 与 java.util.zip 解析 Office 文档",
+      "direction": "oneway"
+    }
+  ]
+}

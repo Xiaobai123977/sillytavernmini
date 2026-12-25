@@ -1,0 +1,119 @@
+{
+  "parent": "core-llm-catalog",
+  "nodes": [
+    {
+      "id": "core-llm-catalog-bundled",
+      "name": "Bundled Model Catalog",
+      "kind": "component",
+      "summary": "内置离线模型目录，作为 models.dev 不可用时的确定性兜底数据源",
+      "description": "定义 BundledModelCatalog 对象，内置 openai/anthropic/google/deepseek/openrouter/alibaba/zhipuai/moonshotai/xai/siliconflow 等提供商的 Model(name/context/output/vision/pdf/reasoning/video) 与 Provider(name/api/models) 数据，供 ModelCatalogRegistry 在远端目录不可用或匹配失败时兜底。",
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/BundledModelCatalog.kt",
+          "symbols": [
+            "BundledModelCatalog",
+            "BundledModelCatalog.Model",
+            "BundledModelCatalog.Provider"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-catalog-registry",
+      "name": "Model Catalog Registry",
+      "kind": "component",
+      "summary": "models.dev 远端模型目录的拉取、缓存、状态发布与模型信息富化",
+      "description": "ModelCatalogRegistry 通过 OkHttp 拉取 https://models.dev/api.json，解析提供商与模型能力，支持缓存恢复（v3/v4 格式）与损坏缓存清理、force/TTL 刷新、失败按 remote -> stale-cache -> bundled 降级并发布 ModelCatalogStatus，提供 lookup/enrich 按提供商别名与模型名规范化匹配补全上下文窗口、输出上限及 vision/pdf/reasoning/video 能力。",
+      "constraints": [
+        "远端目录响应上限 MAX_BYTES = 16 MiB",
+        "缓存 TTL_MS = 14 天，支持 v3/v4 缓存格式解码",
+        "远端失败时按 remote -> stale-cache -> bundled 顺序降级",
+        "请求 callTimeout 固定 30 秒，并用 Mutex 串行化刷新"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/ModelCatalogRegistry.kt",
+          "symbols": [
+            "ModelCatalogRegistry",
+            "ModelCatalogRegistry.DEFAULT_CATALOG_URL",
+            "ModelCatalogRegistry.MAX_BYTES",
+            "ModelCatalogRegistry.TTL_MS",
+            "ModelCatalogRegistry.defaultOffline"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-catalog-google",
+      "name": "Google AI Studio Models Fetcher",
+      "kind": "component",
+      "summary": "分页拉取 Google AI Studio models 端点并过滤支持 generateContent 的模型",
+      "description": "GoogleModels.fetch 以 pageSize=1000 分页请求 Google models 端点，解析 models[].name 并仅保留 supportedGenerationMethods 含 generateContent 的条目，去除 models/ 前缀后返回 RemoteModelInfo；非 2xx 抛出 HttpFailureException，对非法 nextPageToken 与重复分页 token 做防御性校验。",
+      "constraints": [
+        "分页参数 pageSize=1000，重复 pageToken 时抛 IllegalStateException",
+        "仅保留 supportedGenerationMethods 包含 generateContent 的模型"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/GoogleModels.kt",
+          "symbols": [
+            "GoogleModels",
+            "GoogleModels.HttpFailureException",
+            "GoogleModels.fetch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-llm-catalog-capabilities",
+      "name": "Model Capability Resolver",
+      "kind": "component",
+      "summary": "结合协议/线协议与模型目录解析模型 vision/pdf 能力",
+      "description": "ModelCapabilityResolver.resolve 以 overrides 覆盖目录能力，并按 ProviderKind 与 OpenAiWireMode 判定 PDF 能力是否可用（OPENAI_COMPATIBLE 仅 CHAT_COMPLETIONS/RESPONSES 允许，ANTHROPIC/GEMINI 允许），另提供结合 ModelCatalogRegistry.lookup 的重载。",
+      "constraints": [
+        "PDF 能力在 OPENAI_COMPATIBLE 下仅 CHAT_COMPLETIONS 与 RESPONSES 线协议放行"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/ModelCapabilityResolver.kt",
+          "symbols": [
+            "ModelCapabilityResolver",
+            "ModelCapabilityResolver.resolve"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-llm-catalog-registry",
+      "to": "core-llm-catalog-bundled",
+      "label": "offline fallback catalog",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-catalog-capabilities",
+      "to": "core-llm-catalog-registry",
+      "label": "lookup model metadata",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-catalog-registry",
+      "to": "external",
+      "label": "GET https://models.dev/api.json",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-catalog-google",
+      "to": "external",
+      "label": "Google AI Studio models endpoint",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-catalog-registry",
+      "to": "core-model-llm",
+      "label": "RemoteModelInfo / ModelCatalogStatus / ModelCatalogCacheStore",
+      "direction": "oneway"
+    }
+  ]
+}

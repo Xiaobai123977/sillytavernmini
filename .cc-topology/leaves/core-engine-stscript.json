@@ -1,0 +1,202 @@
+{
+  "parent": "core-engine-stscript",
+  "nodes": [
+    {
+      "id": "core-engine-stscript-parser",
+      "name": "STscript Parser",
+      "kind": "component",
+      "summary": "STscript 递归下降解析器：解析命令、命名/匿名参数、管道注入、注释、引号与惰性闭包。",
+      "description": "StscriptParser.parse 校验输入长度后通过 Cursor.parseProgram 解析脚本：支持 // 与 /# 行注释、/* *| 块注释、| 与 || 管道注入切换、命令名及 named=value 命名参数、匿名参数、反斜杠转义与双引号字符串；遇到 {: 解析闭包参数默认值、参数名列表与闭包体，并以 StscriptValue.Closure 惰性保存；支持 verifyCommandNames 校验未知命令；超出最大输入长度或闭包深度时抛出带 errorCode 的 StscriptParseException；提供 internal unsupported 构造 CapabilityUnsupportedError。",
+      "constraints": [
+        "默认最大输入长度 4 MiB，最大闭包嵌套深度 32",
+        "闭包体解析时禁用命令名校验（verify=false）",
+        "未闭合闭包、未闭合引号、悬空转义均抛出 StscriptParseException"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptParser.kt",
+          "symbols": [
+            "StscriptParser",
+            "StscriptParser.parse",
+            "StscriptProgram",
+            "StscriptCommandCall",
+            "StscriptValue",
+            "StscriptParseException"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-stscript-command-registry",
+      "name": "STscript Command Registry",
+      "kind": "component",
+      "summary": "STscript 命令注册表与命令名集合：维护 100 个上游命令、浏览器 UI 子集、门面子集与内部运行时控制命令。",
+      "description": "StscriptCommandNames 定义 upstream100（100 个上游斜杠命令名）、browserUi、facade 与 internal（变量/控制流/字符串/数学/逻辑/正则等运行时原语）集合；StscriptCommandRegistry 实现 ScriptCommandRegistry，按 executorFactory 为 executableCommands（upstream100 + internal）提供 ScriptCommandExecutor，commandNames() 返回上游 100 命令；StscriptHostBridge 定义宿主命令执行桥接函数式接口。",
+      "constraints": [
+        "upstreamCommandNames 固定为 100 个上游命令，保持兼容矩阵不变",
+        "只有 executableCommands 中的命令才会返回执行器，其余返回 null",
+        "默认执行器工厂构造 StscriptExecutor"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptCommandRegistry.kt",
+          "symbols": [
+            "StscriptCommandRegistry",
+            "StscriptCommandNames",
+            "StscriptHostBridge",
+            "StscriptCommandRegistry.commandNames",
+            "StscriptCommandRegistry.executor"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-stscript-executor",
+      "name": "STscript Executor",
+      "kind": "component",
+      "summary": "STscript 执行引擎：解释执行命令与闭包，支持管道、控制流、变量仓库读写、数学/字符串/正则运算与宿主命令桥接。",
+      "description": "StscriptExecutor 实现 ScriptCommandExecutor，持有 StscriptParser、可选 ScopedVariableRepository、可选 StscriptHostBridge、maxSteps 与 StscriptAbortController；execute(source/program) 解析并执行命令序列，维护 StscriptScope 变量与管道值；内置 let/var/return/break/if/times/while/pass、getvar/setvar/addvar/incvar/decvar/flushvar 及 global 版本、字符串/数组/数学/比较/逻辑/regex/match 等命令，支持 {{var}} 模板展开与闭包参数绑定；变量读写通过仓库 read/write 并映射 Conflict/ExpiredEpoch；未内置命令转发 hostBridge，否则按上游命令返回 CapabilityUnsupportedError 或未知命令错误。",
+      "constraints": [
+        "每次执行最多 100_000 步，while 循环同受 maxSteps 约束",
+        "每个命令执行前调用 abortController.check()，中止映射为 DomainError.Cancelled",
+        "非全局变量读写必须提供 chat/extension 作用域，否则返回 missing_variable_scope",
+        "变量写入冲突或 scopeEpoch 过期返回 Conflict；delay 命令上限 60 秒",
+        "解析错误与步骤超限均转换为 DomainError.Validation 并带错误码"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptExecutor.kt",
+          "symbols": [
+            "StscriptExecutor",
+            "StscriptExecutor.execute",
+            "StscriptExecutor.executeProgram",
+            "StscriptExecutor.executeCall",
+            "StscriptExecutor.executeClosure"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-stscript-permission-scanner",
+      "name": "STscript Permission Scanner & Slash Bridge",
+      "kind": "component",
+      "summary": "STscript 权限扫描器与 SlashCommandPort 适配桥：递归遍历脚本与闭包判定最高权限等级，并提供斜杠命令分类与执行入口。",
+      "description": "StscriptPermissionScanner.classify 解析脚本后递归访问命令、命名参数、匿名参数与闭包参数默认值，将 setvar/addvar/incvar/decvar/flushvar/send/sendas/hide/unhide 视为 WRITE_CHAT，其余为 READ，返回最高等级与分类码；解析异常转为 DomainError.Validation；StscriptSlashBridge 实现 SlashCommandPort，classify 委托扫描器，execute 构造带 chatId/messageId/swipeIndex/extensionId/scopeEpoch 的 ScriptCommandContext 并调用 StscriptExecutor.execute 返回输出字符串。",
+      "constraints": [
+        "扫描过程完全无副作用，不执行任何命令",
+        "闭包体内命令与参数默认值中的闭包均纳入权限扫描",
+        "分类码为 stscript.write_chat 或 stscript.read"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptPermissionScanner.kt",
+          "symbols": [
+            "StscriptPermissionScanner",
+            "StscriptPermissionScanner.classify",
+            "StscriptSlashBridge",
+            "StscriptSlashBridge.execute"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-stscript-scope",
+      "name": "STscript Scope & Control",
+      "kind": "component",
+      "summary": "STscript 运行时作用域与控制器：词法作用域变量/管道继承、闭包捕获、原子中止标志与 break/return 结果模型。",
+      "description": "StscriptScope 维护链式词法变量表与 pipe 管道值，支持 let/varValue/contains/set/setOrLet/snapshot，子作用域继承父作用域管道；StscriptAbortController 基于 AtomicBoolean 与 volatile reason 实现跨协程中止检查并抛出 StscriptAbortException；StscriptBreakController 维护 break 标志与值；StscriptClosure 保存程序、参数名与默认值并可捕获定义时作用域；StscriptClosureResult 描述闭包返回值/returned/broke。",
+      "constraints": [
+        "变量名不得为空白，否则 require 抛出 IllegalArgumentException",
+        "中止标志使用 AtomicBoolean，reason 使用 volatile 保证可见性",
+        "闭包捕获作用域为 internal 可变字段，仅在执行闭包时写入"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptScope.kt",
+          "symbols": [
+            "StscriptScope",
+            "StscriptAbortController",
+            "StscriptAbortException",
+            "StscriptBreakController",
+            "StscriptClosure",
+            "StscriptClosureResult"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-stscript-parser",
+      "to": "core-engine-stscript-scope",
+      "label": "解析闭包时构造 StscriptClosure",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-engine-stscript-parser",
+      "label": "解析脚本源码为 StscriptProgram",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-engine-stscript-command-registry",
+      "label": "使用 StscriptCommandNames 与构建注册表",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-engine-stscript-scope",
+      "label": "创建作用域、闭包与中止控制",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-engine-text",
+      "label": "match/regex 命令使用 JsRegexTranslator 转换模式",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-model-contracts",
+      "label": "ScriptCommandExecutor/ScriptCommandContext/ScopedVariableRepository/DomainResult 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-executor",
+      "to": "core-model-runtime",
+      "label": "使用 ScopeKey/VariableScopeKind/VariableCommitResult/CapabilityUnsupportedError",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-command-registry",
+      "to": "core-model-contracts",
+      "label": "实现 ScriptCommandRegistry 并返回 ScriptCommandExecutor",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-permission-scanner",
+      "to": "core-engine-stscript-parser",
+      "label": "解析脚本并递归扫描闭包",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-permission-scanner",
+      "to": "core-engine-stscript-executor",
+      "label": "StscriptSlashBridge 委托执行脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-permission-scanner",
+      "to": "core-model-contracts",
+      "label": "SlashCommandPort/SlashClassification/SlashPermissionTier 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-stscript-permission-scanner",
+      "to": "core-model-runtime",
+      "label": "构造 ScopeKey 与 VariableScopeKind 上下文",
+      "direction": "oneway"
+    }
+  ]
+}

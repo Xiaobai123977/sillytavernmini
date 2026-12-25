@@ -1,0 +1,334 @@
+{
+  "parent": "app-platform",
+  "nodes": [
+    {
+      "id": "app-platform-saf-io",
+      "name": "Android SAF Byte IO",
+      "kind": "adapter",
+      "summary": "SAF 文档字节读写适配：SafByteSource/SafByteSink 与角色/资源导入导出协调器。",
+      "description": "AndroidSafByteIo.kt 实现 BoundedByteSource/ByteSink 的 ContentResolver 适配，提供 displayName 查询与清洗、128 MiB 上限读取、SAF 异常映射；SafAssetTransferCoordinator 将角色卡与 JSON 资源（世界书/预设/快捷回复集）的导入导出委托给 CharacterFacade/ResourceFacade，并把 SafIoException/SecurityException/IOException 转换为 DomainResult 错误。",
+      "constraints": [
+        "单文件读取上限 128 MiB（DEFAULT_MAX_BYTES），超限抛 file_too_large",
+        "displayName 去除路径分隔符并小写扩展名，空名回退 imported_asset.bin",
+        "SecurityException 映射为 saf_permission_denied，其余 IO 错误映射为 saf_io_failed"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AndroidSafByteIo.kt",
+          "symbols": [
+            "SafAssetTransferCoordinator",
+            "SafByteSource",
+            "SafByteSink",
+            "SafIoException",
+            "sanitizeSafDisplayName"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-image-transcoder",
+      "name": "Android Image Transcoder",
+      "kind": "adapter",
+      "summary": "基于 Android BitmapFactory/ImageDecoder 的图片校验与 JPEG 转码压缩。",
+      "description": "AndroidImageTranscoder 实现 ImagePlatformTranscoder：isValidFirstFrame 校验首帧可解码；decodeAndEncodeJpeg 按 maxEdge 缩放、限制像素总量并按 qualities 逐级压缩 JPEG，输出不超过 maxOutputBytes 的 SafeImageAttachment，失败返回 null 并回收位图。",
+      "constraints": [
+        "解码像素总数上限 100,000,000",
+        "API 28+ 使用 ImageDecoder 软件分配器，低版本使用 inSampleSize 采样",
+        "所有异常路径返回 null 并回收 Bitmap"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AndroidImageTranscoder.kt",
+          "symbols": [
+            "AndroidImageTranscoder"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-speech-output",
+      "name": "Android Speech Output",
+      "kind": "adapter",
+      "summary": "系统 TTS 与在线语音字节播放的 Android SpeechOutputAdapter 实现。",
+      "description": "AndroidSpeechOutput 实现 SpeechOutputAdapter：通过 SpeechInitLifecycle 协程化等待 TextToSpeech 初始化，speakSystem 配置语速/音色并等待 UtteranceProgressListener 完成，playAudioBytes 将音频写入缓存临时文件并用 MediaPlayer 播放，release 时取消等待者、停止播放并清理临时文件。",
+      "constraints": [
+        "speechRate 限制在 0.25..4.0",
+        "release 后拒绝新的 TTS 初始化并取消所有等待中的续体",
+        "临时音频文件播放结束后必须删除"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AndroidSpeechOutput.kt",
+          "symbols": [
+            "AndroidSpeechOutput",
+            "SpeechInitLifecycle"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-prefs",
+      "name": "Display & Chat Preferences Codec",
+      "kind": "adapter",
+      "summary": "显示/聊天生成/服务商模型偏好模型与 JSON 编解码，及扩展运行时配置补丁转换。",
+      "description": "AppDisplayAndChatPrefs.kt 定义 AppThemeMode、CodeBlockCollapseMode、ImportedFontMeta、DisplayPreferences 与 ExtensionRuntimeConfig（含 effectiveFloorActiveCap 与 toPatch/fromDocument），并由 AppPrefsCodec 编解码 chat-gen-prefs/display-prefs/provider-models JSON，附带数值范围约束与容错回退。",
+      "constraints": [
+        "displayScale 限制 0.85..1.20、chatFontSizeSp 13..24、lineHeightMultiplier 1.3..2.0、uiFontScale 0.9..1.2",
+        "tavernMaxCardHeightDp 限制 240..2000、xiaobaiMaxRenderFloors 1..10",
+        "未知枚举值回退默认值，解码失败返回默认配置"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AppDisplayAndChatPrefs.kt",
+          "symbols": [
+            "AppPrefsCodec",
+            "DisplayPreferences",
+            "ExtensionRuntimeConfig",
+            "AppThemeMode",
+            "CodeBlockCollapseMode",
+            "ImportedFontMeta"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-model-cache",
+      "name": "File Model Catalog Cache Store",
+      "kind": "adapter",
+      "summary": "模型目录缓存的文件持久化实现，使用临时文件与原子替换写入。",
+      "description": "FileModelCatalogCacheStore 实现 ModelCatalogCacheStore：read 读取 UTF-8 文件，write 写入临时文件并 fsync 后原子 move 到目标，AtomicMoveNotSupportedException 时回退为 REPLACE_EXISTING，delete 删除文件。",
+      "constraints": [
+        "写入必须经过临时文件 + fsync + 原子替换",
+        "IO 操作在 Dispatchers.IO 上执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/FileModelCatalogCacheStore.kt",
+          "symbols": [
+            "FileModelCatalogCacheStore"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-ai-config",
+      "name": "Persistent AI Config Repository",
+      "kind": "repository",
+      "summary": "AI 服务商、模型池与路由配置的持久化仓储，密钥仅存 SecretStore。",
+      "description": "PersistentAiConfigRepository 实现 AiConfigRepository：启动时 recoverOnStartup 校验 schemaVersion=1 并解码 providers/poolEntries/routing，从 SecretStore 回填敏感请求头；保存/删除服务商与池条目时先写 JSON 文件再更新/删除密钥并同步 StateFlow，删除被引用服务商需 forceDetach，路由参数经 validateRouting 校验。",
+      "constraints": [
+        "schemaVersion 必须为 1，否则返回 IntegrityFailed(ai_config_schema_invalid)",
+        "敏感请求头与 API Key 仅写入 SecretStore，JSON 仅保存引用",
+        "删除被池条目引用的服务商且未 forceDetach 时返回 Conflict",
+        "所有写操作由 Mutex 串行化并在 IO 线程执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/PersistentAiConfigRepository.kt",
+          "symbols": [
+            "PersistentAiConfigRepository"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-speech-config",
+      "name": "Persistent Speech Config Repository",
+      "kind": "repository",
+      "summary": "语音合成配置的持久化仓储，含密钥引用与恢复校验。",
+      "description": "PersistentSpeechConfigRepository 实现 SpeechConfigRepository：recoverOnStartup 校验 schemaVersion=1 并恢复配置与密钥存在标记；saveConfig 根据 SecretUpdate 写入/清除密钥并原子写文件；clearEndpoint 清空 baseUrl 并删除密钥。",
+      "constraints": [
+        "schemaVersion 必须为 1，否则返回 IntegrityFailed(speech_config_schema_invalid)",
+        "commit 先写入配置 JSON 再删除被清除的密钥",
+        "所有写操作由 Mutex 串行化"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/PersistentSpeechConfigRepository.kt",
+          "symbols": [
+            "PersistentSpeechConfigRepository"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-secret-store",
+      "name": "Plain File Secret Store & AtomicJsonFile",
+      "kind": "store",
+      "summary": "应用私有目录明文密钥 JSON 存储与原子 JSON 文件写入器。",
+      "description": "PlainFileSecretStore 实现 SecretStore，将密钥以明文 JSON 保存于应用私有目录 secrets.json，提供 exportAll/importAll 供备份使用；AtomicJsonFile 提供读写、临时文件 fsync 与原子替换写入。",
+      "constraints": [
+        "secrets.json 为应用私有目录明文存储，不提供加密",
+        "损坏的密钥 JSON 会清空内存条目并回调 onError",
+        "所有读写由 Mutex 保护，写入使用原子替换"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/PlainFileSecretStore.kt",
+          "symbols": [
+            "PlainFileSecretStore",
+            "AtomicJsonFile"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "external",
+      "to": "app-platform-saf-io",
+      "label": "SAF 文档选择器返回的 Uri 与 ContentResolver 访问",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-saf-io",
+      "to": "core-model-contracts",
+      "label": "实现 ByteSource/ByteSink 契约并返回 DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-saf-io",
+      "to": "core-engine-facade",
+      "label": "委托 CharacterFacade/ResourceFacade 执行卡片与 JSON 资源导入导出",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-saf-io",
+      "to": "app-di",
+      "label": "由 StminiAppContainer 装配为 safAssetTransferCoordinator",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-image-transcoder",
+      "to": "core-model-contracts",
+      "label": "实现 ImagePlatformTranscoder 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-image-transcoder",
+      "to": "core-model-llm",
+      "label": "返回 SafeImageAttachment 媒体模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-image-transcoder",
+      "to": "app-di",
+      "label": "由容器注入 JvmImageSanitizer 与 ImageGenFacadeImpl",
+      "direction": "oneway"
+    },
+    {
+      "from": "external",
+      "to": "app-platform-speech-output",
+      "label": "Android TextToSpeech 与 MediaPlayer 系统回调",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-output",
+      "to": "core-model-contracts",
+      "label": "实现 SpeechOutputAdapter 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-output",
+      "to": "core-model-llm",
+      "label": "消费 SpeechAudioPayload 语音模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-output",
+      "to": "app-di",
+      "label": "由容器装配为 speechOutput",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-prefs",
+      "to": "core-model-llm",
+      "label": "编解码 ChatGenPreferences 并读取 RemoteModelInfo",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-prefs",
+      "to": "core-model-assets",
+      "label": "使用 FieldPatch/RawJsonDocument 生成扩展配置补丁",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-prefs",
+      "to": "app-di",
+      "label": "被 StminiAppContainer 用于偏好读写与扩展配置转换",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-model-cache",
+      "to": "core-model-contracts",
+      "label": "实现 ModelCatalogCacheStore 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-model-cache",
+      "to": "app-di",
+      "label": "由容器装配到 ModelCatalogRegistry",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-ai-config",
+      "to": "core-model-contracts",
+      "label": "实现 AiConfigRepository 与 SecretStore 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-ai-config",
+      "to": "core-model-llm",
+      "label": "使用 AiProviderConfig/AiPoolEntry/AiRoutingConfig 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-ai-config",
+      "to": "app-platform-secret-store",
+      "label": "读写敏感请求头与 API Key 引用",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-ai-config",
+      "to": "app-di",
+      "label": "由 AppBootstrapHolder 恢复并在容器中装配",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-config",
+      "to": "core-model-contracts",
+      "label": "实现 SpeechConfigRepository 与 SecretStore 端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-config",
+      "to": "core-model-llm",
+      "label": "使用 SpeechConfig 语音模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-config",
+      "to": "app-platform-secret-store",
+      "label": "保存/清除语音服务密钥",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-config",
+      "to": "app-di",
+      "label": "由 AppBootstrapHolder 恢复并在容器中装配",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-secret-store",
+      "to": "core-model-contracts",
+      "label": "实现 SecretStore 并保存 SecretMaterial",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-secret-store",
+      "to": "app-di",
+      "label": "由 AppBootstrapHolder 注入容器与备份服务",
+      "direction": "oneway"
+    }
+  ]
+}

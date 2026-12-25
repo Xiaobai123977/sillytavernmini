@@ -1,0 +1,502 @@
+{
+  "dependencies": [
+    {
+      "id": "jdk",
+      "name": "Java 17 (JDK)",
+      "kind": "runtime",
+      "version": "17",
+      "note": "所有模块编译目标为 JVM 17；Android 模块 source/target compatibility 为 17。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": false,
+      "manifest": "build.gradle.kts",
+      "consumers": [
+        "app",
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime"
+      ]
+    },
+    {
+      "id": "gradle",
+      "name": "Gradle",
+      "kind": "cli",
+      "version": "9.3.1",
+      "note": "通过 Gradle Wrapper 构建多模块 Kotlin DSL 工程。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": false,
+      "manifest": "gradle/wrapper/gradle-wrapper.properties",
+      "consumers": [
+        "app",
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime"
+      ]
+    },
+    {
+      "id": "kotlin",
+      "name": "Kotlin Gradle Plugin & Compiler",
+      "kind": "cli",
+      "version": "2.3.20",
+      "note": "启用 kotlin-jvm、kotlin-serialization 与 kotlin-compose 插件。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime"
+      ]
+    },
+    {
+      "id": "android-gradle-plugin",
+      "name": "Android Gradle Plugin",
+      "kind": "library",
+      "version": "9.1.1",
+      "note": "仅 :app 模块应用，负责 Android 应用打包、资源与签名配置。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app"
+      ]
+    },
+    {
+      "id": "android-sdk",
+      "name": "Android SDK (compileSdk 36, minSdk 26, targetSdk 35)",
+      "kind": "env",
+      "version": "36",
+      "note": "构建 :app 需要 Android SDK Platform 36；通过 ANDROID_HOME 或 local.properties 解析。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": false,
+      "manifest": "app/build.gradle.kts",
+      "consumers": [
+        "app"
+      ]
+    },
+    {
+      "id": "release-signing-env",
+      "name": "Release Signing Environment Variables",
+      "kind": "env",
+      "note": "可选 STMINI_KEYSTORE_PATH、STMINI_KEYSTORE_PASSWORD、STMINI_KEY_ALIAS、STMINI_KEY_PASSWORD；缺失时 release 回退 debug 签名。",
+      "phase": "build",
+      "probeability": "local",
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "optional": true,
+      "manifest": "app/build.gradle.kts",
+      "consumers": [
+        "app"
+      ]
+    },
+    {
+      "id": "android-device",
+      "name": "Android Device / Emulator (API 26+)",
+      "kind": "runtime",
+      "version": "26+",
+      "note": "用于 instrumented 测试（androidTest）及真机运行验证。",
+      "phase": "dev",
+      "probeability": "platform_only",
+      "platforms": [
+        "android"
+      ],
+      "optional": true,
+      "manifest": "app/src/androidTest/AndroidManifest.xml",
+      "consumers": [
+        "app"
+      ]
+    },
+    {
+      "id": "kotlinx-coroutines-core",
+      "name": "kotlinx-coroutines-core",
+      "kind": "library",
+      "version": "1.10.2",
+      "note": ":core-model 以 api 暴露，供全工程使用协程与 Flow。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime",
+        "app"
+      ]
+    },
+    {
+      "id": "kotlinx-serialization-json",
+      "name": "kotlinx-serialization-json",
+      "kind": "library",
+      "version": "1.9.0",
+      "note": ":core-model 以 api 暴露，用于 JSON 编解码与 RawJsonDocument 处理。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime",
+        "app"
+      ]
+    },
+    {
+      "id": "okhttp",
+      "name": "OkHttp",
+      "kind": "library",
+      "version": "4.12.0",
+      "note": ":core-llm 与 :app 使用的 HTTP 客户端。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients",
+        "core-llm-catalog",
+        "app"
+      ]
+    },
+    {
+      "id": "okhttp-sse",
+      "name": "OkHttp SSE",
+      "kind": "library",
+      "version": "4.12.0",
+      "note": ":core-llm 流式 LLM 响应的 Server-Sent Events 支持。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients"
+      ]
+    },
+    {
+      "id": "okhttp-mockwebserver",
+      "name": "OkHttp MockWebServer",
+      "kind": "library",
+      "version": "4.12.0",
+      "note": "仅测试使用的本地模拟 HTTP 服务端。",
+      "phase": "dev",
+      "probeability": "mock_only",
+      "platforms": [
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "core-llm",
+        "app"
+      ]
+    },
+    {
+      "id": "junit-jupiter",
+      "name": "JUnit 5 (Jupiter)",
+      "kind": "library",
+      "version": "5.12.2",
+      "note": "各模块 JVM 单元测试框架，默认单测超时 30s。",
+      "phase": "dev",
+      "probeability": "local",
+      "platforms": [
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "core-model",
+        "core-engine",
+        "core-llm",
+        "core-storage",
+        "core-runtime"
+      ]
+    },
+    {
+      "id": "jetpack-compose",
+      "name": "Jetpack Compose (UI, Material3, Tooling)",
+      "kind": "library",
+      "version": "BOM 2026.03.00",
+      "note": "Compose BOM 统一管理 UI、Material3 与 tooling 版本。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "app-shell",
+        "app-feature-chat",
+        "app-feature-manage"
+      ]
+    },
+    {
+      "id": "androidx-navigation-compose",
+      "name": "AndroidX Navigation Compose",
+      "kind": "library",
+      "version": "2.9.7",
+      "note": "Compose 导航图与页面路由。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "app-shell"
+      ]
+    },
+    {
+      "id": "androidx-activity-compose",
+      "name": "AndroidX Activity Compose",
+      "kind": "library",
+      "version": "1.12.4",
+      "note": "单 Activity Compose 宿主。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "app-shell"
+      ]
+    },
+    {
+      "id": "androidx-lifecycle-viewmodel-compose",
+      "name": "AndroidX Lifecycle ViewModel Compose",
+      "kind": "library",
+      "version": "2.10.0",
+      "note": "Compose 页面与 ViewModel 集成。",
+      "phase": "runtime",
+      "probeability": "local",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "gradle/libs.versions.toml",
+      "consumers": [
+        "app",
+        "app-feature-chat",
+        "app-feature-manage"
+      ]
+    },
+    {
+      "id": "android-webview",
+      "name": "Android WebView & WebViewAssetLoader",
+      "kind": "runtime",
+      "version": "API 26+ (system WebView)",
+      "note": "卡片扩展宿主依赖系统 WebView 与本地资源加载能力，配合多源 CSP 隔离。",
+      "phase": "runtime",
+      "probeability": "platform_only",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "app/src/main/AndroidManifest.xml",
+      "consumers": [
+        "app",
+        "app-webview"
+      ]
+    },
+    {
+      "id": "android-tts-media",
+      "name": "Android TextToSpeech & MediaPlayer",
+      "kind": "runtime",
+      "version": "API 26+",
+      "note": "系统 TTS 与音频播放能力，供语音输出适配器使用。",
+      "phase": "runtime",
+      "probeability": "platform_only",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "app/src/main/AndroidManifest.xml",
+      "consumers": [
+        "app-platform"
+      ]
+    },
+    {
+      "id": "android-saf",
+      "name": "Android Storage Access Framework",
+      "kind": "runtime",
+      "version": "API 26+",
+      "note": "通过 content:// URI 进行导入导出字节 IO。",
+      "phase": "runtime",
+      "probeability": "platform_only",
+      "platforms": [
+        "android"
+      ],
+      "optional": false,
+      "manifest": "app/src/main/AndroidManifest.xml",
+      "consumers": [
+        "app-platform"
+      ]
+    },
+    {
+      "id": "llm-provider-api",
+      "name": "LLM Provider HTTP APIs",
+      "kind": "service",
+      "version": "OpenAI/Anthropic/Google wire protocols",
+      "note": "用户配置的远端聊天/流式接口；应用可离线启动，实际生成依赖外部提供商。",
+      "phase": "runtime",
+      "probeability": "external_required",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpLlmClient.kt",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients",
+        "core-engine-facade",
+        "app-feature-chat"
+      ]
+    },
+    {
+      "id": "models-dev-catalog",
+      "name": "models.dev Model Catalog API",
+      "kind": "service",
+      "version": "https://models.dev/api.json",
+      "note": "可选远端模型目录；内置 BundledModelCatalog 兜底并带本地缓存。",
+      "phase": "runtime",
+      "probeability": "external_required",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "core-llm/src/main/kotlin/com/stmini/core/llm/ModelCatalogRegistry.kt",
+      "consumers": [
+        "core-llm",
+        "core-llm-catalog"
+      ]
+    },
+    {
+      "id": "image-gen-api",
+      "name": "Image Generation Provider APIs",
+      "kind": "service",
+      "version": "NovelAI / OpenAI-compatible / ComfyUI HTTPS",
+      "note": "柏宝绘等图片生成远端服务；未配置时不影响应用离线启动。",
+      "phase": "runtime",
+      "probeability": "external_required",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpImageGenClient.kt",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients",
+        "core-engine-image-group"
+      ]
+    },
+    {
+      "id": "speech-tts-api",
+      "name": "Speech / TTS Provider API",
+      "kind": "service",
+      "version": "OpenAI-compatible HTTPS",
+      "note": "远端语音合成接口，供 SpeechFacade 与语音输出链路使用。",
+      "phase": "runtime",
+      "probeability": "external_required",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpSpeechClient.kt",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients",
+        "core-engine-facade"
+      ]
+    },
+    {
+      "id": "embedding-api",
+      "name": "Embedding Provider API",
+      "kind": "service",
+      "version": "HTTPS",
+      "note": "记忆召回的远端向量嵌入接口；未配置时使用词法召回兜底。",
+      "phase": "runtime",
+      "probeability": "external_required",
+      "platforms": [
+        "android",
+        "jvm"
+      ],
+      "optional": true,
+      "manifest": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpEmbeddingClient.kt",
+      "consumers": [
+        "core-llm",
+        "core-llm-clients",
+        "core-engine-memory"
+      ]
+    }
+  ]
+}

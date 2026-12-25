@@ -1,0 +1,141 @@
+{
+  "parent": "core-storage-codec",
+  "nodes": [
+    {
+      "id": "core-storage-codec-contract",
+      "name": "Card Codec Contract & Facade",
+      "kind": "interface",
+      "summary": "卡片编解码契约、DecodedCard 模型与 CardCodecFacade 统一分发",
+      "description": "CodecContract.kt 定义 DecodedAsset、DecodedCard、CardEncodeOptions 与 CardCodec 接口，并由 CardCodecFacade 根据容器格式/文件头在 PNG、JSON、BYAF、CharX 编解码器间分发，同时提供校验错误、版本识别与 JSON 文档解析等共享工具。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/CodecContract.kt",
+          "symbols": ["DecodedAsset", "DecodedCard", "CardEncodeOptions", "CardCodec", "CardCodecFacade"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-codec-png",
+      "name": "PNG Card Codec",
+      "kind": "class",
+      "summary": "基于 PNG tEXt/iTXt 数据块的卡片编解码",
+      "description": "PngCardCodec 解析 PNG 数据块（含压缩 iTXt，限制解压输出上限）提取角色卡 JSON，并在编码时写回卡片数据；提供 PNG 签名识别与 v3 兼容转换。",
+      "constraints": [
+        "iTXt 解压输出限制在 16MB 内以防压缩炸弹"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/PngCardCodec.kt",
+          "symbols": ["PngCardCodec"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-codec-json",
+      "name": "JSON Card Codec",
+      "kind": "class",
+      "summary": "纯 JSON 卡片编解码",
+      "description": "JsonCardCodec 直接解析与输出 JSON 卡片文档，保留原始 JSON 字节以维持无损往返。",
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/JsonCardCodec.kt",
+          "symbols": ["JsonCardCodec"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-codec-byaf",
+      "name": "BYAF Card Codec",
+      "kind": "class",
+      "summary": "BYAF ZIP 容器卡片编解码",
+      "description": "ByafCardCodec 读写含 manifest.json 的 BYAF ZIP 容器，转换角色与场景、收集内嵌资产并在编码时保留原始容器条目；校验失败抛出 ByafValidationException 并映射为领域错误。",
+      "constraints": [
+        "ZIP 条目路径需经 ZipSupport.normalize 规范化以防路径穿越"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/ByafCardCodec.kt",
+          "symbols": ["ByafCardCodec"]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-codec-zip",
+      "name": "Zip Support & CharX Codec",
+      "kind": "class",
+      "summary": "ZIP 容器读写/路径规范化工具与 CharX 卡片编解码",
+      "description": "ZipCodecs.kt 提供 ZipSupport（ZIP 检测、条目读取/写入、路径规范化、内嵌 ZIP 起始定位、条目与总大小上限）以及 CharxCardCodec，解析并保留 CharX 容器中的内嵌资产。",
+      "constraints": [
+        "ZIP 条目数上限 8192、解压总量上限 256MB",
+        "路径规范化拒绝穿越条目"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/ZipCodecs.kt",
+          "symbols": ["ZipSupport", "CharxCardCodec"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-codec-contract",
+      "to": "core-storage-codec-png",
+      "label": "分发 PNG 编解码",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-contract",
+      "to": "core-storage-codec-json",
+      "label": "分发 JSON 编解码",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-contract",
+      "to": "core-storage-codec-byaf",
+      "label": "分发 BYAF 编解码",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-contract",
+      "to": "core-storage-codec-zip",
+      "label": "分发 CharX 编解码",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-byaf",
+      "to": "core-storage-codec-zip",
+      "label": "使用 ZIP 工具",
+      "description": "通过 ZipSupport 读写 BYAF 容器条目",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-contract",
+      "to": "core-model-assets",
+      "label": "使用卡片与原始文档模型",
+      "description": "依赖 RawJsonDocument、CardContainerFormat、CardSpecVersion 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-png",
+      "to": "external",
+      "label": "JVM ZIP/Base64 工具",
+      "description": "依赖 java.util.zip 与 java.nio 缓冲处理",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-byaf",
+      "to": "external",
+      "label": "JSON 与 ZIP 处理",
+      "description": "依赖 kotlinx.serialization JSON 与 ZipSupport",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-zip",
+      "to": "external",
+      "label": "JVM ZIP 流",
+      "description": "依赖 java.util.zip 流式读写",
+      "direction": "oneway"
+    }
+  ]
+}

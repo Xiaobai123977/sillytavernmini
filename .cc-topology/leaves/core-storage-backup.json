@@ -1,0 +1,47 @@
+{
+  "parent": "core-storage-backup",
+  "nodes": [
+    {
+      "id": "core-storage-backup-zip",
+      "name": "ZIP Backup Service",
+      "kind": "class",
+      "summary": "整库流式 ZIP 备份导出与恢复",
+      "description": "ZipBackupService 基于 RecoverableBlobStore 与配置文件列表实现流式 ZIP 整库备份导出与恢复：导出时写入 manifest.json 并流式打包 Blob 与配置（可选密钥导出），恢复时校验条目路径、统计大小/CRC/SHA-256，按模式原子写回文件与 Blob 并可回调 onRestored。",
+      "constraints": [
+        "ZIP 条目路径需校验防穿越",
+        "条目数上限 10000，流式复制缓冲区 64KB",
+        "文件恢复需临时文件 + 原子移动",
+        "备份格式标识 stmini.backup 版本 1"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/backup/ZipBackupService.kt",
+          "symbols": ["ZipBackupService"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-backup-zip",
+      "to": "core-storage-store",
+      "label": "Blob 读写",
+      "description": "通过 RecoverableBlobStore 读取与恢复 Blob",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-backup-zip",
+      "to": "core-model-assets",
+      "label": "备份模型",
+      "description": "依赖 BackupExportOptions、BackupRestoreMode、BackupReport 等模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-backup-zip",
+      "to": "external",
+      "label": "ZIP/摘要工具",
+      "description": "依赖 java.util.zip 与 java.security MessageDigest",
+      "direction": "oneway"
+    }
+  ]
+}
