@@ -83,6 +83,34 @@
     "core-engine-facade-chat": {
       "status": "probed",
       "note": "Batch 3 (P0-01b/P0-03b/P0-05b/P0-06/P0-07): EJS, Tokenizer/Itemized Prompt, timedEffects persistence/rollback, 3-tier Author's Note + depth_prompt, PromptPostProcessingMode, 3-layer scoped regex, StreamRegex & multi-Reasoning wired and verified."
+    },
+    "core-model-llm-providers": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): LlmModels extended (backward-compatible defaults) with logitBias/logprobs/topLogprobs/reasoningEffort, AnthropicPromptCachingConfig, GeminiSafetyLevel+5-category config, ToolChoiceMode/LlmToolDefinition/LlmToolCall/LlmToolResult, LlmMessage tool fields, LlmRequest tools/toolChoice/reasoningEffort, TokenUsage/LlmUsage cache tokens, LlmTokenLogprob + Completed.logprobs and LlmResponse; verified via LlmAdvancedModelsTest 4/4 + CoreModelContractTest + Phase2/Phase4 tests (26/26)."
+    },
+    "core-engine-prompt-converters": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): convertClaudeMessages applies Anthropic cache_control breakpoints (system + history depth, optional ttl 5m/1h, capped at 4) via applyClaudeCaching; convertGooglePrompt preserves functionCall/functionResponse/thoughtSignature and maps functionDeclarations + toolConfig; verified via PromptConvertersAdvancedTest 4/4 + UpstreamPromptConvertersTest 39/39."
+    },
+    "core-engine-prompt-tool-loop": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): new pure-JVM LlmToolRegistry + ToolCallingLoop with maxIterations=8 loop guard, sequential tool execution, structured error results for unknown/failing tools, assistant tool_use + tool result feedback, streaming passthrough, accumulated thinking/usage and ToolCallTrace; verified via ToolCallingLoopTest 5/5."
+    },
+    "core-llm-clients-chat": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): OkHttpLlmClient serializes OpenAI/OpenRouter/DeepSeek tools, tool_choice, logit_bias, logprobs/top_logprobs, reasoning_effort and parses fragmented delta.tool_calls, prompt_tokens_details.cached_tokens and logprobs; Anthropic emits anthropic-beta prompt-caching-2024-07-31 (+extended-cache-ttl for 1h), system/content/tool cache_control, tool_use/tool_result and cache usage tokens; Gemini emits 5-category safetySettings, functionDeclarations, toolConfig, functionResponse/thoughtSignature and parses cachedContentTokenCount; preserves tool metadata across AttachmentBudgetAdmission; verified via ModernLlmProtocolsTest 6/6 + OkHttpLlmClientTest 18/18 + ModelCapabilityAndAttachmentWireTest 3/3."
+    },
+    "core-llm-config-model-resolver": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): ModelConfigResolverImpl.mergeSampling merges logitBias, logprobs/topLogprobs, reasoningEffort, Anthropic prompt caching, Gemini safety and toolCallingEnabled across global/pool/preset tiers; verified via ModelConfigResolverImplTest 5/5."
+    },
+    "app-feature-manage-preset-editor": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): PresetEditorScreen exposes Tool Calling switch, Anthropic Prompt Caching + ttl, Gemini Safety level chips, Logprobs/topLogprobs and Logit Bias inputs hydrated from and patched back to preset JSON; :app:compileDebugKotlin passed."
+    },
+    "app-feature-manage-settings-ai": {
+      "status": "probed",
+      "note": "Batch 4 Worker 2 (P0-08): SettingsAiScreen EditPoolEntryDialog advanced sampling section exposes Tool Calling, Anthropic Prompt Caching (depth + 5m/1h ttl), Gemini Safety chips, Logprobs/topLogprobs, Logit Bias and reasoning_effort wired into AiPoolEntry SamplingConfig; :app:compileDebugKotlin passed."
     }
   },
   "checks": [
@@ -155,6 +183,16 @@
       "name": "batch4-p0-12-topology-coverage-and-icu-regex-guard",
       "status": "passed",
       "note": "Topology coverage after registering ChatInlineHtmlParser.kt under app-feature-chat-chat-markdown: 232/232 owned_files, 0 unowned_files, 0 gaps. `:core-engine:test --tests com.stmini.core.engine.regex.AndroidIcuRegexGuardTest --no-daemon` passed. Card in-place updates are limited to pure HTML/CSS fragments (no script/document shell) with 300ms throttle + FNV hash dedupe; script-bearing cards defer to existing full card load. 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch4-worker2-required-command",
+      "status": "passed",
+      "note": "Ran `gradlew.bat :core-model:test :core-llm:test :core-engine:test --tests \"com.stmini.core.engine.tool.*\" --tests \"com.stmini.core.engine.prompt.PromptConverters*\" :app:compileDebugKotlin --no-daemon` -> BUILD SUCCESSFUL. Results: core-model 26/26, core-llm 67/67, selected core-engine 9/9 (ToolCallingLoopTest 5/5, PromptConvertersAdvancedTest 4/4), :app:compileDebugKotlin OK; 0 new Gradle deps. Additional full :core-engine:test run: 263/266 passed; the 3 failures are pre-existing fixture-path cases (PromptManagerTest real Default.json + WorldInfoEngineTest docs_archive) caused by D:/STmini sibling fixtures absent in the isolated worktree; coordinator runs full suite in main repo."
+    },
+    {
+      "name": "batch4-worker2-modern-llm-protocols",
+      "status": "passed",
+      "note": "ModernLlmProtocolsTest 6/6 MockWebServer tests passed: OpenAI Chat Completions tools/tool_choice/logit_bias/logprobs/top_logprobs/reasoning_effort + fragmented streaming tool_calls + prompt_tokens_details.cached_tokens; Anthropic prompt-caching beta header + cache_control system/tools/history breakpoints (<=4, ttl 1h) + tool_use/input_json_delta + cache_creation/read_input_tokens; Gemini 5-category safetySettings + functionDeclarations/toolConfig + functionCall/functionResponse/thoughtSignature round-trip + cachedContentTokenCount; disabled-caching legacy shape."
     }
   ],
   "passes": {}

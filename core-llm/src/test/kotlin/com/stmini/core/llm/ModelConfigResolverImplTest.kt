@@ -77,4 +77,40 @@ class ModelConfigResolverImplTest {
         assertEquals(0.3, resolved.presencePenalty)   // global default applies
         assertEquals(0.5, resolved.frequencyPenalty)  // preset wins over global
     }
+
+    @Test fun mergesAdvancedLlmSemanticsAcrossTiers() = runBlocking {
+        val p = provider()
+        val entry = AiPoolEntry.of(
+            PoolEntryId("advanced"), p.id, "m", "m", priority = 0,
+            sampling = SamplingConfig.of(
+                logitBias = mapOf("10" to 2.0, "20" to -3.0),
+                logprobs = true,
+                topLogprobs = 2,
+                reasoningEffort = "low",
+                anthropicPromptCaching = AnthropicPromptCachingConfig(enabled = true, cacheDepth = 2, ttl = "5m"),
+                geminiSafety = GeminiSafetyConfig.uniform(GeminiSafetyLevel.BLOCK_ONLY_HIGH),
+                toolCallingEnabled = true,
+            ),
+        )
+        val store = ResolverStore(mapOf(p.secretRef to SecretMaterial.of("key")))
+        val repo = JvmAiConfigRepository(store, listOf(p), listOf(entry))
+        val resolver = ModelConfigResolverImpl(repo, store, FixedClock())
+        val override = SamplingConfig.of(
+            logitBias = mapOf("20" to 9.0, "30" to 1.0),
+            topLogprobs = 5,
+            reasoningEffort = "high",
+            geminiSafety = GeminiSafetyConfig.uniform(GeminiSafetyLevel.BLOCK_NONE),
+            toolCallingEnabled = false,
+        )
+        val plan = (resolver.resolvePlan(PlanResolveRequest(presetSamplingOverride = override)) as DomainResult.Ok).value
+        val resolved = plan.targets.single().sampling
+        assertEquals(mapOf("10" to 2.0, "20" to 9.0, "30" to 1.0), resolved.logitBias)
+        assertTrue(resolved.logprobs)
+        assertEquals(5, resolved.topLogprobs)
+        assertEquals("high", resolved.reasoningEffort)
+        assertTrue(resolved.anthropicPromptCaching.enabled)
+        assertEquals("5m", resolved.anthropicPromptCaching.normalizedTtl)
+        assertEquals(GeminiSafetyLevel.BLOCK_NONE, resolved.geminiSafety.defaultLevel)
+        assertFalse(resolved.toolCallingEnabled)
+    }
 }

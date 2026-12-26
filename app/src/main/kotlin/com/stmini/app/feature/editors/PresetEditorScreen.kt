@@ -39,6 +39,7 @@ private data class PresetOrderRow(
     val original: JsonObject,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PresetEditorScreen(
     container: StminiAppContainer,
@@ -57,6 +58,13 @@ fun PresetEditorScreen(
     var maxTokens by remember { mutableStateOf("") }
     var presencePenalty by remember { mutableStateOf("") }
     var frequencyPenalty by remember { mutableStateOf("") }
+    var toolCallingEnabled by remember { mutableStateOf(true) }
+    var anthropicPromptCaching by remember { mutableStateOf(false) }
+    var anthropicCacheTtl by remember { mutableStateOf("5m") }
+    var geminiSafetyLevel by remember { mutableStateOf("OFF") }
+    var logprobsEnabled by remember { mutableStateOf(false) }
+    var topLogprobs by remember { mutableStateOf("") }
+    var logitBias by remember { mutableStateOf("") }
 
     var allOrderGroups by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var targetGroupIndex by remember { mutableStateOf(0) }
@@ -89,6 +97,13 @@ fun PresetEditorScreen(
         maxTokens = primStr("openai_max_tokens")
         presencePenalty = primStr("presence_penalty")
         frequencyPenalty = primStr("frequency_penalty")
+        toolCallingEnabled = (root["tool_calling_enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+        anthropicPromptCaching = (root["anthropic_prompt_caching"] as? JsonPrimitive)?.booleanOrNull ?: false
+        anthropicCacheTtl = primStr("anthropic_prompt_caching_ttl").ifBlank { "5m" }
+        geminiSafetyLevel = primStr("gemini_safety_level").ifBlank { "OFF" }
+        logprobsEnabled = (root["logprobs_enabled"] as? JsonPrimitive)?.booleanOrNull ?: false
+        topLogprobs = primStr("top_logprobs")
+        logitBias = primStr("logit_bias")
         sysPrompt = primStr("system_prompt")
         jbPrompt = primStr("jailbreak_prompt")
         newChatPrompt = primStr("new_chat_prompt")
@@ -194,6 +209,13 @@ fun PresetEditorScreen(
                 maxTokens.toIntOrNull()?.let { add(listOf("openai_max_tokens") to JsonPrimitive(it)) }
                 presencePenalty.toDoubleOrNull()?.let { add(listOf("presence_penalty") to JsonPrimitive(it)) }
                 frequencyPenalty.toDoubleOrNull()?.let { add(listOf("frequency_penalty") to JsonPrimitive(it)) }
+                add(listOf("tool_calling_enabled") to JsonPrimitive(toolCallingEnabled))
+                add(listOf("anthropic_prompt_caching") to JsonPrimitive(anthropicPromptCaching))
+                add(listOf("anthropic_prompt_caching_ttl") to JsonPrimitive(anthropicCacheTtl))
+                add(listOf("gemini_safety_level") to JsonPrimitive(geminiSafetyLevel))
+                add(listOf("logprobs_enabled") to JsonPrimitive(logprobsEnabled))
+                topLogprobs.toIntOrNull()?.let { add(listOf("top_logprobs") to JsonPrimitive(it)) }
+                if (logitBias.isNotBlank()) add(listOf("logit_bias") to JsonPrimitive(logitBias.trim()))
                 add(listOf("system_prompt") to JsonPrimitive(sysPrompt))
                 add(listOf("jailbreak_prompt") to JsonPrimitive(jbPrompt))
                 add(listOf("new_chat_prompt") to JsonPrimitive(newChatPrompt))
@@ -271,6 +293,35 @@ fun PresetEditorScreen(
                     EditorialTextField(presencePenalty, { presencePenalty = it }, label = "话题新颖度", placeholder = "留空默认", modifier = Modifier.weight(1f))
                     EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "重复抑制", placeholder = "留空默认", modifier = Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(8.dp))
+                HairlineDivider()
+                Spacer(Modifier.height(4.dp))
+                EditorialSwitchRow("启用工具调用（Tool Calling）", toolCallingEnabled, { toolCallingEnabled = it })
+                EditorialSwitchRow("Anthropic Prompt Caching", anthropicPromptCaching, { anthropicPromptCaching = it })
+                if (anthropicPromptCaching) {
+                    SunkenSegmentedBar(
+                        items = listOf("5m", "1h"),
+                        selectedIndex = if (anthropicCacheTtl == "1h") 1 else 0,
+                        onSelect = { anthropicCacheTtl = listOf("5m", "1h")[it] },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text("Gemini Safety 档位", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("OFF", "BLOCK_NONE", "BLOCK_ONLY_HIGH", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_LOW_AND_ABOVE").forEach { level ->
+                        SunkenChip(level, selected = geminiSafetyLevel == level, onClick = { geminiSafetyLevel = level })
+                    }
+                }
+                EditorialSwitchRow("返回 Logprobs 概率", logprobsEnabled, { logprobsEnabled = it })
+                if (logprobsEnabled) {
+                    EditorialTextField(topLogprobs, { topLogprobs = it }, label = "Top Logprobs（如 2）", placeholder = "留空默认")
+                }
+                EditorialTextField(
+                    logitBias,
+                    { logitBias = it },
+                    label = "Logit Bias（token:权重，逗号分隔，-100~100）",
+                    placeholder = "例如：878:5, 1234:-10",
+                )
             }
 
             SettingsGroupCard(
