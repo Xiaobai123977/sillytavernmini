@@ -123,6 +123,59 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-engine-stscript-prompt-injections",
+      "name": "STscript Prompt Injection Store",
+      "kind": "component",
+      "summary": "按 chatId 隔离的有界内存提示词注入队列，承载 /inject、/listinjects 与 /flushinject 状态。",
+      "description": "StscriptPromptInjectionStore 以 ConcurrentHashMap 按 chatId 保存 StscriptPromptInjection（id、value、position、depth、role、scan、ephemeral、filter 闭包与顺序号），提供 put/get/list/remove/flush/removeEphemeral，并对每会话条数与内容长度设上限；StscriptInjectionPosition 解析 before/after/in_chat/none 位置语义；shared 单例由 AppStscriptHostBridge 写入并由 ChatFacadeImpl 在提示词装配与生成结束清理 ephemeral 时消费。",
+      "constraints": [
+        "每会话最多 128 条注入，单条内容最长 200,000 字符",
+        "不同 chatId 的注入完全隔离，替换同 id 保留原顺序",
+        "ephemeral 注入在生成结束后被 removeEphemeral 清除",
+        "角色归一化为 system/user/assistant，depth 限制在 0..10000"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptPromptInjectionStore.kt",
+          "symbols": [
+            "StscriptInjectionPosition",
+            "StscriptPromptInjection",
+            "StscriptPromptInjectionStore",
+            "StscriptPromptInjectionStore.put",
+            "StscriptPromptInjectionStore.list",
+            "StscriptPromptInjectionStore.flush",
+            "StscriptPromptInjectionStore.removeEphemeral"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-stscript-ui-bridge",
+      "name": "STscript UI Interaction Bridge",
+      "kind": "bridge",
+      "summary": "STscript 原生交互挂起请求桥：为 /input、/popup、/buttons 与 /echo 等浏览器 UI 命令提供可注入宿主、超时回退与无 UI 默认替身。",
+      "description": "StscriptUiHost 定义 input/popup/buttons/setInput/echo/background/beep/clipboardGet/clipboardSet/chatJump/chatReload/showPanels/pickIcon/setChatDisplayMode 挂起接口并提供安全默认实现；StscriptUiBroker 支持安装/清除宿主、withTimeoutOrNull 超时保护与 FallbackUiHost 立即回退（内存剪贴板、会话背景与 echo/beep 记录）；shared 单例供 AppStscriptHostBridge 调用，ChatViewModel 实现宿主并以 CompletableDeferred 驱动 Compose 弹窗。",
+      "constraints": [
+        "无 UI 宿主时立即返回确定性回退值，绝不永久挂起",
+        "宿主调用受 timeoutMs 限制，超时返回回退值",
+        "剪贴板、背景等非模态能力可在 JVM 单测注入测试替身"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptUiBridge.kt",
+          "symbols": [
+            "StscriptInputRequest",
+            "StscriptPopupRequest",
+            "StscriptButtonsRequest",
+            "StscriptUiHost",
+            "StscriptUiBroker",
+            "StscriptUiBroker.installHost",
+            "StscriptUiBroker.FallbackUiHost"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
