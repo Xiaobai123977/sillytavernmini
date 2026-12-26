@@ -38,4 +38,18 @@ class FloorWindowPolicy(private val maxActiveFrames: Int = 10, private val maxTo
     @Synchronized fun floors(): List<Floor> = order.values.toList()
     @Synchronized fun remove(id: String) { order.remove(id) }
     @Synchronized fun clear() { order.clear() }
+
+    val activeLimit: Int get() = maxActiveFrames
+    val totalLimit: Int get() = maxTotalFloors
+
+    companion object {
+        const val DEFAULT_RENDER_DEPTH = DEFAULT_MULTI_FLOOR_RENDER_DEPTH
+        const val MAX_RENDER_DEPTH = MAX_MULTI_FLOOR_RENDER_DEPTH
+
+        /** Builds a bounded window for multi-floor card rendering (default 3, capped at 8). */
+        fun forRenderDepth(renderDepth: Int = DEFAULT_RENDER_DEPTH): FloorWindowPolicy {
+            val depth = effectiveMultiFloorRenderDepth(renderDepth)
+            return FloorWindowPolicy(maxActiveFrames = depth, maxTotalFloors = maxOf(24, depth))
+        }
+    }
 }

@@ -42,6 +42,10 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     /** Test seam for controlling the old-host close boundary without constructing Android WebView. */
     internal var rebuildCloseOverride: (suspend () -> Unit)? = null
     private var attachedHost: StminiWebViewHost? = null
+    private val poolHosts = linkedSetOf<StminiWebViewHost>()
+    private val poolHostFloors = mutableMapOf<StminiWebViewHost, MutableSet<String>>()
+    private val poolHostRuntimeIds = mutableSetOf<String>()
+    internal val attachedHostForTests: StminiWebViewHost? get() = attachedHost
     internal val currentHostForTests: StminiWebViewHost? get() = attachedHost
     internal var pendingRenderRequest: WebViewRenderRequest? = null
     private val generationMutable = MutableStateFlow(0L)
@@ -70,18 +74,107 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     fun updateAssetContext(characterId: CharacterId?, personaId: PersonaId?) {
         currentAssetContext = WebViewActiveAssetContext(characterId, personaId)
         attachedHost?.updateAssetContext(characterId, personaId)
+        poolHosts.toList().forEach { it.updateAssetContext(characterId, personaId) }
     }
 
     fun updateThemeTokens(tokens: SmartThemeCssTokens) {
         currentThemeTokens = tokens
-        val active = attachedHost ?: return
+        val targets = (listOfNotNull(attachedHost) + poolHosts.toList()).distinct()
+        if (targets.isEmpty()) return
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             kotlinx.coroutines.MainScope().launch {
-                if (attachedHost === active) active.updateThemeTokens(tokens)
+                targets.forEach { target ->
+                    if (attachedHost === target || target in poolHosts) target.updateThemeTokens(tokens)
+                }
             }
         } else {
-            active.updateThemeTokens(tokens)
+            targets.forEach { it.updateThemeTokens(tokens) }
         }
+    }
+
+    /** Registers a dedicated multi-floor/session floating host and starts its trusted shell page. */
+    fun adoptPoolHost(generation: Long, host: StminiWebViewHost) {
+        if (generation != generationMutable.value) {
+            host.close()
+            return
+        }
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch { adoptPoolHost(generation, host) }
+            return
+        }
+        if (host in poolHosts) return
+        poolHosts += host
+        poolHostFloors.getOrPut(host) { linkedSetOf() }
+        poolHostRuntimeIds += host.runtimeIdForCoordinator
+        host.onConsoleLog = { entry -> consoleLogBuffer.appendEntry(entry) }
+        host.updateThemeTokens(currentThemeTokens)
+        host.updateAssetContext(currentAssetContext.characterId, currentAssetContext.personaId)
+        host.loadHostPage()
+    }
+
+    /** Renders a card request on a specific pooled host (multi-floor card / session floating host). */
+    fun renderOnHost(generation: Long, host: StminiWebViewHost, request: WebViewRenderRequest) {
+        if (generation != generationMutable.value || host !in poolHosts || host.isClosedOrClosing) return
+        require(request.floorId.isNotBlank() && request.floorId != "host")
+        require(request.html.length <= 16 * 1024 * 1024 && request.summary.length <= 4096)
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch { renderOnHost(generation, host, request) }
+            return
+        }
+        if (generation != generationMutable.value || host !in poolHosts || host.isClosedOrClosing) return
+        poolHostFloors.getOrPut(host) { linkedSetOf() } += request.floorId
+        host.putCard(
+            floorId = request.floorId,
+            html = request.html,
+            summary = request.summary,
+            capabilities = request.requestedCapabilities,
+            chatId = request.chatId,
+            messageId = request.messageId,
+            swipeIndex = request.swipeIndex,
+            extensionId = request.extensionId,
+            scripts = request.scripts,
+            initContext = request.initContext,
+            themeTokens = request.themeTokens,
+        )
+    }
+
+    fun removePoolCard(generation: Long, host: StminiWebViewHost, floorId: String) {
+        if (floorId.isBlank()) return
+        poolHostFloors[host]?.remove(floorId)
+        cardHeightsDpMutable.value = cardHeightsDpMutable.value - floorId
+        if (generation != generationMutable.value || host !in poolHosts || host.isClosedOrClosing) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch {
+                if (generation == generationMutable.value && host in poolHosts && !host.isClosedOrClosing) host.removeCard(floorId)
+            }
+        } else {
+            host.removeCard(floorId)
+        }
+    }
+
+    /** Releases a pooled host immediately (chat switch / exit / render depth eviction). */
+    fun releasePoolHost(generation: Long, host: StminiWebViewHost) {
+        poolHosts.remove(host)
+        poolHostRuntimeIds.remove(host.runtimeIdForCoordinator)
+        val floors = poolHostFloors.remove(host).orEmpty()
+        if (floors.isNotEmpty()) cardHeightsDpMutable.value = cardHeightsDpMutable.value - floors.toSet()
+        if (host === attachedHost || host.isDestroyed) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch { if (!host.isDestroyed) host.close() }
+        } else {
+            host.close()
+        }
+    }
+
+    /** Broadcasts a getButtonEvent-style script button event to every live host/card. */
+    fun broadcastScriptEvent(name: String, payload: JsonObject = JsonObject(emptyMap())): Int {
+        if (name.isBlank()) return 0
+        val targets = (listOfNotNull(attachedHost) + poolHosts.toList()).distinct()
+        var delivered = 0
+        for (host in targets) {
+            if (!host.isClosedOrClosing) delivered += host.broadcastEvent(name, payload)
+        }
+        return delivered
     }
 
     fun clearConsoleLogsForFrame(frameId: String): Int = consoleLogBuffer.clearFrame(frameId)
@@ -96,6 +189,9 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
 
     fun onHostStatus(generation: Long, runtimeId: String, scopeEpoch: Long, state: HostLifecycleState) {
         if (generation != generationMutable.value) return
+        val primary = attachedHost
+        if (runtimeId in poolHostRuntimeIds) return
+        if (primary != null && runtimeId != primary.runtimeIdForCoordinator) return
         statusMutable.value = WebViewHostStatus(generation, runtimeId, scopeEpoch, state)
         if (state == HostLifecycleState.READY) {
             pendingRenderRequest?.also { pendingRenderRequest = null }?.let { render(host = attachedHost, request = it) }
@@ -166,6 +262,10 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
         }
         try {
             val old = stateMutex.withLock { attachedHost }
+            val pooled = poolHosts.toList()
+            poolHosts.clear()
+            poolHostFloors.clear()
+            poolHostRuntimeIds.clear()
             if (old != null) {
                 statusMutable.value = statusMutable.value.copy(generation = generationMutable.value, state = HostLifecycleState.CLOSING)
                 (rebuildCloseOverride ?: { old.clearCardsAndCloseAndRevoke() })()
@@ -176,6 +276,7 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
                 val epoch = stateMutex.withLock { statusMutable.value.scopeEpoch }
                 epoch?.let { revokeEpoch(it) }
             }
+            pooled.forEach { host -> if (!host.isDestroyed) runCatching { host.close() } }
             stateMutex.withLock {
                 val next = generationMutable.value + 1
                 generationMutable.value = next

@@ -323,6 +323,53 @@
           ]
         }
       ]
+    },
+    {
+      "id": "app-webview-multi-floor-pool",
+      "name": "WebViewMultiFloorPool & Floating Host Policy",
+      "kind": "policy",
+      "summary": "多楼层同屏卡片槽位有界分配器（默认 renderDepth=3，上限 8）与会话级常驻悬浮宿主激活策略。",
+      "description": "WebViewMultiFloorPool 纯 Kotlin 逻辑维护最近可渲染楼层槽位，按 renderDepth 保留最近 N 个活动楼层，超出深度或切聊时淘汰并允许点击 expand 钉住旧楼层；跟踪 suppressed/placeholder 状态并提供 MultiFloorSlot/MultiFloorDelta 快照。SessionFloatingHostPolicy 判定当会话存在启用四维后台脚本且楼层无 HTML 代码块时挂载 __stmini_session_floating__ 常驻宿主；effectiveMultiFloorRenderDepth 将配置 0 归一为 3 并夹取到 1..8。",
+      "constraints": [
+        "默认同时活动楼层数为 3，硬上限 8，防止低端机多 WebView OOM",
+        "仅当存在启用后台脚本且楼层无 HTML 卡片时激活会话常驻悬浮宿主",
+        "纯 Kotlin 无 Android 依赖，可在 JVM 单测直接验证"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewMultiFloorPool.kt",
+          "symbols": [
+            "WebViewMultiFloorPool",
+            "MultiFloorSlot",
+            "MultiFloorDelta",
+            "SessionFloatingHostPolicy",
+            "FloatingHostInput",
+            "effectiveMultiFloorRenderDepth",
+            "SESSION_FLOATING_FLOOR_ID"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-touch-arbiter",
+      "name": "WebViewTouchArbiter",
+      "kind": "service",
+      "summary": "内嵌 WebView 与 Compose LazyColumn 之间的嵌套触摸手势纯状态机。",
+      "description": "WebViewTouchArbiter 根据 DOWN/MOVE/UP/CANCEL 阶段、位移阈值、横向比例以及卡片内容 scroll 能力/边界状态输出 OBSERVE/CAPTURE_CARD/RELEASE_TO_PARENT 决策：横向拖拽与卡片内部可垂直滚动时请求父容器不拦截，到达顶部/底部边缘、不可垂直滚动或 onOverScrolled 垂直 clamp 时释放给外层聊天列表，避免手势抢占或整页卡死。",
+      "constraints": [
+        "纯 Kotlin 无 Android 依赖，可在 JVM 单测直接验证",
+        "到达顶部/底部边缘或不可垂直滚动时必须释放给外层 LazyColumn"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewTouchArbiter.kt",
+          "symbols": [
+            "WebViewTouchArbiter",
+            "TouchArbiterDecision",
+            "TouchPhase"
+          ]
+        }
+      ]
     }
   ],
   "edges": [

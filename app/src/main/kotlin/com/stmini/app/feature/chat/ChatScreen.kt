@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,9 +26,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
@@ -49,13 +54,20 @@ import com.stmini.app.theme.StminiThemeTokens
 import kotlin.math.roundToInt
 import com.stmini.app.ui.*
 import com.stmini.app.webview.HostLifecycleState
+import com.stmini.app.webview.SESSION_FLOATING_FLOOR_ID
+import com.stmini.app.webview.SessionFloatingHostPolicy
 import com.stmini.app.webview.SmartThemeCssTokens
 import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.app.webview.WebViewBootstrapBuilder
 import com.stmini.app.webview.WebViewHostStatus
 import com.stmini.app.webview.WebViewLocalAssetRoutes
+import com.stmini.app.webview.WebViewMultiFloorPool
 import com.stmini.app.webview.WebViewRenderRequest
+import com.stmini.app.webview.effectiveMultiFloorRenderDepth
 import com.stmini.core.model.*
+import com.stmini.core.runtime.tavernhelper.ResolvedScript
+import com.stmini.core.runtime.tavernhelper.ResolvedScriptButton
+import com.stmini.core.runtime.tavernhelper.ScriptTreeRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,6 +149,7 @@ fun ChatRoomScreen(
     val chatGenPrefs by container.chatGenPreferences.collectAsState()
     val extRuntimeState by container.extensionFacade.runtimeState.collectAsState()
     val extCfg = remember(extRuntimeState.settings) { ExtensionRuntimeConfig.fromDocument(extRuntimeState.settings) }
+    val activePresetId by container.resourceFacade.activePresetId.collectAsState()
     val renderersActive = extCfg.tavernRendererEnabled || extCfg.xiaobaiCodeBlockRenderEnabled
     val collapseAllCodeBlocks = extCfg.tavernCodeBlockCollapseMode == CodeBlockCollapseMode.ALL
 
@@ -182,10 +195,17 @@ fun ChatRoomScreen(
 
     var cardPanelExpanded by remember(chatId) { mutableStateOf(false) }
     var fullScreenCard by remember(chatId) { mutableStateOf(false) }
+    var fullScreenHost by remember(chatId) { mutableStateOf<StminiWebViewHost?>(null) }
     var activeCardMessageId by remember(chatId) { mutableStateOf<MessageId?>(null) }
     var showCardSource by remember(chatId) { mutableStateOf(false) }
-    var hasAutoSubmittedCard by remember(chatId) { mutableStateOf<Pair<ChatId, String>?>(null) }
-    var lastMountedFloorId by remember(chatId, generation) { mutableStateOf<String?>(null) }
+    val effectiveRenderDepth = effectiveMultiFloorRenderDepth(extCfg.tavernRenderDepth)
+    val multiFloorPool = remember(chatId, generation, effectiveRenderDepth) { WebViewMultiFloorPool(effectiveRenderDepth) }
+    var activeFloorIds by remember(chatId, generation, effectiveRenderDepth) { mutableStateOf<Set<String>>(emptySet()) }
+    val floorHosts = remember(chatId, generation) { mutableStateMapOf<String, StminiWebViewHost>() }
+    val floorRenderFingerprints = remember(chatId, generation) { mutableMapOf<String, String>() }
+    val floatingHostState = remember(chatId, generation) { mutableStateOf<StminiWebViewHost?>(null) }
+    var floatingExpanded by remember(chatId) { mutableStateOf(true) }
+    var floatingDrag by remember(chatId) { mutableStateOf(Offset.Zero) }
 
     var showSessionSwitcher by remember { mutableStateOf(false) }
     var showResourceDialog by remember { mutableStateOf(false) }
@@ -200,7 +220,9 @@ fun ChatRoomScreen(
     var deleteSwipeTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var quickReplies by remember { mutableStateOf<List<QuickReplyChipItem>>(emptyList()) }
     var displayTexts by remember(chatId) { mutableStateOf<Map<MessageId, String>>(emptyMap()) }
-    var cardScripts by remember(chatId) { mutableStateOf<List<String>>(emptyList()) }
+    var resolvedActiveScripts by remember(chatId) { mutableStateOf<List<ResolvedScript>>(emptyList()) }
+    var visibleScriptButtons by remember(chatId) { mutableStateOf<List<ResolvedScriptButton>>(emptyList()) }
+    var embeddedCharacterTrees by remember(chatId) { mutableStateOf<List<RawJsonDocument>>(emptyList()) }
     var expandedActionMsgId by remember(chatId) { mutableStateOf<MessageId?>(null) }
 
     var searchOpen by remember(chatId) { mutableStateOf(false) }
@@ -239,6 +261,52 @@ fun ChatRoomScreen(
     }
     val currentFloorImages = remember(chatId, floorImagesMap) {
         floorImagesMap[chatId].orEmpty()
+    }
+
+    fun buildCardInitContext(currentMessages: List<ChatMessage>, currentIndex: Int): JsonObject = buildJsonObject {
+        put("currentMessageId", currentIndex)
+        put("lastMessageId", (currentMessages.size - 1).coerceAtLeast(-1))
+        put("chatId", chatId.value)
+        avatarOwner?.id?.let { put("characterId", it.value) }
+        put("characterName", activeCharacter?.name.orEmpty())
+        put("characterAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_CHAR_AVATAR_PATH)
+        put("userName", "You")
+        put("userAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_USER_AVATAR_PATH)
+        put("messages", JsonArray(currentMessages.mapIndexed { index, item ->
+            buildJsonObject {
+                put("message_id", index)
+                put("id", item.id.value)
+                put("role", item.role)
+                put("name", item.speakerName)
+                put("message", displayTexts[item.id] ?: item.text)
+            }
+        }))
+        put("variables", buildJsonObject { put("scopes", buildJsonObject { }) })
+    }
+
+    LaunchedEffect(activeCharacter?.id, generation) {
+        val id = activeCharacter?.id
+        embeddedCharacterTrees = if (id == null) emptyList() else when (val detail = container.characterFacade.getCharacter(id)) {
+            is DomainResult.Err -> emptyList()
+            is DomainResult.Ok -> container.scriptTreeRepository.readCard(detail.value.rawDocument).trees
+        }
+    }
+    val activeWorldbookIds = remember(routeChat?.boundWorldbookIds) {
+        routeChat?.boundWorldbookIds?.map { it.value }.orEmpty()
+    }
+    LaunchedEffect(chatId, activeCharacter?.id, activePresetId?.value, activeWorldbookIds, embeddedCharacterTrees) {
+        val resolved = container.scriptTreeRepository.resolveActiveScripts(
+            characterId = activeCharacter?.id?.value,
+            presetId = activePresetId?.value,
+            worldbookIds = activeWorldbookIds,
+            embeddedCharacterTrees = embeddedCharacterTrees,
+        )
+        val scripts = (resolved as? DomainResult.Ok)?.value ?: emptyList()
+        resolvedActiveScripts = scripts
+        visibleScriptButtons = ScriptTreeRepository.visibleButtonsFromActive(scripts)
+    }
+    val activeScriptContents = remember(resolvedActiveScripts) {
+        resolvedActiveScripts.map { it.content }.filter { it.isNotBlank() }
     }
 
     val searchMatches = remember(routeChat?.messages, searchQuery, searchOpen) {
@@ -351,20 +419,6 @@ fun ChatRoomScreen(
             container.webViewHostCoordinator.removeCard(streamingCardFloorId)
         }
     }
-    LaunchedEffect(activeCharacter?.id) {
-        val id = activeCharacter?.id ?: run { cardScripts = emptyList(); return@LaunchedEffect }
-        cardScripts = when (val detail = container.characterFacade.getCharacter(id)) {
-            is DomainResult.Err -> emptyList()
-            is DomainResult.Ok -> ((detail.value.rawDocument.root as? JsonObject)?.let { root ->
-                val ext = (root["data"] as? JsonObject)?.get("extensions") as? JsonObject
-                    ?: (root["extensions"] as? JsonObject)
-                ((ext?.get("tavern_helper") as? JsonObject)?.get("scripts") as? JsonArray).orEmpty()
-                    .mapNotNull { it as? JsonObject }
-                    .filter { (it["enabled"] as? JsonPrimitive)?.booleanOrNull ?: false }
-                    .mapNotNull { (it["content"] as? JsonPrimitive)?.contentOrNull }
-            } ?: emptyList())
-        }
-    }
     LaunchedEffect(vmState.error) {
         vmState.error?.let { bannerText = it; bannerError = true }
     }
@@ -451,83 +505,157 @@ fun ChatRoomScreen(
         quickReplies = loaded
     }
 
-    fun mountHtmlCard(message: ChatMessage, extractedHtml: String, showWarningIfEmpty: Boolean = false) {
-        val trimmed = extractedHtml.trim()
-        if (trimmed.isEmpty()) {
-            if (showWarningIfEmpty) {
-                bannerText = "该楼层未检测到可渲染的 HTML 卡片代码块"
-                bannerError = false
+    val recentHtmlFloorIds = remember(
+        routeChat?.messages,
+        displayTexts,
+        renderersActive,
+        extCfg.tavernIgnoreHiddenFloors,
+        effectiveRenderDepth,
+    ) {
+        if (!renderersActive) emptyList()
+        else {
+            val found = mutableListOf<String>()
+            val messages = routeChat?.messages.orEmpty()
+            for (message in messages.asReversed()) {
+                if (extCfg.tavernIgnoreHiddenFloors && message.isHidden) continue
+                val rendered = displayTexts[message.id] ?: message.text
+                val extracted = extractMessageHtml(displayMessage(message, rendered))
+                if (extracted.htmlBlocks.isNotEmpty()) {
+                    found += floorIdForMessage(message.id)
+                    if (found.size >= effectiveRenderDepth) break
+                }
             }
-            return
+            found.asReversed()
         }
-        val floorId = floorIdForMessage(message.id)
-        val prev = lastMountedFloorId
-        if (prev != null && prev != floorId) {
-            container.webViewHostCoordinator.removeCard(prev)
+    }
+    val anyFloorHtml = recentHtmlFloorIds.isNotEmpty()
+
+    fun activateFloorCard(floorId: String) {
+        multiFloorPool.expand(floorId)
+        activeFloorIds = multiFloorPool.activeFloorIds().toSet()
+    }
+    fun collapseFloorCard(floorId: String) {
+        multiFloorPool.collapse(floorId)
+        activeFloorIds = multiFloorPool.activeFloorIds().toSet()
+    }
+
+    LaunchedEffect(chatId, generation, effectiveRenderDepth, recentHtmlFloorIds) {
+        multiFloorPool.syncCandidates(recentHtmlFloorIds)
+        activeFloorIds = multiFloorPool.activeFloorIds().toSet()
+        if (recentHtmlFloorIds.isNotEmpty()) cardPanelExpanded = true
+    }
+
+    DisposableEffect(chatId, generation) {
+        onDispose {
+            floorHosts.keys.toList().forEach { floorId ->
+                val host = floorHosts.remove(floorId) ?: return@forEach
+                container.webViewHostCoordinator.removePoolCard(generation, host, floorId)
+                container.webViewHostCoordinator.releasePoolHost(generation, host)
+            }
+            floorRenderFingerprints.clear()
+            floatingHostState.value?.let { host ->
+                container.webViewHostCoordinator.removePoolCard(generation, host, SESSION_FLOATING_FLOOR_ID)
+                container.webViewHostCoordinator.releasePoolHost(generation, host)
+                floatingHostState.value = null
+            }
         }
-        lastMountedFloorId = floorId
-        activeCardMessageId = message.id
-        showCardSource = false
-        cardPanelExpanded = true
+    }
+
+    LaunchedEffect(
+        chatId,
+        generation,
+        activeFloorIds,
+        routeChat?.messages,
+        displayTexts,
+        activeScriptContents,
+        renderersActive,
+        cardThemeTokens,
+    ) {
+        val desired = if (renderersActive) activeFloorIds else emptySet()
+        for (floorId in floorHosts.keys.toList()) {
+            if (floorId in desired) continue
+            val host = floorHosts.remove(floorId) ?: continue
+            container.webViewHostCoordinator.removePoolCard(generation, host, floorId)
+            container.webViewHostCoordinator.releasePoolHost(generation, host)
+            floorRenderFingerprints.remove(floorId)
+        }
+        if (!renderersActive) return@LaunchedEffect
+        val messages = routeChat?.messages.orEmpty()
+        if (messages.isEmpty()) return@LaunchedEffect
+        for (floorId in desired) {
+            val messageIdText = floorId.removePrefix("message_")
+            val message = messages.firstOrNull { it.id.value == messageIdText } ?: continue
+            val rendered = displayTexts[message.id] ?: message.text
+            val extracted = extractMessageHtml(displayMessage(message, rendered))
+            val joinedHtml = extracted.htmlBlocks.joinToString("\n").trim()
+            if (joinedHtml.isEmpty()) continue
+            val fingerprint = "${message.id.value}:${message.activeSwipeIndex}:${joinedHtml.hashCode()}:${activeScriptContents.hashCode()}"
+            val existing = floorHosts[floorId]
+            if (existing != null && floorRenderFingerprints[floorId] == fingerprint) continue
+            val poolHost = existing ?: container.createWebViewHost(context, generation).also { created ->
+                container.webViewHostCoordinator.adoptPoolHost(generation, created)
+                floorHosts[floorId] = created
+            }
+            val msgIndex = messages.indexOfFirst { it.id == message.id }.coerceAtLeast(0)
+            container.webViewHostCoordinator.renderOnHost(
+                generation = generation,
+                host = poolHost,
+                request = WebViewRenderRequest(
+                    floorId = floorId,
+                    html = joinedHtml,
+                    summary = message.speakerName,
+                    chatId = chatId,
+                    messageId = message.id,
+                    swipeIndex = message.activeSwipeIndex,
+                    scripts = activeScriptContents,
+                    initContext = buildCardInitContext(messages, msgIndex),
+                    themeTokens = cardThemeTokens,
+                ),
+            )
+            floorRenderFingerprints[floorId] = fingerprint
+        }
+    }
+
+    val shouldMountFloatingHost = SessionFloatingHostPolicy.shouldMount(
+        hasActiveScripts = activeScriptContents.isNotEmpty(),
+        hasFloorHtml = anyFloorHtml,
+        renderersActive = renderersActive,
+        tavernHelperEnabled = extCfg.tavernHelperEnabled,
+        hasChat = routeChat != null,
+    )
+    LaunchedEffect(chatId, generation, shouldMountFloatingHost) {
+        if (shouldMountFloatingHost) {
+            if (floatingHostState.value == null) {
+                val created = container.createWebViewHost(context, generation)
+                container.webViewHostCoordinator.adoptPoolHost(generation, created)
+                floatingHostState.value = created
+            }
+        } else {
+            floatingHostState.value?.let { old ->
+                container.webViewHostCoordinator.removePoolCard(generation, old, SESSION_FLOATING_FLOOR_ID)
+                container.webViewHostCoordinator.releasePoolHost(generation, old)
+                floatingHostState.value = null
+            }
+        }
+    }
+    val floatingHost = floatingHostState.value
+    LaunchedEffect(chatId, generation, shouldMountFloatingHost, floatingHost, activeScriptContents, cardThemeTokens) {
+        val host = floatingHost ?: return@LaunchedEffect
+        if (!shouldMountFloatingHost) return@LaunchedEffect
         val currentMessages = routeChat?.messages.orEmpty()
-        val currentIndex = currentMessages.indexOfFirst { it.id == message.id }.coerceAtLeast(0)
-        val initContext = buildJsonObject {
-            put("currentMessageId", currentIndex)
-            put("lastMessageId", (currentMessages.size - 1).coerceAtLeast(-1))
-            put("chatId", chatId.value)
-            avatarOwner?.id?.let { put("characterId", it.value) }
-            put("characterName", activeCharacter?.name.orEmpty())
-            put("characterAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_CHAR_AVATAR_PATH)
-            put("userName", "You")
-            put("userAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_USER_AVATAR_PATH)
-            put("messages", JsonArray(currentMessages.mapIndexed { index, item -> buildJsonObject {
-                put("message_id", index); put("id", item.id.value); put("role", item.role); put("name", item.speakerName); put("message", displayTexts[item.id] ?: item.text)
-            } }))
-            put("variables", buildJsonObject { put("scopes", buildJsonObject { }) })
-        }
-        vm.render(
-            WebViewRenderRequest(
-                floorId = floorId,
-                html = trimmed,
-                summary = message.speakerName,
+        container.webViewHostCoordinator.renderOnHost(
+            generation = generation,
+            host = host,
+            request = WebViewRenderRequest(
+                floorId = SESSION_FLOATING_FLOOR_ID,
+                html = "<div id=\"stmini-session-floating-root\"></div>",
+                summary = "会话常驻脚本",
                 chatId = chatId,
-                messageId = message.id,
-                swipeIndex = message.activeSwipeIndex,
-                scripts = cardScripts,
-                initContext = initContext,
+                scripts = activeScriptContents,
+                initContext = buildCardInitContext(currentMessages, currentMessages.size - 1),
                 themeTokens = cardThemeTokens,
             ),
         )
-    }
-
-    val eligibleAutoMountIds = remember(routeChat?.messages, extCfg.tavernRenderDepth, extCfg.tavernIgnoreHiddenFloors, renderersActive) {
-        val msgs = routeChat?.messages.orEmpty()
-        if (!renderersActive || msgs.isEmpty()) emptySet()
-        else {
-            val filtered = if (extCfg.tavernIgnoreHiddenFloors) msgs.filterNot { it.isHidden } else msgs
-            val slice = if (extCfg.tavernRenderDepth <= 0) filtered else filtered.takeLast(extCfg.tavernRenderDepth)
-            slice.mapTo(mutableSetOf()) { it.id }
-        }
-    }
-    val latestHtmlEntry = remember(routeChat?.messages, displayTexts, renderersActive, eligibleAutoMountIds) {
-        if (!renderersActive) null
-        else routeChat?.messages?.asReversed()?.firstNotNullOfOrNull { msg ->
-            if (msg.id !in eligibleAutoMountIds) return@firstNotNullOfOrNull null
-            val rendered = displayTexts[msg.id] ?: msg.text
-            val extracted = extractMessageHtml(displayMessage(msg, rendered))
-            if (extracted.htmlBlocks.isNotEmpty()) msg to extracted else null
-        }
-    }
-    LaunchedEffect(routeChat?.summary?.id, latestHtmlEntry?.first?.id, latestHtmlEntry?.first?.activeSwipeIndex, latestHtmlEntry?.first?.text, renderersActive, cardScripts) {
-        val current = routeChat ?: return@LaunchedEffect
-        if (!renderersActive) { cardPanelExpanded = false; return@LaunchedEffect }
-        val (msg, extracted) = latestHtmlEntry ?: return@LaunchedEffect
-        if (current.summary.id != chatId) return@LaunchedEffect
-        val key = chatId to "${msg.id.value}:${msg.activeSwipeIndex}:${msg.text.hashCode()}"
-        if (hasAutoSubmittedCard != key) {
-            hasAutoSubmittedCard = key
-            mountHtmlCard(msg, extracted.htmlBlocks.joinToString("\n"))
-        }
     }
 
     fun sendCurrentText(textOverride: String? = null) {
@@ -640,15 +768,15 @@ fun ChatRoomScreen(
                 onToggleCardPanel = {
                     if (cardPanelExpanded) {
                         cardPanelExpanded = false
+                        multiFloorPool.clear()
+                        activeFloorIds = emptySet()
+                    } else if (recentHtmlFloorIds.isNotEmpty()) {
+                        cardPanelExpanded = true
+                        multiFloorPool.syncCandidates(recentHtmlFloorIds)
+                        activeFloorIds = multiFloorPool.activeFloorIds().toSet()
                     } else {
-                        val target = routeChat?.messages?.firstOrNull { it.id == activeCardMessageId }
-                            ?: latestHtmlEntry?.first
-                        if (target != null) {
-                            mountHtmlCard(target, extractMessageHtml(displayMessage(target, displayTexts[target.id] ?: target.text)).htmlBlocks.joinToString("\n"), showWarningIfEmpty = true)
-                        } else {
-                            bannerText = "当前对话没有可展开的交互卡片"
-                            bannerError = false
-                        }
+                        bannerText = "当前对话没有可展开的交互卡片"
+                        bannerError = false
                     }
                 },
                 onRebuildHost = {
@@ -713,8 +841,12 @@ fun ChatRoomScreen(
                 cardHeightsDp = cardHeightsDp,
                 cardPanelExpanded = cardPanelExpanded,
                 fullScreenCard = fullScreenCard,
-                onToggleFullScreen = { fullScreenCard = !fullScreenCard },
+                onToggleFullScreen = { targetHost -> fullScreenHost = targetHost; fullScreenCard = true },
                 activeCardMessageId = activeCardMessageId,
+                activeFloorIds = activeFloorIds,
+                floorHosts = floorHosts,
+                onExpandFloorCard = { floorId -> activateFloorCard(floorId) },
+                onCollapseFloorCard = { floorId -> collapseFloorCard(floorId) },
                 renderedTexts = displayTexts,
                 showCardSource = showCardSource,
                 characters = characters,
@@ -778,8 +910,10 @@ fun ChatRoomScreen(
                         }
                     }
                 },
-                onRenderCard = { msg, extractedHtml ->
-                    mountHtmlCard(msg, extractedHtml, showWarningIfEmpty = true)
+                onRenderCard = { msg, _ ->
+                    activeCardMessageId = msg.id
+                    cardPanelExpanded = true
+                    activateFloorCard(floorIdForMessage(msg.id))
                 },
                 onToggleCardSource = { showCardSource = !showCardSource },
                 onRebuildHost = {
@@ -794,6 +928,22 @@ fun ChatRoomScreen(
                     scope.launch { listState.animateScrollToItem(last) }
                 },
             )
+
+            if (visibleScriptButtons.isNotEmpty()) {
+                ScriptQuickButtonBar(
+                    buttons = visibleScriptButtons,
+                    onClick = { button ->
+                        container.webViewHostCoordinator.broadcastScriptEvent(
+                            name = button.eventName,
+                            payload = buildJsonObject {
+                                put("scriptId", button.scriptId)
+                                put("buttonName", button.name)
+                                put("event", button.eventName)
+                            },
+                        )
+                    },
+                )
+            }
 
             ChatBottomComposer(
                 input = input,
@@ -836,17 +986,23 @@ fun ChatRoomScreen(
                 onContinue = { triggerContinue() },
             )
         }
+
+        if (shouldMountFloatingHost && floatingHost != null) {
+            FloatingSessionScriptOverlay(
+                host = floatingHost,
+                expanded = floatingExpanded,
+                onToggleExpanded = { floatingExpanded = !floatingExpanded },
+                dragOffset = floatingDrag,
+                onDrag = { delta -> floatingDrag += delta },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 148.dp),
+            )
+        }
     }
 
-    if (fullScreenCard && activeCardMessageId != null) {
+    if (fullScreenCard && (fullScreenHost != null || activeCardMessageId != null)) {
+        val displayedHost = fullScreenHost ?: host
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = {
-                    (host.view.parent as? ViewGroup)?.removeView(host.view)
-                    host.view
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            BindWebView(host = displayedHost, modifier = Modifier.fillMaxSize())
             Text(
                 "退出",
                 color = Color.White.copy(alpha = 0.82f),
@@ -1220,8 +1376,12 @@ private fun ChatMessageList(
     cardHeightsDp: Map<String, Int>,
     cardPanelExpanded: Boolean,
     fullScreenCard: Boolean = false,
-    onToggleFullScreen: () -> Unit = {},
+    onToggleFullScreen: (StminiWebViewHost) -> Unit = {},
     activeCardMessageId: MessageId?,
+    activeFloorIds: Set<String> = emptySet(),
+    floorHosts: Map<String, StminiWebViewHost> = emptyMap(),
+    onExpandFloorCard: (String) -> Unit = {},
+    onCollapseFloorCard: (String) -> Unit = {},
     renderedTexts: Map<MessageId, String> = emptyMap(),
     showCardSource: Boolean,
     characters: List<CharacterSummary> = emptyList(),
@@ -1287,26 +1447,30 @@ private fun ChatMessageList(
                         else ExtractedHtmlContent(visibleMarkdown = parsed.body, htmlBlocks = emptyList())
                     }
                     val joinedHtml = remember(extracted.htmlBlocks) { extracted.htmlBlocks.joinToString("\n") }
-                    val hasInlineCard = renderersActive && cardPanelExpanded && activeCardMessageId == message.id && extracted.htmlBlocks.isNotEmpty()
                     val floorId = floorIdForMessage(message.id)
+                    val slotHost = floorHosts[floorId]
+                    val isCardActive = renderersActive && extracted.htmlBlocks.isNotEmpty() && floorId in activeFloorIds
+                    val hasInlineCard = isCardActive && slotHost != null
                     val inlineCardSlot: @Composable () -> Unit = {
-                        ChatInlineCardBox(
-                            host = host,
-                            hostGeneration = hostGeneration,
-                            messageId = message.id,
-                            hostStatus = hostStatus,
-                            rawHtmlSource = joinedHtml,
-                            reportedHeightDp = cardHeightsDp[floorId],
-                            maxCardHeightDp = maxCardHeightDp,
-                            showSource = showCardSource && developerMode,
-                            developerMode = developerMode,
-                            onToggleSource = onToggleCardSource,
-                            onRefresh = { onRenderCard(message, joinedHtml) },
-                            onRebuild = onRebuildHost,
-                            onCollapse = onCollapseCard,
-                            fullScreen = fullScreenCard,
-                            onToggleFullScreen = onToggleFullScreen,
-                        )
+                        if (slotHost != null) {
+                            ChatInlineCardBox(
+                                host = slotHost,
+                                hostGeneration = hostGeneration,
+                                messageId = message.id,
+                                hostStatus = hostStatus,
+                                rawHtmlSource = joinedHtml,
+                                reportedHeightDp = cardHeightsDp[floorId],
+                                maxCardHeightDp = maxCardHeightDp,
+                                showSource = showCardSource && developerMode,
+                                developerMode = developerMode,
+                                onToggleSource = onToggleCardSource,
+                                onRefresh = { onRenderCard(message, joinedHtml) },
+                                onRebuild = onRebuildHost,
+                                onCollapse = { onCollapseFloorCard(floorId) },
+                                fullScreen = fullScreenCard,
+                                onToggleFullScreen = { onToggleFullScreen(slotHost) },
+                            )
+                        }
                     }
                     val speakerAvatar = remember(message.speakerCharacterId, sessionCharacter, characterById) {
                         message.speakerCharacterId?.let { characterById[it] } ?: sessionCharacter
@@ -1372,20 +1536,36 @@ private fun ChatMessageList(
 
                         if (hasInlineCard && isUser) {
                             inlineCardSlot()
-                        } else if (!hasInlineCard && renderersActive && extracted.htmlBlocks.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(StminiShapes.Pill)
-                                    .background(palette.surfaceSunk)
-                                    .border(1.dp, palette.hairline, StminiShapes.Pill)
-                                    .clickable { onRenderCard(message, joinedHtml) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    "展开交互卡片",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.secondary,
-                                )
+                        } else if (renderersActive && extracted.htmlBlocks.isNotEmpty()) {
+                            if (isCardActive && slotHost == null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(StminiShapes.Pill)
+                                        .background(palette.surfaceSunk)
+                                        .border(1.dp, palette.hairline, StminiShapes.Pill)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        "交互卡片 · 挂载中…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.secondary,
+                                    )
+                                }
+                            } else if (!isCardActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(StminiShapes.Pill)
+                                        .background(palette.surfaceSunk)
+                                        .border(1.dp, palette.hairline, StminiShapes.Pill)
+                                        .clickable { onExpandFloorCard(floorId) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        "展开交互卡片",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.secondary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1583,8 +1763,10 @@ private fun ChatInlineCardBox(
         animationSpec = tween(durationMillis = 160),
         label = "inline_card_height",
     )
-    val statusDotColor = if (hostStatus.state == HostLifecycleState.READY) palette.clay else palette.tertiary
-    val statusLabel = when (hostStatus.state) {
+    val hostLifecycle by host.lifecycleState.collectAsState()
+    val effectiveState = if (hostLifecycle == HostLifecycleState.UNINITIALIZED) hostStatus.state else hostLifecycle
+    val statusDotColor = if (effectiveState == HostLifecycleState.READY) palette.clay else palette.tertiary
+    val statusLabel = when (effectiveState) {
         HostLifecycleState.READY -> "交互卡片"
         HostLifecycleState.CREATING, HostLifecycleState.UNINITIALIZED -> "交互卡片 · 加载中"
         HostLifecycleState.CLOSING -> "交互卡片 · 重建中"
@@ -1644,14 +1826,8 @@ private fun ChatInlineCardBox(
         }
         HairlineDivider()
             if (!fullScreen) {
-                key(hostGeneration, messageId) {
-                    AndroidView(
-                        factory = {
-                            (host.view.parent as? ViewGroup)?.removeView(host.view)
-                            host.view
-                        },
-                        modifier = Modifier.fillMaxWidth().height(cardHeightDp),
-                    )
+                key(hostGeneration, messageId, host) {
+                    BindWebView(host = host, modifier = Modifier.fillMaxWidth().height(cardHeightDp))
                 }
             }
         if (showSource) {
@@ -1673,6 +1849,103 @@ private fun ChatInlineCardBox(
                     color = palette.ink,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun BindWebView(host: StminiWebViewHost, modifier: Modifier) {
+    AndroidView(
+        factory = {
+            (host.view.parent as? ViewGroup)?.removeView(host.view)
+            host.view
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ScriptQuickButtonBar(
+    buttons: List<ResolvedScriptButton>,
+    onClick: (ResolvedScriptButton) -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        buttons.forEach { button ->
+            Box(
+                Modifier
+                    .clip(StminiShapes.Pill)
+                    .background(palette.surfaceSunk)
+                    .border(1.dp, palette.hairline, StminiShapes.Pill)
+                    .clickable { onClick(button) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    button.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.ink,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingSessionScriptOverlay(
+    host: StminiWebViewHost,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    dragOffset: Offset,
+    onDrag: (Offset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = StminiThemeTokens.palette
+    Column(
+        modifier = modifier.offset { IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt()) },
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier
+                .clip(StminiShapes.Pill)
+                .background(palette.surface)
+                .border(1.dp, palette.hairline, StminiShapes.Pill)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount)
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+            Text("会话脚本", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            Text(
+                if (expanded) "收起" else "展开",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.clay,
+                modifier = Modifier.clickable(onClick = onToggleExpanded),
+            )
+        }
+        Box(
+            Modifier
+                .width(if (expanded) 300.dp else 1.dp)
+                .height(if (expanded) 320.dp else 1.dp)
+                .alpha(if (expanded) 1f else 0f)
+                .clip(StminiShapes.Medium)
+                .background(palette.surface)
+                .border(1.dp, palette.hairline, StminiShapes.Medium),
+        ) {
+            BindWebView(host = host, modifier = Modifier.fillMaxSize())
         }
     }
 }
