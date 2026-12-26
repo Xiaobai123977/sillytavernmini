@@ -36,6 +36,7 @@ import com.stmini.core.model.*
 import com.stmini.core.runtime.*
 import com.stmini.core.runtime.tavernhelper.*
 import com.stmini.core.runtime.xiaobaix.*
+import com.stmini.core.runtime.xiaobaix.tasks.*
 import com.stmini.core.storage.memory.*
 import com.stmini.core.storage.media.JvmMediaAttachmentStore
 import com.stmini.core.storage.media.JvmImageSanitizer
@@ -175,6 +176,32 @@ class StminiAppContainer(
                 swipeIndex = deletion.swipeIndex,
                 previousSwipeCount = deletion.previousSwipeCount,
             )
+        },
+        scheduledTaskHook = { chatId, eventName, floor ->
+            if (extensionRuntimeConfig().xiaobaiEnabled && !com.stmini.core.engine.stscript.StscriptUiBroker.shared.hasInstalledHost()) {
+                val active = chatFacade.activeSession.value?.takeIf { it.summary.id == chatId }
+                val charId = active?.summary?.characterId?.value
+                val presetId = settingsRepository.activePresetId.value?.value
+                val msgId = active?.messages?.getOrNull(floor)?.id?.value
+                xiaobaiScheduledTasksService.handleEvent(
+                    chatId = chatId,
+                    event = eventName,
+                    floor = floor,
+                    characterId = charId,
+                    presetId = presetId,
+                    messageId = msgId,
+                ) { _, commandText ->
+                    val scopeKey = ScopeKey.of(VariableScopeKind.CHAT, chatId = chatId)
+                    val ctx = ScriptCommandContext.of(
+                        commandName = "script",
+                        scopeKey = scopeKey,
+                    )
+                    when (val exec = stscriptExecutor.execute(commandText, ctx)) {
+                        is DomainResult.Ok -> DomainResult.Ok(exec.value.output)
+                        is DomainResult.Err -> exec
+                    }
+                }
+            }
         })
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
@@ -281,6 +308,55 @@ class StminiAppContainer(
         })
     }
     val xiaobaiStateService = XiaobaiStateService(extensionDocumentStore, scopedVariableRepository)
+    val xiaobaiState2Engine = XiaobaiState2Engine(xiaobaiStateService)
+    val xiaobaiState3Engine = XiaobaiState3Engine(xiaobaiStateService)
+    val xiaobaiScheduledTasksService = XiaobaiScheduledTasksService(extensionDocumentStore)
+    val xiaobaiMessageTemplateEngine = XiaobaiMessageTemplateEngine(extensionDocumentStore)
+    val xiaobaiVariableUpdater = XiaobaiVariableUpdater(
+        generator = { prompt ->
+            val updaterSampling = SamplingConfig.of(
+                temperature = 0.2,
+                maxOutputTokens = 2048,
+            )
+            val planResult = modelConfigResolver.resolvePlan(
+                PlanResolveRequest(
+                    sessionKey = "xiaobai-var-updater",
+                    globalDefaultSampling = updaterSampling,
+                )
+            )
+            when (planResult) {
+                is DomainResult.Err -> throw IllegalStateException(planResult.error.message)
+                is DomainResult.Ok -> {
+                    val messages = buildList {
+                        if (prompt.systemPrompt.isNotBlank()) add(LlmMessage("system", prompt.systemPrompt))
+                        add(LlmMessage("user", prompt.userPrompt))
+                    }
+                    val request = LlmRequest.of(
+                        sessionKey = "xiaobai-var-updater",
+                        messages = messages,
+                        samplingOverride = updaterSampling,
+                        stream = false,
+                        tools = prompt.tools,
+                    )
+                    val buffer = StringBuilder()
+                    var failureMessage: String? = null
+                    llmClient.stream(planResult.value, request).collect { event ->
+                        when (event) {
+                            is LlmStreamEvent.TextDelta -> buffer.append(event.text)
+                            is LlmStreamEvent.StructuredOutputDelta -> buffer.append(event.payload)
+                            is LlmStreamEvent.Failed -> failureMessage = event.error.message
+                            else -> Unit
+                        }
+                    }
+                    if (failureMessage != null && buffer.isEmpty()) {
+                        throw IllegalStateException(failureMessage)
+                    }
+                    buffer.toString()
+                }
+            }
+        },
+        state2Engine = xiaobaiState2Engine,
+    )
     val xiaobaiWorldbookBridge = XiaobaiWorldbookBridge(worldbookRepository)
     val xiaobaiVarResolver = XiaobaiVarResolver(scopedVariableRepository)
     private var bridgeForGeneration: WebViewBridgeImpl? = null
@@ -389,7 +465,14 @@ class StminiAppContainer(
                 } })))
             }
         },
-    ))
+    ),
+        stateService = xiaobaiStateService,
+        state2Engine = xiaobaiState2Engine,
+        state3Engine = xiaobaiState3Engine,
+        variableUpdater = xiaobaiVariableUpdater,
+        varResolver = xiaobaiVarResolver,
+        vareventEngine = vareventEngine,
+    )
     val webViewBridge: WebViewBridgeImpl by lazy {
         WebViewBridgeImpl(extensionApprovalStore, idGenerator = ids, grantedCapabilities = { registration -> registration.requestedCapabilities }, handler = { auth, request ->
         val frameRegistration = bridgeForGeneration?.frameRegistration(auth.frameId)
@@ -421,7 +504,22 @@ class StminiAppContainer(
         }
     }
     val extensionFacade: ExtensionFacade by lazy { ExtensionFacadeImpl(webViewBridge, extensionApprovalStore, runtimeStatePersistence) }
-    val appStscriptHostBridge: AppStscriptHostBridge by lazy { AppStscriptHostBridge(chatFacade, characterFacade, resourceFacade, groupFacade, extensionFacade) }
+    val appStscriptHostBridge: AppStscriptHostBridge by lazy {
+        AppStscriptHostBridge(
+            chat = chatFacade,
+            characters = characterFacade,
+            resources = resourceFacade,
+            groups = groupFacade,
+            extensions = extensionFacade,
+            xiaobaiStateService = xiaobaiStateService,
+            xiaobaiVarResolver = xiaobaiVarResolver,
+            xiaobaiVariableRepository = scopedVariableRepository,
+            xiaobaiState2Engine = xiaobaiState2Engine,
+            xiaobaiState3Engine = xiaobaiState3Engine,
+            xiaobaiVariableUpdater = xiaobaiVariableUpdater,
+            vareventEngine = vareventEngine,
+        )
+    }
     val stscriptExecutor: StscriptExecutor by lazy { StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge) }
     val stscriptSlashBridge: com.stmini.core.engine.stscript.StscriptSlashBridge by lazy { com.stmini.core.engine.stscript.StscriptSlashBridge(stscriptExecutor) }
     val runtimeEpochCoordinator by lazy { RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge) }

@@ -739,6 +739,15 @@
         "expected": "hello"
       },
       {
+        "name": "should return empty with trailing content after -- operator (dash+digit in identifier)",
+        "input": "{{.myvar--5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": ""
+      },
+      {
         "name": "should get global variable with $ shorthand",
         "input": "{{$myvar}}",
         "local": {},
@@ -3057,6 +3066,26 @@
   },
   "regex": [
     {
+      "name": "{{match}} replacement applies trimStrings like upstream $0",
+      "input": "[secret]hi[/secret]",
+      "scripts": [
+        {
+          "findRegex": "/\\[secret\\](.*?)\\[\\/secret\\]/g",
+          "replaceString": "{{match}}",
+          "trimStrings": [
+            "[secret]",
+            "[/secret]"
+          ],
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        }
+      ],
+      "mode": "markdown",
+      "expected": "hi"
+    },
+    {
       "name": "markdownOnly applies in markdown mode",
       "input": "cat",
       "scripts": [
@@ -3712,6 +3741,46 @@
   ],
   "stscript": [
     {
+      "name": "math sub without prior pipe ignores empty initial pipe",
+      "script": "/sub 7 2",
+      "expected": "5"
+    },
+    {
+      "name": "math mul without prior pipe",
+      "script": "/mul 3 4",
+      "expected": "12"
+    },
+    {
+      "name": "math div without prior pipe",
+      "script": "/div 10 2",
+      "expected": "5"
+    },
+    {
+      "name": "math mod without prior pipe",
+      "script": "/mod 7 3",
+      "expected": "1"
+    },
+    {
+      "name": "math pow without prior pipe",
+      "script": "/pow 2 3",
+      "expected": "8"
+    },
+    {
+      "name": "math max without prior pipe",
+      "script": "/max 1 9 3",
+      "expected": "9"
+    },
+    {
+      "name": "math min without prior pipe",
+      "script": "/min 1 9 3",
+      "expected": "1"
+    },
+    {
+      "name": "math sub with explicit prior pipe value",
+      "script": "/pass 10 | /sub 3",
+      "expected": "7"
+    },
+    {
       "name": "pipe chaining upper",
       "script": "/pass hello | /upper",
       "expected": "HELLO"
@@ -4346,30 +4415,5 @@
       }
     ]
   },
-  "knownGaps": [
-    {
-      "id": "macro-var-dash-identifier",
-      "area": "Macro 2.0 variable shorthand lexer",
-      "upstreamInput": "{{.myvar--5}}",
-      "upstreamExpected": "",
-      "observedStmini": "{{.myvar--5}}",
-      "note": "Upstream MacroLexer treats dashes/digits as part of the variable identifier (myvar--5), resolving to an undefined variable (empty string). STmini scanVarIdentifierPath stops before trailing hyphens so the macro is left raw when trailing content follows --. Documented as BUG_FOUND by Batch 6 Worker 3; production source is test-only scope."
-    },
-    {
-      "id": "stscript-math-empty-pipe-operand",
-      "area": "STscript math commands",
-      "upstreamInput": "/sub 7 2; /mul 3 4; /div 10 2; /mod 7 3; /pow 2 3; /max 1 9 3; /min 1 9 3",
-      "upstreamExpected": "5; 12; 5; 1; 8; 9; 1",
-      "observedStmini": "-9; 0; 0; 0; 0; 0; 0",
-      "note": "StscriptExecutor math() prepends the initial empty pipe string as an extra 0 operand whenever input != null (scope.pipe starts as empty string, not null). Upstream variables.js math callbacks consume unnamedArguments only. Reported as BUG_FOUND by Batch 6 Worker 3; no production source modified."
-    },
-    {
-      "id": "regex-match-macro-skips-trimstrings",
-      "area": "Regex replacement {{match}} + trimStrings",
-      "upstreamInput": "/\\[secret\\](.*?)\\[\\/secret\\]/g replaceString={{match}} trimStrings=[\"[secret]\",\"[/secret]\"] input=\"[secret]hi[/secret]\"",
-      "upstreamExpected": "hi",
-      "observedStmini": "[secret]hi[/secret]",
-      "note": "Upstream engine.js rewrites {{match}} to $0 before group expansion, so trimStrings filters the full match too. STmini RegexEngine.kt:111-112 returns match.value directly for the {{match}} token without filtered(). Reported as BUG_FOUND by Batch 6 Worker 3; no production source modified."
-    }
-  ]
+  "knownGaps": []
 }

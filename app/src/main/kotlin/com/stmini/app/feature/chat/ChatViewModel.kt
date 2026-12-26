@@ -76,8 +76,8 @@ sealed interface ChatEffect {
 
 class ChatViewModel(
     private val container: StminiAppContainer,
-    private val scheduledTasksService: XiaobaiScheduledTasksService = XiaobaiScheduledTasksService(container.extensionDocumentStore),
-    private val messageTemplateEngine: XiaobaiMessageTemplateEngine = XiaobaiMessageTemplateEngine(container.extensionDocumentStore),
+    private val scheduledTasksService: XiaobaiScheduledTasksService = container.xiaobaiScheduledTasksService,
+    private val messageTemplateEngine: XiaobaiMessageTemplateEngine = container.xiaobaiMessageTemplateEngine,
     val replyProgress: XiaobaiReplyProgressTracker = XiaobaiReplyProgressTracker(),
 ) : StscriptUiHost {
     private val mutableState = MutableStateFlow(ChatUiState())

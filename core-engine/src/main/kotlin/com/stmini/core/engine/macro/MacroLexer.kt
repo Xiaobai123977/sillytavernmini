@@ -448,9 +448,12 @@ object MacroLexer {
                 i++
                 lastValidEnd = i
             } else if (ch == '-') {
-                // Only include hyphen if followed by at least one word char (avoids swallowing '--' or '-=')
-                if (i + 1 < len && isWordChar(input[i + 1])) {
-                    i++
+                // Only include consecutive hyphens if followed by at least one word char
+                // (e.g., `my-var`, `myvar--5`), avoiding swallowing trailing `--` or `-=` operators.
+                var j = i
+                while (j < len && input[j] == '-') j++
+                if (j < len && isWordChar(input[j])) {
+                    i = j
                 } else {
                     break
                 }

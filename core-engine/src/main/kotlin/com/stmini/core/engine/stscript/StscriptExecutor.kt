@@ -168,7 +168,9 @@ class StscriptExecutor(
             "join" -> return Outcome(args.drop(1).joinToString(args.firstOrNull() ?: ","))
             "array-wrap" -> return Outcome(if (args.firstOrNull()?.trim()?.startsWith('[') == true) args.first() else "[${args.joinToString(",") { JsonPrimitive(it).toString() }}]")
             "array-unwrap" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).removePrefix("[").removeSuffix("]").replace(UNWRAP_QUOTE_REGEX, ""))
-            "add", "sub", "mul", "div", "mod", "pow", "max", "min" -> return Outcome(math(name, if (input != null) listOf(input) + args else args))
+            "add", "sub", "mul", "div", "mod", "pow", "max", "min" -> return Outcome(
+                math(name, if (!input.isNullOrEmpty()) listOf(input) + args else args)
+            )
             "round" -> return Outcome(round(args.firstOrNull()?.toDoubleOrNull() ?: 0.0).toLong().toString())
             "abs" -> return Outcome(formatNumber(abs(args.firstOrNull()?.toDoubleOrNull() ?: 0.0)))
             "rand" -> { val low = args.getOrNull(0)?.toIntOrNull() ?: 0; val high = args.getOrNull(1)?.toIntOrNull() ?: 1; return Outcome(Random.nextInt(low, (high + 1).coerceAtLeast(low + 1)).toString()) }

@@ -109,7 +109,7 @@ object RegexEngine {
             if (!global && replacements++ > 0) return@replace match.value
             replacements++
             val replacement = MATCH_REPLACEMENT_REGEX.replace(script.replaceString) { token ->
-                if (token.value.equals("{{match}}", ignoreCase = true)) match.value
+                if (token.value.equals("{{match}}", ignoreCase = true)) filtered(match.value, script.trimStrings, characterOverride)
                 else {
                     val index = token.groupValues[1].toIntOrNull()
                     val value = if (index != null) match.groups.getOrNullSafe(index)?.value

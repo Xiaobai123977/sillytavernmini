@@ -88,6 +88,8 @@ class StscriptUiBroker(
 
     fun activeHost(): StscriptUiHost = installedHost ?: fallback
 
+    fun hasInstalledHost(): Boolean = installedHost != null
+
     suspend fun input(request: StscriptInputRequest): String =
         invoke { it.input(request) } ?: ""
 
