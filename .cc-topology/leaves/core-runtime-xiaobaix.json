@@ -15,7 +15,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiXRouter.kt",
-          "symbols": ["XiaobaiXRouter"]
+          "symbols": [
+            "XiaobaiXRouter"
+          ]
         }
       ]
     },
@@ -32,7 +34,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiVarResolver.kt",
-          "symbols": ["XiaobaiVarResolver"]
+          "symbols": [
+            "XiaobaiVarResolver"
+          ]
         }
       ]
     },
@@ -49,7 +53,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiStateService.kt",
-          "symbols": ["XiaobaiStateService"]
+          "symbols": [
+            "XiaobaiStateService"
+          ]
         }
       ]
     },
@@ -66,7 +72,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiWorldbookBridge.kt",
-          "symbols": ["XiaobaiWorldbookBridge"]
+          "symbols": [
+            "XiaobaiWorldbookBridge"
+          ]
         }
       ]
     },
@@ -84,7 +92,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiContextBridge.kt",
-          "symbols": ["XiaobaiContextBridge"]
+          "symbols": [
+            "XiaobaiContextBridge"
+          ]
         }
       ]
     },
@@ -102,7 +112,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiCallGenerateBridge.kt",
-          "symbols": ["XiaobaiCallGenerateBridge"]
+          "symbols": [
+            "XiaobaiCallGenerateBridge"
+          ]
         }
       ]
     },
@@ -111,7 +123,7 @@
       "name": "Varevent Engine",
       "kind": "engine",
       "summary": "Varevent 事件引擎：解析事件块、求值条件表达式并按块逆序选择匹配事件",
-      "description": "实现 VareventEngine，解析 varevent 块与事件分节字段，基于变量读取回调对 &&/||/比较/变量引用条件求值，按块逆序查找首个匹配且含非空 action 的事件，并返回 EventDescriptor 与 display 动作。",
+      "description": "实现 VareventEngine，解析/序列化 varevent 块与事件分节字段，支持 &&/||/!/contains/in 与数值/字符串比较，按块逆序选择匹配事件并展开 display/setvar/addvar/state2/state3/slash 多动作，提供无副作用试运行。",
       "constraints": [
         "不支持的条件语法返回 varevent_unsupported_condition，非法条件返回 varevent_invalid_condition",
         "actions 全部为空的事件被跳过",
@@ -120,7 +132,74 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/VareventEngine.kt",
-          "symbols": ["VareventEngine"]
+          "symbols": [
+            "VareventEngine"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-state2-engine",
+      "name": "Xiaobai State 2 Engine",
+      "kind": "engine",
+      "summary": "状态 2 变量引擎：结构化增删改查、内联区块提取、约束守卫、检查点回滚与历史重建预览",
+      "description": "实现 XiaobaiState2Engine，解析 <state2>/<UpdateVariable> 区块与 JSON/行 DSL 操作（set/add/sub/mul/div/toggle/push/remove/delete/merge/clamp），按通配符守卫执行类型/范围/只读校验，维护有界检查点并支持楼层/候选对齐、持久化回滚以及不改动真实状态的跨消息重建预览。",
+      "constraints": [
+        "每次消息最多执行有界操作数量，数组与路径深度均有上限",
+        "守卫拒绝的操作不修改当前状态并记录 rule_rejected 诊断",
+        "每聊天检查点数量有界，持久化通过 XiaobaiStateService 保留同级命名空间",
+        "重建预览不得修改传入快照或真实存储"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiState2Engine.kt",
+          "symbols": [
+            "XiaobaiState2Engine"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-state3-engine",
+      "name": "Xiaobai State 3 Engine",
+      "kind": "engine",
+      "summary": "lwb-state3 引擎：定义编译、宿主视图、表达式求值、结算管线、检查点对齐与模型工具分发",
+      "description": "实现 XiaobaiState3Engine 与 State3DefinitionCompiler，编译 JSON/YAML/行声明定义，投影卡片宿主视图，使用有界表达式求值器执行派生字段与结算规则，提供钳制与校验诊断、楼层/候选检查点对齐持久化，以及兼容 LlmToolDefinition/LlmToolCall 的 lwb_state3 工具定义与分发。",
+      "constraints": [
+        "表达式求值与派生计算严格有界，超限返回 Validation 错误",
+        "结算规则每轮只执行一次并受 maxRuleSteps 限制",
+        "只读派生字段拒绝工具补丁写入",
+        "每聊天检查点数量有界"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiState3Engine.kt",
+          "symbols": [
+            "XiaobaiState3Engine",
+            "State3DefinitionCompiler"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-var-updater",
+      "name": "Xiaobai Variable Updater",
+      "kind": "service",
+      "summary": "AI 变量更新器：构造提示词、宽松解析模型输出、结构化字段 Diff、提交与回滚检查点",
+      "description": "实现 XiaobaiVariableUpdater 与 XiaobaiStateDiff，基于可插拔挂起生成回调构造有界提示词，宽松解析 JSON/补丁/内联区块/工具调用输出（剥离 think 与代码围栏），计算字段级 ADDED/MODIFIED/REMOVED/UNCHANGED 差异，支持仅预览与服务端提交、提交前检查点捕获及有界历史回滚。",
+      "constraints": [
+        "提示词与模型输出均有长度上限并记录截断诊断",
+        "预览解析不得修改输入快照或持久化存储",
+        "提交历史按聊天有界，回滚恢复提交前状态",
+        "核心运行时不依赖 Android/HTTP"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiVariableUpdater.kt",
+          "symbols": [
+            "XiaobaiVariableUpdater",
+            "XiaobaiStateDiff"
+          ]
         }
       ]
     }
@@ -196,6 +275,42 @@
       "from": "core-runtime-xiaobaix-varevent-engine",
       "to": "external",
       "label": "调用方提供的变量读取回调 readPath",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-state2-engine",
+      "label": "state2.* 路由 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-state3-engine",
+      "label": "state3.* 路由 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-router",
+      "to": "core-runtime-xiaobaix-var-updater",
+      "label": "updater.* 路由 handler",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-state2-engine",
+      "to": "core-runtime-xiaobaix-state-service",
+      "label": "状态 2 检查点持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-state3-engine",
+      "to": "core-runtime-xiaobaix-state-service",
+      "label": "状态 3 检查点持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-var-updater",
+      "to": "core-runtime-xiaobaix-state-service",
+      "label": "变量更新提交与回滚",
       "direction": "oneway"
     }
   ]

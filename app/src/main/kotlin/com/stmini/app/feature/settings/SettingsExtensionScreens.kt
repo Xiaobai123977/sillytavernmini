@@ -23,6 +23,10 @@ import com.stmini.core.runtime.xiaobaix.XiaobaiStateService
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlin.math.roundToInt
 
 private val devPrettyJson = Json { prettyPrint = true }
@@ -188,10 +192,21 @@ fun SettingsXiaobaiXScreen(
     var state3Text by remember { mutableStateOf("点击下方读取") }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    val updaterPrefs = remember(runtimeState.settings) { readXiaobaiUpdaterPrefs(runtimeState.settings) }
 
     fun update(transform: (ExtensionRuntimeConfig) -> ExtensionRuntimeConfig) {
         scope.launch {
             when (val r = container.updateExtensionRuntimeConfig(transform)) {
+                is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                is DomainResult.Ok -> statusText = null
+            }
+        }
+    }
+
+    fun updateUpdaterPrefs(transform: (XiaobaiUpdaterPrefs) -> XiaobaiUpdaterPrefs) {
+        scope.launch {
+            val currentDoc = container.extensionFacade.runtimeState.value.settings
+            when (val r = updateXiaobaiUpdaterPrefs(container.extensionFacade, currentDoc, transform)) {
                 is DomainResult.Err -> { statusText = r.error.message; statusError = true }
                 is DomainResult.Ok -> statusText = null
             }
@@ -283,6 +298,47 @@ fun SettingsXiaobaiXScreen(
                     selectedIndex = if (cfg.xiaobaiVariablesVersion == "2.0") 0 else 1,
                     onSelect = { idx -> update { it.copy(xiaobaiVariablesVersion = if (idx == 0) "2.0" else "3.0") } },
                 )
+            }
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("状态 2 / 3 与 AI 变量更新", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Text("控制模型驱动的变量更新、写入前差异预览与每个聊天的检查点保留数量", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                Spacer(Modifier.height(8.dp))
+                EditorialSwitchRow(
+                    title = "自动更新变量",
+                    subtitle = "模型回复后可自动解析状态 2 / 3 与作用域变量更新建议",
+                    checked = updaterPrefs.autoUpdateEnabled,
+                    onCheckedChange = { v -> updateUpdaterPrefs { it.copy(autoUpdateEnabled = v) } },
+                )
+                EditorialSwitchRow(
+                    title = "应用前预览差异",
+                    subtitle = "写入检查点之前先展示字段级新增、修改与删除列表",
+                    checked = updaterPrefs.showDiffBeforeApply,
+                    onCheckedChange = { v -> updateUpdaterPrefs { it.copy(showDiffBeforeApply = v) } },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("检查点保留上限：" + updaterPrefs.checkpointLimit + " 个 / 聊天", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Slider(
+                    value = updaterPrefs.checkpointLimit.toFloat().coerceIn(10f, 200f),
+                    onValueChange = { v -> updateUpdaterPrefs { it.copy(checkpointLimit = ((v.roundToInt() / 10) * 10).coerceIn(10, 200)) } },
+                    valueRange = 10f..200f,
+                    steps = 18,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.clay,
+                        activeTrackColor = palette.clay,
+                        inactiveTrackColor = palette.surfaceSunk,
+                        activeTickColor = palette.surface,
+                        inactiveTickColor = palette.hairline,
+                    ),
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                Text(
+                    "检查点留存过多会占用更多存储空间；超过上限时自动清理最早记录。斜杠命令支持 /xbgetvar、/xbsetvar、/xb-state2-rebuild、/xb-state3-eval、/xb-var-diff、/xb-varevent。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tertiary,
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryOutlineButton("恢复默认更新设置", onClick = { updateUpdaterPrefs { XiaobaiUpdaterPrefs() } })
             }
 
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
@@ -564,4 +620,43 @@ fun SettingsDeveloperScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+/** User preferences for XiaobaiX State 2/3 checkpoints and AI variable updates, persisted in extension settings. */
+data class XiaobaiUpdaterPrefs(
+    val autoUpdateEnabled: Boolean = false,
+    val showDiffBeforeApply: Boolean = true,
+    val checkpointLimit: Int = 100,
+)
+
+fun readXiaobaiUpdaterPrefs(document: RawJsonDocument): XiaobaiUpdaterPrefs {
+    val root = document.root as? JsonObject ?: return XiaobaiUpdaterPrefs()
+    val defaults = XiaobaiUpdaterPrefs()
+    return XiaobaiUpdaterPrefs(
+        autoUpdateEnabled = (root["xiaobaiUpdaterAutoEnabled"] as? JsonPrimitive)?.booleanOrNull ?: defaults.autoUpdateEnabled,
+        showDiffBeforeApply = (root["xiaobaiUpdaterShowDiff"] as? JsonPrimitive)?.booleanOrNull ?: defaults.showDiffBeforeApply,
+        checkpointLimit = ((root["xiaobaiUpdaterCheckpointLimit"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: defaults.checkpointLimit).coerceIn(10, 200),
+    )
+}
+
+suspend fun updateXiaobaiUpdaterPrefs(
+    extensions: ExtensionFacade,
+    currentDocument: RawJsonDocument,
+    transform: (XiaobaiUpdaterPrefs) -> XiaobaiUpdaterPrefs,
+): DomainResult<ExtensionRuntimeSnapshot> {
+    val root = currentDocument.root as? JsonObject ?: JsonObject(emptyMap())
+    val prefs = transform(readXiaobaiUpdaterPrefs(currentDocument))
+    fun op(key: String, value: JsonPrimitive): FieldPatchOp {
+        val expected = root[key]?.let(PatchExpected.Present::of) ?: PatchExpected.Absent(false)
+        return FieldPatchOp.of(listOf(key), expected, PatchValue.Set.of(value))
+    }
+    val patch = FieldPatch.of(
+        0L,
+        listOf(
+            op("xiaobaiUpdaterAutoEnabled", JsonPrimitive(prefs.autoUpdateEnabled)),
+            op("xiaobaiUpdaterShowDiff", JsonPrimitive(prefs.showDiffBeforeApply)),
+            op("xiaobaiUpdaterCheckpointLimit", JsonPrimitive(prefs.checkpointLimit.coerceIn(10, 200))),
+        ),
+    )
+    return extensions.updateSettings(patch)
 }

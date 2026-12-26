@@ -111,6 +111,34 @@
     "app-feature-manage-settings-ai": {
       "status": "probed",
       "note": "Batch 4 Worker 2 (P0-08): SettingsAiScreen EditPoolEntryDialog advanced sampling section exposes Tool Calling, Anthropic Prompt Caching (depth + 5m/1h ttl), Gemini Safety chips, Logprobs/topLogprobs, Logit Bias and reasoning_effort wired into AiPoolEntry SamplingConfig; :app:compileDebugKotlin passed."
+    },
+    "core-runtime-xiaobaix-state2-engine": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-state3-engine": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-var-updater": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-router": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-var-resolver": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-state-service": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-varevent-engine": {
+      "status": "probed",
+      "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
     }
   },
   "checks": [
@@ -293,6 +321,21 @@
       "name": "batch5-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 5 coordinator final verification after merging all 3 workers + wiring eventSink/swipeDeletionHook/schemaStore in StminiAppContainer: 657/657 unit tests passed (core-model 30, core-storage 103, core-llm 67, core-engine 287, core-runtime 69, app 101), :app:assembleDebug passed (19.23 MB, 0 new deps, 0 Android/File/Path in core-runtime), topology coverage 243/243 (0 gaps)."
+    },
+    {
+      "name": "batch6-core-runtime-and-icu-guard-tests",
+      "status": "passed",
+      "note": "Batch 6 Worker 1: `gradlew.bat :core-runtime:test --no-daemon` BUILD SUCCESSFUL -> 91/91 tests passed (incl. Batch6XiaobaiState2EngineTest 8/8, Batch6XiaobaiState3EngineTest 6/6, Batch6XiaobaiVarUpdaterAndVareventTest 8/8, XiaobaiXProtocolTest). `gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon` passed. 0 new Gradle deps; 0 Android/File/Path references in new core-runtime engines."
+    },
+    {
+      "name": "batch6-app-tests-and-compile",
+      "status": "passed",
+      "note": "Batch 6 Worker 1: `gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon` BUILD SUCCESSFUL -> 106/106 app unit tests passed (incl. Batch6XiaobaiSlashCommandsTest 5/5 covering xbgetvar/xbsetvar namespace fallback, xb-state2-rebuild, xb-state3-eval settle/expr/compile + default bridge, xb-var-diff, xb-varevent parse/test/actions/format)."
+    },
+    {
+      "name": "batch6-topology-coverage",
+      "status": "passed",
+      "note": "Registered core-runtime-xiaobaix-state2-engine, core-runtime-xiaobaix-state3-engine, core-runtime-xiaobaix-var-updater in .cc-topology/leaves/core-runtime-xiaobaix.json (2-space UTF-8) with router/state-service edges. worker topology --mode coverage: 246/246 owned_files, 0 unowned_files, 0 gaps."
     }
   ],
   "passes": {}
