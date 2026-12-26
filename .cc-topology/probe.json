@@ -167,6 +167,22 @@
     "core-engine-text-worldinfo-trace-store": {
       "status": "probed",
       "note": "Batch7 (P2-01): chatId-scoped bounded LRU activation trace store verified via Batch7WorldInfoTracerAndSearchReplaceTest + Batch7WiTriggeredAndToolboxTest; wired into ChatFacadeImpl and /wi-triggered."
+    },
+    "core-storage-repository-tags-datamaid": {
+      "status": "probed",
+      "note": "Batch 7B (P2-02): JvmTagAndDataMaidStore + JvmDataMaidScanner verified by Batch7TagAndDataMaidStoreTest (persistence reload, orphan detection across chat attachments/avatars/imagegen/fonts, never flags referenced blobs or core keys, clean frees exact bytes)."
+    },
+    "core-engine-facade-tags-datamaid": {
+      "status": "probed",
+      "note": "Batch 7B (P2-02): TagAndDataMaidService verified by Batch7TagFilterBulkEditTest (tag/folder CRUD, multi-condition fuzzy filter ANY/ALL/exclude/folder/sort, bulk edit tag/folder/delete across characters/groups/worldbooks)."
+    },
+    "core-model-assets-tags-datamaid": {
+      "status": "probed",
+      "note": "Batch 7B (P2-02): TagAndDataMaidModels.kt pure-JVM models + TagStorePort/DataMaidPort; compiles with :core-model:compileKotlin and covered by storage/engine tests."
+    },
+    "app-feature-manage-tags-datamaid-dialogs": {
+      "status": "probed",
+      "note": "Batch 7B (P2-02): TagsAndDataMaidDialogs.kt (TagManagerDialog/BulkEditDialog/DataMaidDialog) wired into CharactersScreen, ResourcesScreen worldbooks and SettingsBackupScreen; verified via :app:compileDebugKotlin."
     }
   },
   "checks": [
@@ -439,6 +455,26 @@
       "name": "batch7a-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 7A (P2-01 + P1-07) coordinator final verification: 753/753 unit tests passed (core-model 30, core-storage 112, core-llm 67, core-engine 321, core-runtime 103, app 120), :app:assembleDebug passed (20.61 MB, 0 new deps), topology coverage 252/252 (0 gaps)."
+    },
+    {
+      "name": "batch7b-core-modules-compile",
+      "status": "passed",
+      "note": "gradlew :core-model:compileKotlin :core-storage:compileKotlin :core-engine:compileKotlin --no-daemon passed (exit 0) in isolated worktree."
+    },
+    {
+      "name": "batch7b-tag-store-and-data-maid-tests",
+      "status": "passed",
+      "note": "Ran `gradlew.bat :core-storage:test :core-model:test :core-engine:test --tests \"com.stmini.core.engine.facade.Batch7*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon` in isolated worktree: exit 0. Batch7TagAndDataMaidStoreTest 3/3, Batch7TagFilterBulkEditTest 4/4, full :core-storage suite 115/115, AndroidIcuRegexGuardTest passed; no build.gradle.kts or libs.versions.toml touched; no Regex literals added."
+    },
+    {
+      "name": "batch7b-app-compile-and-tests",
+      "status": "passed",
+      "note": "Ran `gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon` in isolated worktree: exit 0. All app unit tests passed, compileDebugKotlin passed with TagsAndDataMaidDialogs wiring in StminiAppContainer/CharactersScreen/ResourcesScreen/SettingsSubScreens."
+    },
+    {
+      "name": "batch7b-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 256, owned_files 256, unowned_files 0, gaps 0. Registered new files in core-model-assets.json, core-storage-repository.json, core-engine-facade.json, app-feature-manage.json leaves (2-space UTF-8 JSON)."
     }
   ],
   "passes": {}

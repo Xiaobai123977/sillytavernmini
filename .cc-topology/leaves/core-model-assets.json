@@ -184,6 +184,39 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-model-assets-tags-datamaid",
+      "name": "Tags & Data Maid Models",
+      "kind": "component",
+      "summary": "资产标签/文件夹模型、多条件过滤查询、批量编辑与数据管家报告模型",
+      "description": "TagAndDataMaidModels.kt 定义 AssetTargetKind/AssetTag/AssetTagState（assignments 键为 \"kind.wire:assetId\"）、TagFilterMatchMode/AssetSortOrder/AssetFilterQuery、BulkEditResult、OrphanMediaKind/OrphanMediaItem/DataMaidScanReport/DataMaidCleanReport，以及 TagStorePort 与 DataMaidPort 端口接口。纯 JVM，无 Android 与 File/Path 依赖。",
+      "constraints": [
+        "AssetTag.name 非空，空 colorHex 回退 DEFAULT_COLOR",
+        "AssetTagState 集合冻结为不可变",
+        "assignments 键格式必须为 AssetTagState.assignmentKey(kind, assetId)",
+        "TagStorePort/DataMaidPort 为纯 JVM 端口接口"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/TagAndDataMaidModels.kt",
+          "symbols": [
+            "AssetTargetKind",
+            "AssetTag",
+            "AssetTagState",
+            "TagFilterMatchMode",
+            "AssetSortOrder",
+            "AssetFilterQuery",
+            "BulkEditResult",
+            "OrphanMediaKind",
+            "OrphanMediaItem",
+            "DataMaidScanReport",
+            "DataMaidCleanReport",
+            "TagStorePort",
+            "DataMaidPort"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -233,6 +266,12 @@
       "from": "core-model-assets-rawjson",
       "to": "core-model-contracts",
       "label": "patchAt 返回 DomainResult 与 DomainError.Validation",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-model-assets-tags-datamaid",
+      "to": "core-model-assets-freeze",
+      "label": "冻结标签集合与指派映射",
       "direction": "oneway"
     }
   ]

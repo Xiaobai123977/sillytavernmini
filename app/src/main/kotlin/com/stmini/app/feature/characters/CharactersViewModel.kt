@@ -2,6 +2,7 @@ package com.stmini.app.feature.characters
 
 import android.net.Uri
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.core.engine.facade.TagFilterAsset
 import com.stmini.core.model.*
 import com.stmini.core.runtime.CapabilityManifestDetector
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -9,7 +10,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class CharactersUiState(val characters: List<CharacterSummary> = emptyList(), val importReport: String? = null, val error: String? = null)
+data class CharactersUiState(
+    val characters: List<CharacterSummary> = emptyList(),
+    val importReport: String? = null,
+    val error: String? = null,
+    val filterQuery: AssetFilterQuery = AssetFilterQuery(),
+    val selectedIds: Set<String> = emptySet(),
+    val bulkEditMode: Boolean = false,
+)
 sealed interface CharactersEffect { data class OpenChat(val chatId: ChatId): CharactersEffect; data class Message(val text: String): CharactersEffect }
 class CharactersViewModel(private val container: StminiAppContainer) {
     private val mutableState = MutableStateFlow(CharactersUiState(characters = container.characterFacade.characters.value))
@@ -87,4 +95,44 @@ class CharactersViewModel(private val container: StminiAppContainer) {
         }
     }
     private fun invalid(message: String): DomainResult.Err = DomainResult.Err(DomainError.Validation("invalid_group", message)).also { mutableState.value = mutableState.value.copy(error = message) }
+
+    // ---------- Batch 7B：标签/文件夹过滤与批量编辑 ----------
+
+    fun updateFilterQuery(transform: (AssetFilterQuery) -> AssetFilterQuery) {
+        mutableState.value = mutableState.value.copy(filterQuery = transform(mutableState.value.filterQuery))
+    }
+
+    fun enterBulkEditMode() { mutableState.value = mutableState.value.copy(bulkEditMode = true, selectedIds = emptySet()) }
+    fun exitBulkEditMode() { mutableState.value = mutableState.value.copy(bulkEditMode = false, selectedIds = emptySet()) }
+
+    fun toggleSelected(id: String) {
+        val current = mutableState.value.selectedIds
+        mutableState.value = mutableState.value.copy(selectedIds = if (id in current) current - id else current + id)
+    }
+
+    fun selectAll(ids: Collection<String>) { mutableState.value = mutableState.value.copy(selectedIds = ids.toSet()) }
+    fun clearSelection() { mutableState.value = mutableState.value.copy(selectedIds = emptySet()) }
+
+    fun toFilterAsset(summary: CharacterSummary): TagFilterAsset = TagFilterAsset(
+        kind = AssetTargetKind.CHARACTER,
+        id = summary.id.value,
+        name = summary.name,
+        creator = summary.creator,
+        builtInTags = summary.tags,
+        updatedAtEpochMs = summary.updatedAtEpochMs,
+    )
+
+    suspend fun bulkDeleteCharacters(ids: Collection<String>): BulkEditResult =
+        container.tagAndDataMaidService.bulkDeleteCharacters(ids) { id ->
+            container.characterFacade.deleteCharacter(CharacterId(id))
+        }.also { refreshCharacters() }
+
+    suspend fun bulkAddTag(ids: Collection<String>, tagId: String): BulkEditResult =
+        container.tagAndDataMaidService.bulkAddTag(AssetTargetKind.CHARACTER, ids, tagId)
+
+    suspend fun bulkRemoveTag(ids: Collection<String>, tagId: String): BulkEditResult =
+        container.tagAndDataMaidService.bulkRemoveTag(AssetTargetKind.CHARACTER, ids, tagId)
+
+    suspend fun bulkSetFolder(ids: Collection<String>, folderTagId: String?): BulkEditResult =
+        container.tagAndDataMaidService.bulkSetFolder(AssetTargetKind.CHARACTER, ids, folderTagId)
 }

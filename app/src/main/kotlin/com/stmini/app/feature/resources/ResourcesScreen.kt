@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,6 +112,33 @@ fun ResourcesScreen(
     var confirmDelete by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     var exportAction by remember { mutableStateOf<(suspend (android.net.Uri) -> DomainResult<Unit>)?>(null) }
     var regexExportId by remember { mutableStateOf<RegexScriptId?>(null) }
+    // Batch 7B：世界书标签/文件夹过滤与批量编辑
+    val tagState by container.tagStore.state.collectAsState()
+    var wbFilterTagId by remember { mutableStateOf<String?>(null) }
+    var wbBulkMode by remember { mutableStateOf(false) }
+    var wbSelectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showResourcesTagManager by remember { mutableStateOf(false) }
+    var showResourcesDataMaid by remember { mutableStateOf(false) }
+    var showWbBulkEdit by remember { mutableStateOf(false) }
+    val filteredWorldbooks = remember(worldbooks, tagState, wbFilterTagId) {
+        if (wbFilterTagId == null) worldbooks
+        else {
+            val matched = container.tagAndDataMaidService.filterAssets(
+                worldbooks.map { wb ->
+                    com.stmini.core.engine.facade.TagFilterAsset(
+                        kind = AssetTargetKind.WORLDBOOK,
+                        id = wb.id.value,
+                        name = wb.name,
+                        updatedAtEpochMs = wb.updatedAtEpochMs,
+                    )
+                },
+                AssetFilterQuery(folderTagId = wbFilterTagId, includedTagIds = setOf(wbFilterTagId!!)),
+                tagState,
+            )
+            val ids = matched.map { it.id }.toSet()
+            worldbooks.filter { it.id.value in ids }
+        }
+    }
 
     val wbImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { scope.launch { when (val r = vm.importWorldbook(it)) { is DomainResult.Ok -> notify("已导入世界书", false); is DomainResult.Err -> notify(r.error.message, true) } } }
@@ -319,19 +347,54 @@ fun ResourcesScreen(
                                 PrimaryCtaButton("新建世界书", onClick = { createKind = "wb" })
                                 SecondaryOutlineButton("导入 JSON", onClick = { wbImport.launch(arrayOf("application/json", "*/*")) })
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(6.dp))
+                            // Batch 7B：标签/文件夹管理与数据管家入口
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                SunkenChip("标签与文件夹", selected = false, onClick = { showResourcesTagManager = true })
+                                SunkenChip("数据管家", selected = false, onClick = { showResourcesDataMaid = true })
+                                SunkenChip("批量编辑", selected = wbBulkMode, onClick = { wbBulkMode = !wbBulkMode; wbSelectedIds = emptySet() })
+                                val tagStateNow = container.tagStore.state.value
+                                tagStateNow.tags.take(6).forEach { tag ->
+                                    val active = wbFilterTagId == tag.id
+                                    SunkenChip(
+                                        text = if (tag.isFolder) "📁 ${tag.name}" else tag.name,
+                                        selected = active,
+                                        onClick = { wbFilterTagId = if (active) null else tag.id },
+                                    )
+                                }
+                                if (wbFilterTagId != null) {
+                                    SunkenChip("清除筛选", selected = false, onClick = { wbFilterTagId = null })
+                                }
+                            }
+                            if (wbBulkMode) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("已选 ${wbSelectedIds.size} 项", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                                    TextButton(onClick = { wbSelectedIds = filteredWorldbooks.map { it.id.value }.toSet() }) { Text("全选", color = palette.secondary) }
+                                    TextButton(onClick = { wbSelectedIds = emptySet() }) { Text("清空", color = palette.secondary) }
+                                    TextButton(onClick = { if (wbSelectedIds.isNotEmpty()) showWbBulkEdit = true }) {
+                                        Text("批量操作", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
                             if (worldbooks.isEmpty()) {
                                 EmptyStateCard(
                                     title = "暂无世界书",
                                     subtitle = "点击上方新建或导入 JSON 世界书",
                                 )
                             }
-                            worldbooks.forEach { wb ->
+                            filteredWorldbooks.forEach { wb ->
                                 val globalOn = wb.id in activeWbState.globalEnabledIds
                                 HairlineListRow(
-                                    title = wb.name,
+                                    title = (if (wbBulkMode) (if (wb.id.value in wbSelectedIds) "☑ " else "☐ ") else "") + wb.name,
                                     subtitle = "${wb.entryCount} 条目 · ${if (globalOn) "全局已启用" else "未全局启用"}",
-                                    onClick = { onOpenWorldbook?.invoke(wb.id) },
+                                    onClick = {
+                                        if (wbBulkMode) {
+                                            wbSelectedIds = if (wb.id.value in wbSelectedIds) wbSelectedIds - wb.id.value else wbSelectedIds + wb.id.value
+                                        } else {
+                                            onOpenWorldbook?.invoke(wb.id)
+                                        }
+                                    },
                                 ) {
                                     Switch(checked = globalOn, onCheckedChange = {
                                         scope.launch {
@@ -519,6 +582,50 @@ fun ResourcesScreen(
                 scope.launch { action(); notify("已删除", false) }
             },
             onDismiss = { confirmDelete = null },
+        )
+    }
+
+    if (showResourcesTagManager) {
+        com.stmini.app.feature.resources.TagManagerDialog(
+            tagStore = container.tagStore,
+            onDismiss = { showResourcesTagManager = false },
+            onNotify = ::notify,
+        )
+    }
+
+    if (showResourcesDataMaid) {
+        com.stmini.app.feature.resources.DataMaidDialog(
+            dataMaid = container.dataMaidScanner,
+            onDismiss = { showResourcesDataMaid = false },
+            onNotify = ::notify,
+        )
+    }
+
+    if (showWbBulkEdit) {
+        com.stmini.app.feature.resources.BulkEditDialog(
+            tagStore = container.tagStore,
+            targetLabel = "世界书",
+            selectedCount = wbSelectedIds.size,
+            onAddTag = { tagId ->
+                container.tagAndDataMaidService.bulkAddTag(AssetTargetKind.WORLDBOOK, wbSelectedIds, tagId)
+            },
+            onRemoveTag = { tagId ->
+                container.tagAndDataMaidService.bulkRemoveTag(AssetTargetKind.WORLDBOOK, wbSelectedIds, tagId)
+            },
+            onSetFolder = { folderId ->
+                container.tagAndDataMaidService.bulkSetFolder(AssetTargetKind.WORLDBOOK, wbSelectedIds, folderId)
+            },
+            onDelete = {
+                container.tagAndDataMaidService.bulkDeleteWorldbooks(wbSelectedIds) { id ->
+                    vm.deleteWorldbook(WorldbookId(id))
+                }
+            },
+            onDismiss = {
+                showWbBulkEdit = false
+                wbBulkMode = false
+                wbSelectedIds = emptySet()
+            },
+            onNotify = ::notify,
         )
     }
 }

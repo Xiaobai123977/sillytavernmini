@@ -461,6 +461,36 @@
           ]
         }
       ]
+    },
+    {
+      "id": "app-feature-manage-tags-datamaid-dialogs",
+      "name": "TagsAndDataMaidDialogs",
+      "kind": "screen",
+      "summary": "标签与文件夹管理、批量编辑操作、数据管家孤儿媒体清理三个编辑风格对话框",
+      "description": "TagsAndDataMaidDialogs.kt 提供暖米色编辑风格中文对话框：TagManagerDialog（标签/文件夹增删改与颜色选择）、BulkEditDialog（批量加/移除标签、归入/移出文件夹、批量删除确认）、DataMaidDialog（孤儿媒体扫描报告、逐项勾选、清理与报告）。CharactersScreen 增加标签筛选链、文件夹筛选、匹配模式与排序切换、批量选择工具栏；ResourcesScreen 世界书分组增加标签筛选与批量编辑；SettingsBackupScreen 增加数据管家入口卡片。",
+      "constraints": [
+        "对话框样式遵循 StminiThemeTokens/StminiComponents 暖米色编辑风格",
+        "DataMaidDialog 清理需显式勾选并二次确认",
+        "批量删除需二次确认，删除成功后退出批量模式",
+        "CharactersViewModel 保留全部既有公共方法"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/TagsAndDataMaidDialogs.kt",
+          "symbols": [
+            "TagManagerDialog",
+            "BulkEditDialog",
+            "DataMaidDialog",
+            "formatBytes"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/CharactersScreen.kt",
+          "symbols": [
+            "CharactersScreen"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -1380,6 +1410,30 @@
       "from": "app-feature-manage-settings-extensions",
       "to": "core-model-contracts",
       "label": "处理 DomainResult 与 DomainError",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-tags-datamaid-dialogs",
+      "to": "app-di",
+      "label": "通过容器访问 tagStore/dataMaidScanner/tagAndDataMaidService",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-tags-datamaid-dialogs",
+      "to": "core-engine-facade",
+      "label": "TagAndDataMaidService 过滤与批量操作",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-tags-datamaid-dialogs",
+      "to": "core-model-contracts",
+      "label": "TagStorePort/DataMaidPort/DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-tags-datamaid-dialogs",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
       "direction": "oneway"
     }
   ]

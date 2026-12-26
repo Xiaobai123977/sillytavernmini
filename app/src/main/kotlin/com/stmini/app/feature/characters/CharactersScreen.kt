@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,6 +84,9 @@ fun CharactersScreen(
     var historyCharTarget by remember { mutableStateOf<CharacterSummary?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    var showTagManager by remember { mutableStateOf(false) }
+    var showBulkEditDialog by remember { mutableStateOf(false) }
+    var showDataMaid by remember { mutableStateOf(false) }
 
     fun notify(msg: String, isErr: Boolean) {
         if (externalStatus != null) externalStatus(msg, isErr)
@@ -137,15 +141,35 @@ fun CharactersScreen(
     LaunchedEffect(vm) { vm.effects.collect { effect -> if (effect is CharactersEffect.OpenChat) onOpenChat(effect.chatId) } }
     LaunchedEffect(state.error) { state.error?.let { notify(it, true) } }
 
-    val filteredChars = remember(characters, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) characters else characters.filter {
-            it.name.lowercase().contains(q) || it.creator.lowercase().contains(q) || it.tags.any { t -> t.lowercase().contains(q) }
-        }
+    val tagState by container.tagStore.state.collectAsState()
+    val filterQuery = state.filterQuery
+
+    val filteredChars = remember(characters, query, filterQuery, tagState) {
+        val assets = characters.map { vm.toFilterAsset(it) }
+        val matched = container.tagAndDataMaidService.filterAssets(
+            assets,
+            filterQuery.copy(searchText = query),
+            tagState,
+        )
+        val ids = matched.map { it.id }.toSet()
+        characters.filter { it.id.value in ids }
     }
-    val filteredGroups = remember(groups, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) groups else groups.filter { it.name.lowercase().contains(q) }
+    val filteredGroups = remember(groups, query, filterQuery, tagState) {
+        val assets = groups.map { g ->
+            com.stmini.core.engine.facade.TagFilterAsset(
+                kind = AssetTargetKind.GROUP,
+                id = g.id.value,
+                name = g.name,
+                updatedAtEpochMs = g.updatedAtEpochMs,
+            )
+        }
+        val matched = container.tagAndDataMaidService.filterAssets(
+            assets,
+            filterQuery.copy(searchText = query),
+            tagState,
+        )
+        val ids = matched.map { it.id }.toSet()
+        groups.filter { it.id.value in ids }
     }
     val characterMap = remember(characters) { characters.associateBy { it.id } }
 
@@ -177,6 +201,97 @@ fun CharactersScreen(
                 )
                 SecondaryOutlineButton("新建角色", onClick = { newCharDialog = true })
                 SecondaryOutlineButton("新建群聊", onClick = { groupDialog = true })
+            }
+            // Batch 7B：标签/文件夹过滤栏与批量编辑入口
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SunkenChip("标签与文件夹", selected = false, onClick = { showTagManager = true })
+                SunkenChip("批量编辑", selected = state.bulkEditMode, onClick = {
+                    if (state.bulkEditMode) vm.exitBulkEditMode() else vm.enterBulkEditMode()
+                })
+                // 包含标签筛选
+                tagState.tags.filter { !it.isFolder }.take(6).forEach { tag ->
+                    val included = tag.id in filterQuery.includedTagIds
+                    val excluded = tag.id in filterQuery.excludedTagIds
+                    SunkenChip(
+                        text = when {
+                            included -> "✓ ${tag.name}"
+                            excluded -> "✗ ${tag.name}"
+                            else -> tag.name
+                        },
+                        selected = included || excluded,
+                        onClick = {
+                            vm.updateFilterQuery { q ->
+                                when {
+                                    included -> q.copy(includedTagIds = q.includedTagIds - tag.id)
+                                    excluded -> q.copy(excludedTagIds = q.excludedTagIds - tag.id, includedTagIds = q.includedTagIds + tag.id)
+                                    else -> q.copy(includedTagIds = q.includedTagIds + tag.id)
+                                }
+                            }
+                        },
+                    )
+                }
+                // 文件夹筛选
+                tagState.tags.filter { it.isFolder }.take(6).forEach { folder ->
+                    val active = filterQuery.folderTagId == folder.id
+                    SunkenChip("📁 ${folder.name}", selected = active, onClick = {
+                        vm.updateFilterQuery { q -> q.copy(folderTagId = if (active) null else folder.id) }
+                    })
+                }
+                // 匹配模式切换
+                if (filterQuery.includedTagIds.size > 1) {
+                    SunkenChip(
+                        text = if (filterQuery.matchMode == TagFilterMatchMode.ALL) "全部包含" else "任一包含",
+                        selected = true,
+                        onClick = {
+                            vm.updateFilterQuery { q ->
+                                q.copy(matchMode = if (q.matchMode == TagFilterMatchMode.ALL) TagFilterMatchMode.ANY else TagFilterMatchMode.ALL)
+                            }
+                        },
+                    )
+                }
+                // 排序切换
+                SunkenChip(
+                    text = when (filterQuery.sortOrder) {
+                        AssetSortOrder.RECENT -> "最近更新"
+                        AssetSortOrder.NAME_ASC -> "名称 A→Z"
+                        AssetSortOrder.NAME_DESC -> "名称 Z→A"
+                    },
+                    selected = filterQuery.sortOrder != AssetSortOrder.RECENT,
+                    onClick = {
+                        vm.updateFilterQuery { q ->
+                            q.copy(sortOrder = when (q.sortOrder) {
+                                AssetSortOrder.RECENT -> AssetSortOrder.NAME_ASC
+                                AssetSortOrder.NAME_ASC -> AssetSortOrder.NAME_DESC
+                                AssetSortOrder.NAME_DESC -> AssetSortOrder.RECENT
+                            })
+                        }
+                    },
+                )
+                if (filterQuery.includedTagIds.isNotEmpty() || filterQuery.excludedTagIds.isNotEmpty() || filterQuery.folderTagId != null) {
+                    SunkenChip("清除筛选", selected = false, onClick = { vm.updateFilterQuery { AssetFilterQuery(searchText = "", sortOrder = it.sortOrder) } })
+                }
+            }
+            // 批量编辑工具栏
+            if (state.bulkEditMode) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已选 ${state.selectedIds.size} 项", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    TextButton(onClick = {
+                        val allIds = if (tab == 0) filteredChars.map { it.id.value } else filteredGroups.map { it.id.value }
+                        vm.selectAll(allIds)
+                    }) { Text("全选", color = palette.secondary) }
+                    TextButton(onClick = { vm.clearSelection() }) { Text("清空", color = palette.secondary) }
+                    TextButton(onClick = { if (state.selectedIds.isNotEmpty()) showBulkEditDialog = true }) {
+                        Text("批量操作", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             SunkenSegmentedBar(
                 items = listOf("角色 (${filteredChars.size})", "群聊 (${filteredGroups.size})"),
@@ -216,11 +331,20 @@ fun CharactersScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { scope.launch { vm.openOrResumeCharacter(character.id) } }
+                                .clickable {
+                                    if (state.bulkEditMode) vm.toggleSelected(character.id.value)
+                                    else scope.launch { vm.openOrResumeCharacter(character.id) }
+                                }
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (state.bulkEditMode) {
+                                Checkbox(
+                                    checked = character.id.value in state.selectedIds,
+                                    onCheckedChange = { vm.toggleSelected(character.id.value) },
+                                )
+                            }
                             CharacterAvatar(
                                 container = container,
                                 characterId = character.id,
@@ -351,11 +475,20 @@ fun CharactersScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { scope.launch { vm.openOrResumeGroup(group.id) } }
+                                .clickable {
+                                    if (state.bulkEditMode) vm.toggleSelected(group.id.value)
+                                    else scope.launch { vm.openOrResumeGroup(group.id) }
+                                }
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (state.bulkEditMode) {
+                                Checkbox(
+                                    checked = group.id.value in state.selectedIds,
+                                    onCheckedChange = { vm.toggleSelected(group.id.value) },
+                                )
+                            }
                             CharacterAvatar(
                                 container = container,
                                 characterId = firstMember?.id,
@@ -601,6 +734,51 @@ fun CharactersScreen(
                 }
             },
             onDismiss = { pendingDeleteGroup = null },
+        )
+    }
+
+    if (showTagManager) {
+        com.stmini.app.feature.resources.TagManagerDialog(
+            tagStore = container.tagStore,
+            onDismiss = { showTagManager = false },
+            onNotify = ::notify,
+        )
+    }
+
+    if (showBulkEditDialog) {
+        com.stmini.app.feature.resources.BulkEditDialog(
+            tagStore = container.tagStore,
+            targetLabel = "资产",
+            selectedCount = state.selectedIds.size,
+            onAddTag = { tagId -> vm.bulkAddTag(state.selectedIds, tagId) },
+            onRemoveTag = { tagId -> vm.bulkRemoveTag(state.selectedIds, tagId) },
+            onSetFolder = { folderId -> vm.bulkSetFolder(state.selectedIds, folderId) },
+            onDelete = {
+                val charIds = state.selectedIds.filter { id -> characters.any { it.id.value == id } }
+                val groupIds = state.selectedIds.filter { id -> groups.any { it.id.value == id } }
+                val charResult = if (charIds.isNotEmpty()) vm.bulkDeleteCharacters(charIds) else null
+                val groupResult = if (groupIds.isNotEmpty()) {
+                    container.tagAndDataMaidService.bulkDeleteGroups(groupIds) { id ->
+                        container.groupFacade.deleteGroup(GroupId(id))
+                    }
+                } else null
+                val failed = listOfNotNull(charResult, groupResult).flatMap { it.failedIds }
+                val processed = listOfNotNull(charResult, groupResult).sumOf { it.processedCount }
+                BulkEditResult(processed, failed, if (failed.isNotEmpty()) listOf("部分资产删除失败") else emptyList())
+            },
+            onDismiss = {
+                showBulkEditDialog = false
+                vm.exitBulkEditMode()
+            },
+            onNotify = ::notify,
+        )
+    }
+
+    if (showDataMaid) {
+        com.stmini.app.feature.resources.DataMaidDialog(
+            dataMaid = container.dataMaidScanner,
+            onDismiss = { showDataMaid = false },
+            onNotify = ::notify,
         )
     }
 }
