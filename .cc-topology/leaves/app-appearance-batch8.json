@@ -1,0 +1,87 @@
+{
+  "parent": "app-platform",
+  "nodes": [
+    {
+      "id": "app-platform-appearance-theme-store",
+      "name": "AppearanceAndThemeStore",
+      "kind": "store",
+      "summary": "外观/主题预设/聊天背景持久化存储：RecoverableBlobStore 原子落盘 + StateFlow 响应。",
+      "description": "AppearanceAndThemeStore.kt 定义 ChatDisplayStyle/ThemeColorTokens/ThemePreset/ChatBackgroundBinding/AppearanceConfig 与 AppearanceAndThemeStore：4 个内置主题预设（暖纸编辑/月影回响/抹茶宣纸/深夜墨韵）与自定义预设 CRUD、主题 JSON 导入导出（兼容 SillyTavern/MoonlitEchoes 键）、GLOBAL/CHARACTER/CHAT 三作用域背景图管理（chat_bg:<uuid> blob，16 MiB 上限，孤儿清理）与 chat > character > global 解析优先级、128 KB 自定义卡片 CSS。",
+      "constraints": [
+        "背景图字节上限 16 MiB，超出返回 Validation 错误",
+        "appearance_config JSON 与 chat_bg:* blob 随 ZipBackupService 通用导出/恢复，兼容旧归档",
+        "customCardCss 上限 128 KB，内置预设不可删除",
+        "主题 JSON 导入自动另存为自定义预设，不覆盖内置预设"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AppearanceAndThemeStore.kt",
+          "symbols": [
+            "AppearanceAndThemeStore",
+            "AppearanceConfig",
+            "ThemePreset",
+            "ThemeColorTokens",
+            "ChatBackgroundBinding",
+            "BackgroundScope",
+            "ChatDisplayStyle"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-appearance-overlay",
+      "name": "ChatAppearanceOverlay",
+      "kind": "ui",
+      "summary": "聊天背景渲染层与背景选择对话框：安全降采样解码 + 暖色 scrim + 中文调节对话框。",
+      "description": "ChatAppearanceOverlay.kt 提供 ChatBackgroundLayer（按 blobKey/内容哈希 remember 缓存、BitmapFactory inSampleSize 降采样至 1920px 上限、暖色 scrim 与可配置不透明度）与 ChatBackgroundPickerDialog（作用域标签、选择/更换/清除/恢复继承全局、不透明度 5%-85% 与模糊 0-20dp 滑杆）；导出 decodeBackgroundImageBitmap 与 backgroundContentHash 纯函数供测试复用。",
+      "constraints": [
+        "解码失败或空字节返回 null 不崩溃",
+        "降采样保证任一边不超过 1920px，低内存设备不 OOM",
+        "opacity 限制 0.02-0.95，blurDp 限制 0-30（对话框滑杆 0-20）"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatAppearanceOverlay.kt",
+          "symbols": [
+            "ChatBackgroundLayer",
+            "ChatBackgroundPickerDialog",
+            "decodeBackgroundImageBitmap",
+            "backgroundContentHash"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-platform-appearance-theme-store",
+      "to": "core-storage-store",
+      "label": "使用 RecoverableBlobStore 原子持久化 appearance_config 与 chat_bg:* blob",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-appearance-theme-store",
+      "to": "core-model-contracts",
+      "label": "使用 Clock 与 DomainResult 契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "external",
+      "to": "app-platform-appearance-theme-store",
+      "label": "StminiAppContainer 在恢复后调用 reload() 并装配 StateFlow",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-appearance-overlay",
+      "to": "app-platform-appearance-theme-store",
+      "label": "消费 ChatBackgroundBinding 与背景字节",
+      "direction": "oneway"
+    },
+    {
+      "from": "external",
+      "to": "app-feature-chat-appearance-overlay",
+      "label": "Android BitmapFactory 降采样解码",
+      "direction": "oneway"
+    }
+  ]
+}

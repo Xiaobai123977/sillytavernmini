@@ -82,7 +82,7 @@
     },
     "core-engine-facade-chat": {
       "status": "probed",
-      "note": "Batch 8A (P2-03): auto-retry on transient LLM errors (no duplicate assistant saves, no retry on Auth/Cancel/Validation), group autoMode turn & pin/bookmark/template APIs verified by Batch8ChatProductivityAndRetryTest."
+      "note": "Batch 3 (P0-01b/P0-03b/P0-05b/P0-06/P0-07): EJS, Tokenizer/Itemized Prompt, timedEffects persistence/rollback, 3-tier Author's Note + depth_prompt, PromptPostProcessingMode, 3-layer scoped regex, StreamRegex & multi-Reasoning wired and verified."
     },
     "core-model-llm-providers": {
       "status": "probed",
@@ -207,6 +207,18 @@
     "app-feature-chat-productivity-dialogs": {
       "status": "probed",
       "note": "Batch 8A (P2-03): SwipePickerDialog, FloorDirectoryDialog, ChatStatsAndBookmarksDialog wired into ChatScreen; verified via :app:testDebugUnitTest (126/126) and :app:compileDebugKotlin."
+    },
+    "app-platform-appearance-theme-store": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): AppearanceAndThemeStore verified via Batch8AppearanceAndCssTest 9/9 (persistence reload, chat>character>global precedence, orphan blob cleanup, 16 MiB rejection, STmini + SillyTavern/MoonlitEchoes JSON import/export roundtrip, CSS bounds, builtin preset protection)."
+    },
+    "app-feature-chat-appearance-overlay": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): ChatBackgroundLayer safe downsample decode (<=1920px) + ChatBackgroundPickerDialog created; decode/escape pure logic covered via Batch8AppearanceAndCssTest and compileDebugKotlin."
+    },
+    "core-storage-backup-appearance": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): ZipBackupService routes appearance_config text key + chat_bg:* binary blobs; Batch8AppearanceBackupTest 2/2 byte-for-byte OVERWRITE/MERGE roundtrip incl. legacy archive restore compatibility."
     }
   },
   "checks": [
@@ -549,6 +561,26 @@
       "name": "batch8a-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files 262, owned_files 262, unowned_files 0, 0 gaps."
+    },
+    {
+      "name": "batch8b-appearance-backup-tests",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-storage:test --no-daemon passed (115/115 incl. Batch8AppearanceBackupTest 2/2: appearance_config + chat_bg:* byte-for-byte OVERWRITE & MERGE roundtrip, legacy archive compatibility)."
+    },
+    {
+      "name": "batch8b-app-tests-and-compile",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon passed (app 131/131 incl. Batch8AppearanceAndCssTest 9/9: store persistence/precedence/orphan cleanup/16MiB rejection/JSON import-export/custom CSS injection + </style escape). 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch8b-icu-regex-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests com.stmini.core.engine.regex.AndroidIcuRegexGuardTest --no-daemon passed; no new Regex literals with unsupported features."
+    },
+    {
+      "name": "batch8b-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: 260/260 owned_files, 0 unowned_files, 0 gaps after registering app-appearance-batch8.json (AppearanceAndThemeStore.kt + ChatAppearanceOverlay.kt) under app-platform parent."
     }
   ],
   "passes": {}

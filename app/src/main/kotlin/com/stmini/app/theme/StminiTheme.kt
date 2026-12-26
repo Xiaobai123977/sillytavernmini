@@ -103,6 +103,55 @@ val DarkStminiPalette = StminiPalette(
 
 val LocalStminiPalette = staticCompositionLocalOf { LightStminiPalette }
 
+/**
+ * Batch 8B (P2-04): optional theme preset palette overrides.
+ * Each field is a hex string (#RRGGBB / #AARRGGBB) or null to inherit the default palette.
+ * Invalid hex values fall back to the base palette (no crash, no visual break).
+ */
+@Immutable
+data class ThemeColorOverrides(
+    val canvas: String? = null,
+    val surface: String? = null,
+    val ink: String? = null,
+    val mutedInk: String? = null,
+    val accent: String? = null,
+    val hairline: String? = null,
+    val userBubble: String? = null,
+    val assistantBubble: String? = null,
+) {
+    /** Parses a hex color safely; returns null for null/blank/invalid input. */
+    fun parseColorOrNull(raw: String?): Color? {
+        val value = raw?.trim().orEmpty()
+        if (!value.startsWith("#")) return null
+        val body = value.substring(1)
+        if (body.length != 6 && body.length != 8) return null
+        val argb = body.toLongOrNull(16)?.toInt() ?: return null
+        return Color(argb)
+    }
+
+    val hasAnyOverride: Boolean
+        get() = canvas != null || surface != null || ink != null || mutedInk != null ||
+            accent != null || hairline != null || userBubble != null || assistantBubble != null
+}
+
+/**
+ * Applies optional hex overrides onto a base palette. Invalid or absent fields keep the base value.
+ * userBubble / assistantBubble map onto surfaceSunk and surface respectively so bubble chat
+ * styles inherit preset tints without new palette fields.
+ */
+fun StminiPalette.withOverrides(overrides: ThemeColorOverrides?): StminiPalette {
+    if (overrides == null || !overrides.hasAnyOverride) return this
+    return copy(
+        canvas = overrides.parseColorOrNull(overrides.canvas) ?: canvas,
+        surface = overrides.parseColorOrNull(overrides.assistantBubble ?: overrides.surface) ?: surface,
+        surfaceSunk = overrides.parseColorOrNull(overrides.userBubble) ?: surfaceSunk,
+        ink = overrides.parseColorOrNull(overrides.ink) ?: ink,
+        secondary = overrides.parseColorOrNull(overrides.mutedInk) ?: secondary,
+        hairline = overrides.parseColorOrNull(overrides.hairline) ?: hairline,
+        clay = overrides.parseColorOrNull(overrides.accent) ?: clay,
+    )
+}
+
 /** System density before displayScale is applied, used to convert WebView CSS px accurately. */
 val LocalSystemDensity = staticCompositionLocalOf { Density(1f, 1f) }
 
@@ -275,6 +324,7 @@ private fun StminiPalette.toDarkScheme() = darkColorScheme(
 fun StminiTheme(
     displayPreferences: DisplayPreferences = DisplayPreferences(),
     resolveFontFamily: (String) -> FontFamily? = { null },
+    paletteOverrides: ThemeColorOverrides? = null,
     darkTheme: Boolean = when (displayPreferences.themeMode) {
         AppThemeMode.DARK -> true
         AppThemeMode.LIGHT -> false
@@ -282,7 +332,9 @@ fun StminiTheme(
     },
     content: @Composable () -> Unit,
 ) {
-    val palette = if (darkTheme) DarkStminiPalette else LightStminiPalette
+    val palette = (if (darkTheme) DarkStminiPalette else LightStminiPalette).withOverrides(
+        remember(paletteOverrides) { paletteOverrides },
+    )
     val colorScheme = if (darkTheme) palette.toDarkScheme() else palette.toLightScheme()
     val systemDensity = LocalDensity.current
     val scale = displayPreferences.displayScale.coerceIn(0.85f, 1.20f)

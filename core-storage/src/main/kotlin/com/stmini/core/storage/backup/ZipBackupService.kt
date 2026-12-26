@@ -328,7 +328,7 @@ class ZipBackupService(
         }
 
     private fun isBinaryBlob(key: String): Boolean {
-        if (key.startsWith("media_att:")) return true
+        if (key.startsWith("media_att:") || key.startsWith(CHAT_BG_KEY_PREFIX)) return true
         val head = ByteArray(8)
         val n = blobStore.openInputStream(key)?.use { it.read(head) } ?: return false
         if (n < 4) return false
@@ -452,6 +452,14 @@ class ZipBackupService(
         const val BACKUP_KIND = "stmini.backup"
         const val BACKUP_VERSION = 1
         const val MANIFEST_NAME = "manifest.json"
+
+        /** Batch 8B (P2-04): appearance config JSON document and chat background image blob keys. */
+        const val APPEARANCE_CONFIG_KEY = "appearance_config"
+        const val CHAT_BG_KEY_PREFIX = "chat_bg:"
+
+        fun isAppearanceKey(key: String): Boolean =
+            key == APPEARANCE_CONFIG_KEY || key.startsWith(CHAT_BG_KEY_PREFIX)
+
         private const val BUFFER_SIZE = 64 * 1024
         private const val MAX_ENTRIES = 10_000
     }
