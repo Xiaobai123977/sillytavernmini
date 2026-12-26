@@ -237,6 +237,15 @@ object WebViewBootstrapBuilder {
         })();
     """.trimIndent()
 
+    /** Batch 8B (P2-04): user card CSS injected AFTER --SmartTheme* base rules so it cleanly overrides them. */
+    internal fun customStyleTag(customCss: String): String {
+        val css = customCss.trim()
+        if (css.isEmpty()) return ""
+        // Neutralize any `</style` sequence so user CSS cannot break out of the <style> tag.
+        val safe = css.replace("</", "<\\/", ignoreCase = false)
+        return "<style id=\"stmini-custom-css\">\n$safe\n</style>"
+    }
+
     internal fun cardHtml(
         frameId: String,
         documentId: String,
@@ -244,9 +253,11 @@ object WebViewBootstrapBuilder {
         scripts: List<String> = emptyList(),
         initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
         themeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
+        customCss: String = "",
     ): String = """
         <!doctype html><meta charset="utf-8">${WebViewRuntimeHelpers.VIEWPORT_META_TAG}
         ${themeTokens.toStyleTag()}
+        ${customStyleTag(customCss)}
         <script>
         (() => {
           'use strict';

@@ -191,6 +191,18 @@
     "app-platform-speech-input": {
       "status": "probed",
       "note": "Batch 7C (P2-08): AndroidSpeechInput system SpeechRecognizer dictation + AudioRecord 60s PCM/WAV capture for Whisper API with safe RECORD_AUDIO/recognizer fallback and release lifecycle; wired in StminiAppContainer and released in close()."
+    },
+    "app-platform-appearance-theme-store": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): AppearanceAndThemeStore verified via Batch8AppearanceAndCssTest 9/9 (persistence reload, chat>character>global precedence, orphan blob cleanup, 16 MiB rejection, STmini + SillyTavern/MoonlitEchoes JSON import/export roundtrip, CSS bounds, builtin preset protection)."
+    },
+    "app-feature-chat-appearance-overlay": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): ChatBackgroundLayer safe downsample decode (<=1920px) + ChatBackgroundPickerDialog created; decode/escape pure logic covered via Batch8AppearanceAndCssTest and compileDebugKotlin."
+    },
+    "core-storage-backup-appearance": {
+      "status": "probed",
+      "note": "Batch 8B (P2-04): ZipBackupService routes appearance_config text key + chat_bg:* binary blobs; Batch8AppearanceBackupTest 2/2 byte-for-byte OVERWRITE/MERGE roundtrip incl. legacy archive restore compatibility."
     }
   },
   "checks": [
@@ -513,6 +525,26 @@
       "name": "batch7c-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 7C (P2-08) coordinator final verification: 768/768 unit tests passed (core-model 30, core-storage 115, core-llm 71, core-engine 327, core-runtime 103, app 122), :app:assembleDebug passed (20.31 MB, 0 new deps), topology coverage 258/258 (0 gaps)."
+    },
+    {
+      "name": "batch8b-appearance-backup-tests",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-storage:test --no-daemon passed (115/115 incl. Batch8AppearanceBackupTest 2/2: appearance_config + chat_bg:* byte-for-byte OVERWRITE & MERGE roundtrip, legacy archive compatibility)."
+    },
+    {
+      "name": "batch8b-app-tests-and-compile",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon passed (app 131/131 incl. Batch8AppearanceAndCssTest 9/9: store persistence/precedence/orphan cleanup/16MiB rejection/JSON import-export/custom CSS injection + </style escape). 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch8b-icu-regex-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests com.stmini.core.engine.regex.AndroidIcuRegexGuardTest --no-daemon passed; no new Regex literals with unsupported features."
+    },
+    {
+      "name": "batch8b-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: 260/260 owned_files, 0 unowned_files, 0 gaps after registering app-appearance-batch8.json (AppearanceAndThemeStore.kt + ChatAppearanceOverlay.kt) under app-platform parent."
     }
   ],
   "passes": {}

@@ -516,6 +516,7 @@ fun SettingsBackupScreen(
 fun SettingsAppearanceScreen(
     container: StminiAppContainer,
     onBack: () -> Unit,
+    appearanceStore: com.stmini.app.platform.AppearanceAndThemeStore? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -739,6 +740,233 @@ fun SettingsAppearanceScreen(
                             }, destructive = true)
                         }
                     }
+                }
+            }
+
+            // ---------- Batch 8B (P2-04): 外观主题与背景 ----------
+            if (appearanceStore != null) {
+                val store = appearanceStore
+                val appearanceConfig by store.config.collectAsState()
+
+                val backgroundImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    scope.launch {
+                        val loaded = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                    if (c.moveToFirst()) c.getString(0) else null
+                                } ?: "背景图.png"
+                                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                    ?: error("无法读取所选图片")
+                                name to bytes
+                            }
+                        }
+                        val (name, bytes) = loaded.getOrElse {
+                            statusText = it.message ?: "读取背景图失败"
+                            statusError = true
+                            return@launch
+                        }
+                        when (val r = store.saveBackground(
+                            scope = com.stmini.app.platform.BackgroundScope.GLOBAL,
+                            fileName = name,
+                            bytes = bytes,
+                            opacity = appearanceConfig.globalBackground?.opacity ?: 0.28f,
+                            blurDp = appearanceConfig.globalBackground?.blurDp ?: 0f,
+                        )) {
+                            is DomainResult.Ok -> { statusText = "已保存全局聊天背景「${r.value.displayName}」"; statusError = false }
+                            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                        }
+                    }
+                }
+
+                var themeImportJson by remember { mutableStateOf("") }
+                var showThemeImport by remember { mutableStateOf(false) }
+
+                EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                    Text("外观主题与背景", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                    Spacer(Modifier.height(10.dp))
+
+                    Text("主题预设", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        store.builtInPresets.forEach { preset ->
+                            SunkenChip(preset.name, selected = appearanceConfig.activePresetId == preset.id, onClick = {
+                                when (val r = store.setActivePreset(preset.id)) {
+                                    is DomainResult.Ok -> { statusText = "已切换主题预设「${preset.name}」"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            })
+                        }
+                        appearanceConfig.customPresets.forEach { preset ->
+                            SunkenChip(preset.name, selected = appearanceConfig.activePresetId == preset.id, onClick = {
+                                when (val r = store.setActivePreset(preset.id)) {
+                                    is DomainResult.Ok -> { statusText = "已切换主题预设「${preset.name}」"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            })
+                            SecondaryOutlineButton("删除", destructive = true, onClick = {
+                                when (val r = store.deleteCustomPreset(preset.id)) {
+                                    is DomainResult.Ok -> { statusText = "已删除自定义预设「${preset.name}」"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            })
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryOutlineButton("导入主题 JSON", onClick = { showThemeImport = true })
+                        SecondaryOutlineButton("导出当前主题 JSON", onClick = {
+                            val json = store.exportPresetJson(appearanceConfig.activePresetId)
+                            if (json == null) {
+                                statusText = "当前预设不存在，无法导出"; statusError = true
+                            } else {
+                                themeImportJson = json
+                                showThemeImport = true
+                                statusText = "已生成主题 JSON，可在下方复制保存"; statusError = false
+                            }
+                        })
+                        SecondaryOutlineButton("另存为预设", onClick = {
+                            val current = store.findPreset(appearanceConfig.activePresetId)
+                            if (current == null) {
+                                statusText = "当前预设不存在，无法另存"; statusError = true
+                            } else {
+                                when (val r = store.saveCustomPreset(
+                                    current.copy(id = "custom_${System.currentTimeMillis()}", name = current.name + "·副本", isBuiltIn = false),
+                                )) {
+                                    is DomainResult.Ok -> { statusText = "已另存为自定义预设「${r.value.name}」"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            }
+                        })
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("聊天排版风格", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.stmini.app.platform.ChatDisplayStyle.entries.forEach { style ->
+                            SunkenChip(style.labelZh, selected = appearanceConfig.chatStyle == style, onClick = {
+                                when (val r = store.setChatStyle(style)) {
+                                    is DomainResult.Ok -> { statusText = "聊天排版已切换为「${style.labelZh}」"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            })
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("全局聊天背景图", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Spacer(Modifier.height(6.dp))
+                    val globalBg = appearanceConfig.globalBackground
+                    Text(
+                        if (globalBg == null) "尚未设置背景图（建议小于 16 MB）。"
+                        else "当前：${globalBg.displayName} · 不透明度 ${(globalBg.opacity * 100).toInt()}% · 模糊 ${globalBg.blurDp.toInt()}dp",
+                        style = MaterialTheme.typography.labelSmall, color = palette.tertiary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("不透明度：${((globalBg?.opacity ?: 0.28f) * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Slider(
+                        value = (globalBg?.opacity ?: 0.28f).coerceIn(0.05f, 0.85f),
+                        onValueChange = { v ->
+                            if (globalBg != null) store.updateBackgroundStyle(com.stmini.app.platform.BackgroundScope.GLOBAL, v.coerceIn(0.05f, 0.85f), globalBg.blurDp)
+                        },
+                        valueRange = 0.05f..0.85f,
+                        colors = sliderColors,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                    Text("模糊强度：${(globalBg?.blurDp ?: 0f).toInt()}dp", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Slider(
+                        value = (globalBg?.blurDp ?: 0f).coerceIn(0f, 20f),
+                        onValueChange = { v ->
+                            if (globalBg != null) store.updateBackgroundStyle(com.stmini.app.platform.BackgroundScope.GLOBAL, globalBg.opacity, v.coerceIn(0f, 20f))
+                        },
+                        valueRange = 0f..20f,
+                        colors = sliderColors,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryOutlineButton("选择背景图", onClick = { backgroundImagePicker.launch("image/*") })
+                        if (globalBg != null) {
+                            SecondaryOutlineButton("清除背景图", destructive = true, onClick = {
+                                when (val r = store.clearBackground(com.stmini.app.platform.BackgroundScope.GLOBAL)) {
+                                    is DomainResult.Ok -> { statusText = "已清除全局聊天背景"; statusError = false }
+                                    is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                }
+                            })
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("卡片自定义 CSS", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "注入 WebView 卡片 <style id=\"stmini-custom-css\">，在主题令牌之后加载，可覆盖卡片样式。上限 128 KB。",
+                        style = MaterialTheme.typography.labelSmall, color = palette.tertiary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    var cssDraft by remember(appearanceConfig.customCardCss) { mutableStateOf(appearanceConfig.customCardCss) }
+                    EditorialTextField(
+                        value = cssDraft,
+                        onValueChange = { cssDraft = it },
+                        label = "自定义 CSS（多行）",
+                        modifier = Modifier.fillMaxWidth().height(160.dp),
+                        singleLine = false,
+                        maxLines = 10,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryOutlineButton("保存 CSS", onClick = {
+                            when (val r = store.setCustomCardCss(cssDraft)) {
+                                is DomainResult.Ok -> { statusText = "卡片自定义 CSS 已保存"; statusError = false }
+                                is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                            }
+                        })
+                        SecondaryOutlineButton("清空", destructive = true, onClick = {
+                            cssDraft = ""
+                            when (val r = store.setCustomCardCss("")) {
+                                is DomainResult.Ok -> { statusText = "卡片自定义 CSS 已清空"; statusError = false }
+                                is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                            }
+                        })
+                    }
+                }
+
+                if (showThemeImport) {
+                    AlertDialog(
+                        onDismissRequest = { showThemeImport = false },
+                        containerColor = palette.surface,
+                        titleContentColor = palette.ink,
+                        textContentColor = palette.secondary,
+                        title = { Text("主题 JSON 导入 / 导出") },
+                        text = {
+                            Column {
+                                Text("粘贴主题 JSON 后点击导入；导出内容也会显示在此处供复制。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                Spacer(Modifier.height(8.dp))
+                                var jsonDraft by remember(showThemeImport) { mutableStateOf(themeImportJson) }
+                                EditorialTextField(
+                                    value = jsonDraft,
+                                    onValueChange = { jsonDraft = it; themeImportJson = it },
+                                    label = "主题 JSON",
+                                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                                    singleLine = false,
+                                    maxLines = 10,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = {
+                                        when (val r = store.importPresetJson(themeImportJson)) {
+                                            is DomainResult.Ok -> { statusText = "已导入主题预设「${r.value.name}」"; statusError = false; showThemeImport = false }
+                                            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                                        }
+                                    }) { Text("导入", color = palette.ink) }
+                                    TextButton(onClick = { showThemeImport = false }) { Text("关闭", color = palette.ink) }
+                                }
+                            }
+                        },
+                        confirmButton = {},
+                    )
                 }
             }
             Spacer(Modifier.height(24.dp))
