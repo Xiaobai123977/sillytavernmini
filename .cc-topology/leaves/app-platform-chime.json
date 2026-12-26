@@ -1,0 +1,40 @@
+{
+  "parent": "app-platform",
+  "nodes": [
+    {
+      "id": "app-platform-completion-chime",
+      "name": "Completion Chime Player",
+      "kind": "adapter",
+      "summary": "基于 Android ToneGenerator 的回复完成轻提示音播放器，安全容错并支持幂等释放。",
+      "description": "CompletionChimePlayer 惰性创建 ToneGenerator，playCompletionChime 在静音、无音频服务或 JVM 测试环境下安全 try/catch 不崩溃，release 幂等释放底层音频资源并由 StminiAppContainer.close() 调用。",
+      "constraints": [
+        "所有 ToneGenerator 操作包裹安全 try/catch",
+        "release 后不再播放且重复 release 安全"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/CompletionChimePlayer.kt",
+          "symbols": [
+            "CompletionChimePlayer",
+            "CompletionChimePlayer.playCompletionChime",
+            "CompletionChimePlayer.release"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-platform-completion-chime",
+      "to": "external",
+      "label": "Android AudioManager / ToneGenerator 系统提示音",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-completion-chime",
+      "to": "app-di",
+      "label": "由 StminiAppContainer 持有并在 close() 释放",
+      "direction": "oneway"
+    }
+  ]
+}

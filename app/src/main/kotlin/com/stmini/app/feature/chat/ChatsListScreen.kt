@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.core.engine.facade.ChatFacadeImpl
 import com.stmini.app.feature.characters.CharactersViewModel
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
@@ -56,6 +57,10 @@ fun ChatsListScreen(
     val sessions by container.chatFacade.sessions.collectAsState()
     val characters by container.characterFacade.characters.collectAsState()
     val groups by container.groupFacade.groups.collectAsState()
+    var pinnedIds by remember { mutableStateOf<Set<ChatId>>(emptySet()) }
+    LaunchedEffect(sessions) {
+        pinnedIds = (container.chatFacade as? ChatFacadeImpl)?.pinnedChatIds().orEmpty()
+    }
     val charVm = remember(container) { CharactersViewModel(container) }
 
     val characterMap = remember(characters) { characters.associateBy { it.id } }
@@ -85,9 +90,9 @@ fun ChatsListScreen(
         }
     }
 
-    val filtered = remember(sessions, query, characterMap, groupMap) {
+    val filtered = remember(sessions, query, characterMap, groupMap, pinnedIds) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) sessions else sessions.filter { s ->
+        val base = if (q.isEmpty()) sessions else sessions.filter { s ->
             val charName = s.characterId?.let { characterMap[it]?.name }.orEmpty()
             val groupName = s.groupId?.let { groupMap[it]?.name }.orEmpty()
             s.title.lowercase().contains(q) ||
@@ -95,6 +100,7 @@ fun ChatsListScreen(
                 groupName.lowercase().contains(q) ||
                 s.lastMessagePreview.lowercase().contains(q)
         }
+        base.sortedWith(compareByDescending<ChatSessionSummary> { it.id in pinnedIds }.thenByDescending { it.updatedAtEpochMs })
     }
 
     Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
@@ -198,6 +204,14 @@ fun ChatsListScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                if (session.id in pinnedIds) {
+                                    Text(
+                                        "置顶",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.clay,
+                                        modifier = Modifier.background(palette.clay.copy(alpha = 0.12f), StminiShapes.Pill).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                                 Text(
                                     text = session.title.ifBlank { ownerName },
                                     style = MaterialTheme.typography.titleMedium,
@@ -252,6 +266,38 @@ fun ChatsListScreen(
                                     text = { Text("继续对话") },
                                     onClick = { menuTarget = null; onOpenChat(session.id) },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(if (session.id in pinnedIds) "取消置顶" else "置顶会话") },
+                                    onClick = {
+                                        menuTarget = null
+                                        scope.launch {
+                                            val nextPinned = session.id !in pinnedIds
+                                            val facade = container.chatFacade as? ChatFacadeImpl
+                                            if (facade != null) {
+                                                val r = facade.setChatPinned(session.id, nextPinned)
+                                                if (r is DomainResult.Err) { statusText = r.error.message; statusError = true }
+                                                pinnedIds = facade.pinnedChatIds()
+                                            }
+                                        }
+                                    },
+                                )
+                                if (session.characterId != null || session.groupId != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("以此为模板新建") },
+                                        onClick = {
+                                            menuTarget = null
+                                            scope.launch {
+                                                val facade = container.chatFacade as? ChatFacadeImpl
+                                                val res = facade?.createChatFromTemplate(session.id)
+                                                when (res) {
+                                                    is DomainResult.Ok -> onOpenChat(res.value.summary.id)
+                                                    is DomainResult.Err -> { statusText = res.error.message; statusError = true }
+                                                    null -> Unit
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
                                 if (session.characterId != null || session.groupId != null) {
                                     DropdownMenuItem(
                                         text = { Text("新开一段对话") },

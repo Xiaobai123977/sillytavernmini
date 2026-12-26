@@ -199,6 +199,27 @@
           ]
         }
       ]
+    },
+    {
+      "id": "app-feature-chat-productivity-dialogs",
+      "name": "Chat Productivity Dialogs",
+      "kind": "dialog",
+      "summary": "候选回复选择、楼层目录与会话统计/书签 Compose 对话框，暖象牙中文编辑风。",
+      "description": "ChatProductivityDialogs.kt 提供 SwipePickerDialog（预览候选字数与摘要、切换与删除）、FloorDirectoryDialog（关键词/角色/仅书签筛选、跳转楼层与从此楼分支、星标切换）与 ChatStatsAndBookmarksDialog（统计卡片、命名书签增删跳分支与以此为模板新建会话）。",
+      "constraints": [
+        "仅通过回调与 ViewModel/ChatFacade 交互",
+        "使用暖象牙主题令牌与中文标签"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatProductivityDialogs.kt",
+          "symbols": [
+            "SwipePickerDialog",
+            "FloorDirectoryDialog",
+            "ChatStatsAndBookmarksDialog"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -500,6 +521,18 @@
       "from": "app-feature-chat-xiaobai-tasks-dialogs",
       "to": "app-feature-chat-chat-viewmodel",
       "label": "调用 ViewModel 循环任务/模板/音频动作与状态",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-productivity-dialogs",
+      "label": "从 ChatTopBar 菜单、Swipe 计数器与工具栏打开目录/统计/候选对话框",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-productivity-dialogs",
+      "to": "core-engine-facade",
+      "label": "调用 ChatProductivityHelpers 计算目录与统计",
       "direction": "oneway"
     }
   ]

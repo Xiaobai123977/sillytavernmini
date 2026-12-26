@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -46,6 +48,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.core.engine.autocomplete.ChatAutocompleteSuggestion
+import com.stmini.core.engine.chat.ChatBookmark
 import com.stmini.core.engine.prompt.PromptSegmentSource
 import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
 import com.stmini.core.engine.worldinfo.WorldInfoTurnTraceSnapshot
@@ -246,6 +250,13 @@ fun ChatRoomScreen(
     var embeddedCharacterTrees by remember(chatId) { mutableStateOf<List<RawJsonDocument>>(emptyList()) }
     var expandedActionMsgId by remember(chatId) { mutableStateOf<MessageId?>(null) }
     var xiaobaiToolsDialog by remember(chatId) { mutableStateOf<XiaobaiToolsDialog?>(null) }
+    var showFloorDirectory by remember(chatId) { mutableStateOf(false) }
+    var showStatsBookmarks by remember(chatId) { mutableStateOf(false) }
+    var swipePickerMessageId by remember(chatId) { mutableStateOf<MessageId?>(null) }
+    var chatBookmarks by remember(chatId) { mutableStateOf<List<ChatBookmark>>(emptyList()) }
+    var composerCursor by remember(chatId) { mutableStateOf(input.length) }
+    var externalCursorOffset by remember(chatId) { mutableStateOf<Int?>(null) }
+    var autocompleteSuggestions by remember(chatId) { mutableStateOf<List<ChatAutocompleteSuggestion>>(emptyList()) }
 
     var searchOpen by remember(chatId) { mutableStateOf(false) }
     var searchQuery by remember(chatId) { mutableStateOf("") }
@@ -533,6 +544,17 @@ fun ChatRoomScreen(
             }
         }
         quickReplies = loaded
+    }
+    LaunchedEffect(chatId, routeChat?.summary?.revision, showFloorDirectory, showStatsBookmarks) {
+        chatBookmarks = vm.listChatBookmarks(chatId)
+    }
+    LaunchedEffect(input, composerCursor, chatId, quickReplies) {
+        autocompleteSuggestions = if (input.isEmpty()) emptyList() else vm.autocompleteSuggestions(
+            input = input,
+            cursorIndex = composerCursor,
+            quickReplyLabels = quickReplies.map { it.label },
+            chatId = chatId,
+        )
     }
 
     val recentHtmlFloorIds = remember(
@@ -826,6 +848,8 @@ fun ChatRoomScreen(
                 onOpenScheduledTasks = { xiaobaiToolsDialog = XiaobaiToolsDialog.TASKS },
                 onOpenTemplates = { xiaobaiToolsDialog = XiaobaiToolsDialog.TEMPLATES },
                 onOpenAudioPreview = { xiaobaiToolsDialog = XiaobaiToolsDialog.AUDIO_PREVIEW },
+                onOpenFloorDirectory = { showFloorDirectory = true },
+                onOpenStatsBookmarks = { showStatsBookmarks = true },
             )
 
             ChatSearchBar(
@@ -861,6 +885,37 @@ fun ChatRoomScreen(
                     fallbackThinking = vmState.streamingDraftThinking.isNotBlank(),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+            }
+
+            if (activeGroup != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .clip(StminiShapes.Pill)
+                            .background(if (vmState.groupAutoModeActive) palette.clay.copy(alpha = 0.18f) else palette.surfaceSunk)
+                            .border(1.dp, if (vmState.groupAutoModeActive) palette.clay else palette.hairline, StminiShapes.Pill)
+                            .clickable { vm.toggleGroupAutoMode(chatId) }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            if (vmState.groupAutoModeActive) "自动对话 · ${vmState.groupAutoModeTurnCount}/${vmState.groupAutoModeMaxTurns}" else "自动对话",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (vmState.groupAutoModeActive) palette.clay else palette.secondary,
+                        )
+                    }
+                    if (vmState.groupAutoModeActive) {
+                        Text(
+                            "点击停止",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.tertiary,
+                            modifier = Modifier.clickable { vm.stopGroupAutoMode() }.padding(start = 10.dp),
+                        )
+                    }
+                }
             }
 
             ChatMessageList(
@@ -913,6 +968,7 @@ fun ChatRoomScreen(
                 onFork = { msg -> scope.launch { vm.fork(chatId, msg.id) } },
                 onDelete = { deleteTarget = it },
                 onRegenerate = { msg -> scope.launch { vm.regenerate(chatId, msg.id) } },
+                onOpenSwipePicker = { msg -> swipePickerMessageId = msg.id },
                 onSwipe = { msg, targetIdx ->
                     scope.launch {
                         when (val r = vm.swipe(chatId, msg.id, targetIdx)) {
@@ -1000,6 +1056,16 @@ fun ChatRoomScreen(
                     !isStreaming && routeChat != null && routeChat.messages.isNotEmpty(),
                 isGroup = activeGroup != null,
                 enterToSend = chatGenPrefs.enterToSend,
+                suggestions = autocompleteSuggestions,
+                externalCursorOffset = externalCursorOffset,
+                onCursorChange = { composerCursor = it },
+                onSelectSuggestion = { suggestion ->
+                    val (nextText, nextCursor) = vm.applyAutocomplete(input, suggestion)
+                    input = nextText
+                    externalCursorOffset = nextCursor
+                    composerCursor = nextCursor
+                    ChatDraftStore.set(chatId, nextText)
+                },
                 onInputChange = { input = it },
                 onQuickReplyClick = { qr ->
                     when {
@@ -1043,6 +1109,90 @@ fun ChatRoomScreen(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 148.dp),
             )
         }
+    }
+
+    val routeSnapshot = routeChat
+    if (showFloorDirectory && routeSnapshot != null) {
+        FloorDirectoryDialog(
+            snapshot = routeSnapshot,
+            onJumpToFloor = { index ->
+                showFloorDirectory = false
+                scope.launch { listState.animateScrollToItem(index.coerceIn(0, (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))) }
+            },
+            onBranchFromFloor = { messageId ->
+                showFloorDirectory = false
+                scope.launch {
+                    when (val r = vm.fork(chatId, messageId)) {
+                        is DomainResult.Ok -> onOpenChat(r.value.summary.id)
+                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                    }
+                }
+            },
+            onToggleBookmark = { messageId ->
+                scope.launch { vm.toggleMessageBookmark(chatId, messageId) }
+            },
+            onDismiss = { showFloorDirectory = false },
+        )
+    }
+
+    if (showStatsBookmarks && routeSnapshot != null) {
+        ChatStatsAndBookmarksDialog(
+            snapshot = routeSnapshot,
+            bookmarks = chatBookmarks,
+            onJumpToFloor = { index ->
+                showStatsBookmarks = false
+                scope.launch { listState.animateScrollToItem(index.coerceIn(0, (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))) }
+            },
+            onBranchFromMessage = { messageId ->
+                showStatsBookmarks = false
+                scope.launch {
+                    when (val r = vm.fork(chatId, messageId)) {
+                        is DomainResult.Ok -> onOpenChat(r.value.summary.id)
+                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                    }
+                }
+            },
+            onRemoveBookmark = { bookmarkId ->
+                scope.launch { vm.removeChatBookmark(chatId, bookmarkId) }
+            },
+            onAddBookmark = { messageId, title, note ->
+                scope.launch { vm.addChatBookmark(chatId, messageId, title, note) }
+            },
+            onCreateFromTemplate = {
+                showStatsBookmarks = false
+                scope.launch {
+                    when (val r = vm.createChatFromTemplate(chatId)) {
+                        is DomainResult.Ok -> onOpenChat(r.value.summary.id)
+                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                    }
+                }
+            },
+            onDismiss = { showStatsBookmarks = false },
+        )
+    }
+
+    val swipePickerTarget = swipePickerMessageId?.let { id -> routeSnapshot?.messages?.firstOrNull { it.id == id } }
+    if (swipePickerTarget != null) {
+        SwipePickerDialog(
+            message = swipePickerTarget,
+            onSelect = { index ->
+                swipePickerMessageId = null
+                scope.launch {
+                    when (val r = vm.swipe(chatId, swipePickerTarget.id, index)) {
+                        is DomainResult.Ok -> vm.openSession(chatId)
+                        is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+                    }
+                }
+            },
+            onDelete = { index ->
+                scope.launch {
+                    container.chatFacade.deleteSwipe(chatId, swipePickerTarget.id, index)
+                    vm.openSession(chatId)
+                    swipePickerMessageId = null
+                }
+            },
+            onDismiss = { swipePickerMessageId = null },
+        )
     }
 
     if (fullScreenCard && (fullScreenHost != null || activeCardMessageId != null)) {
@@ -1241,6 +1391,8 @@ private fun ChatTopBar(
     onOpenScheduledTasks: () -> Unit = {},
     onOpenTemplates: () -> Unit = {},
     onOpenAudioPreview: () -> Unit = {},
+    onOpenFloorDirectory: () -> Unit = {},
+    onOpenStatsBookmarks: () -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
     var showTitleMenu by remember(chatId) { mutableStateOf(false) }
@@ -1386,6 +1538,14 @@ private fun ChatTopBar(
                     )
                 }
                 if (hasRouteChat) {
+                    DropdownMenuItem(
+                        text = { Text("楼层目录") },
+                        onClick = { showOverflowMenu = false; onOpenFloorDirectory() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("会话统计与书签") },
+                        onClick = { showOverflowMenu = false; onOpenStatsBookmarks() },
+                    )
                     DropdownMenuItem(
                         text = { Text("会话资源绑定") },
                         onClick = { showOverflowMenu = false; onOpenResourceDialog() },
@@ -1548,6 +1708,7 @@ private fun ChatMessageList(
     onRegenerate: (ChatMessage) -> Unit,
     onSwipe: (ChatMessage, Int) -> Unit,
     onDeleteSwipe: (ChatMessage) -> Unit,
+    onOpenSwipePicker: (ChatMessage) -> Unit = {},
     onToggleSpeech: (ChatMessage) -> Unit,
     onEditFloorVar: (ChatMessage) -> Unit,
     onPlanImage: (ChatMessage) -> Unit,
@@ -1670,6 +1831,7 @@ private fun ChatMessageList(
                                 onRegenerate = { onRegenerate(message) },
                                 onSwipe = { targetIdx -> onSwipe(message, targetIdx) },
                                 onDeleteSwipe = { onDeleteSwipe(message) },
+                                onOpenSwipePicker = { onOpenSwipePicker(message) },
                                 onToggleSpeech = { onToggleSpeech(message) },
                                 onFork = { onFork(message) },
                                 onEditFloorVar = { onEditFloorVar(message) },
@@ -2108,6 +2270,10 @@ private fun ChatBottomComposer(
     canContinue: Boolean,
     isGroup: Boolean,
     enterToSend: Boolean = false,
+    suggestions: List<ChatAutocompleteSuggestion> = emptyList(),
+    externalCursorOffset: Int? = null,
+    onCursorChange: (Int) -> Unit = {},
+    onSelectSuggestion: (ChatAutocompleteSuggestion) -> Unit = {},
     onInputChange: (String) -> Unit,
     onQuickReplyClick: (QuickReplyChipItem) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -2118,6 +2284,14 @@ private fun ChatBottomComposer(
 ) {
     val palette = StminiThemeTokens.palette
     val hasDraft = input.isNotBlank() || pendingAttachments.isNotEmpty()
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
+    LaunchedEffect(input, externalCursorOffset) {
+        val desiredOffset = externalCursorOffset?.coerceIn(0, input.length)
+            ?: textFieldValue.selection.start.coerceIn(0, input.length)
+        if (textFieldValue.text != input || textFieldValue.selection.start != desiredOffset) {
+            textFieldValue = TextFieldValue(input, TextRange(desiredOffset))
+        }
+    }
 
     val sttContext = LocalContext.current
     val sttScope = rememberCoroutineScope()
@@ -2177,6 +2351,45 @@ private fun ChatBottomComposer(
                 .height(10.dp)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, palette.canvas))),
         )
+        if (suggestions.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                suggestions.take(12).forEach { suggestion ->
+                    Column(
+                        Modifier
+                            .widthIn(max = 230.dp)
+                            .clip(StminiShapes.Medium)
+                            .background(palette.surfaceSunk)
+                            .border(1.dp, palette.hairline, StminiShapes.Medium)
+                            .clickable { onSelectSuggestion(suggestion) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            suggestion.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (suggestion.description.isNotBlank()) {
+                            Text(
+                                suggestion.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (quickReplies.isNotEmpty()) {
             Row(
                 Modifier
@@ -2270,8 +2483,12 @@ private fun ChatBottomComposer(
                 )
             }
             TextField(
-                value = input,
-                onValueChange = onInputChange,
+                value = textFieldValue,
+                onValueChange = { value ->
+                    textFieldValue = value
+                    onCursorChange(value.selection.start)
+                    if (value.text != input) onInputChange(value.text)
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text("写点什么，或输入 / 命令…", style = MaterialTheme.typography.bodyMedium, color = palette.tertiary)
@@ -2580,6 +2797,7 @@ private fun AssistantVoiceBlock(
     onRegenerate: () -> Unit,
     onSwipe: (Int) -> Unit,
     onDeleteSwipe: () -> Unit,
+    onOpenSwipePicker: () -> Unit = {},
     onToggleSpeech: () -> Unit,
     onFork: () -> Unit,
     onEditFloorVar: () -> Unit,
@@ -2700,6 +2918,7 @@ private fun AssistantVoiceBlock(
                                 "${message.activeSwipeIndex + 1}/${message.swipes.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.ink,
+                                modifier = Modifier.clickable(onClick = onOpenSwipePicker).padding(horizontal = 2.dp),
                             )
                             Icon(
                                 StminiIcons.ChevronRight,

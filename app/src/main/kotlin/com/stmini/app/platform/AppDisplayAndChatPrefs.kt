@@ -155,6 +155,12 @@ object AppPrefsCodec {
         put("autoScrollOnSend", JsonPrimitive(prefs.autoScrollOnSend))
         put("enterToSend", JsonPrimitive(prefs.enterToSend))
         put("defaultGroupStrategy", JsonPrimitive(prefs.defaultGroupStrategy.name))
+        put("autoRetryEnabled", JsonPrimitive(prefs.autoRetryEnabled))
+        put("autoRetryMaxAttempts", JsonPrimitive(prefs.autoRetryMaxAttempts.coerceIn(0, 5)))
+        put("autoRetryDelayMs", JsonPrimitive(prefs.autoRetryDelayMs.coerceIn(200L, 10000L)))
+        put("completionSoundEnabled", JsonPrimitive(prefs.completionSoundEnabled))
+        put("groupAutoModeDelayMs", JsonPrimitive(prefs.groupAutoModeDelayMs.coerceIn(500L, 30000L)))
+        put("groupAutoModeMaxTurns", JsonPrimitive(prefs.groupAutoModeMaxTurns.coerceIn(1, 100)))
     }.toString()
 
     fun decodeChatGen(raw: String?): ChatGenPreferences {
@@ -184,6 +190,12 @@ object AppPrefsCodec {
                 autoScrollOnSend = obj.bool("autoScrollOnSend") ?: d.autoScrollOnSend,
                 enterToSend = obj.bool("enterToSend") ?: d.enterToSend,
                 defaultGroupStrategy = strategy,
+                autoRetryEnabled = obj.bool("autoRetryEnabled") ?: d.autoRetryEnabled,
+                autoRetryMaxAttempts = (obj.int("autoRetryMaxAttempts") ?: d.autoRetryMaxAttempts).coerceIn(0, 5),
+                autoRetryDelayMs = (obj.long("autoRetryDelayMs") ?: d.autoRetryDelayMs).coerceIn(200L, 10000L),
+                completionSoundEnabled = obj.bool("completionSoundEnabled") ?: d.completionSoundEnabled,
+                groupAutoModeDelayMs = (obj.long("groupAutoModeDelayMs") ?: d.groupAutoModeDelayMs).coerceIn(500L, 30000L),
+                groupAutoModeMaxTurns = (obj.int("groupAutoModeMaxTurns") ?: d.groupAutoModeMaxTurns).coerceIn(1, 100),
             )
         }.getOrDefault(ChatGenPreferences())
     }

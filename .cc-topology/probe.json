@@ -82,7 +82,7 @@
     },
     "core-engine-facade-chat": {
       "status": "probed",
-      "note": "Batch 3 (P0-01b/P0-03b/P0-05b/P0-06/P0-07): EJS, Tokenizer/Itemized Prompt, timedEffects persistence/rollback, 3-tier Author's Note + depth_prompt, PromptPostProcessingMode, 3-layer scoped regex, StreamRegex & multi-Reasoning wired and verified."
+      "note": "Batch 8A (P2-03): auto-retry on transient LLM errors (no duplicate assistant saves, no retry on Auth/Cancel/Validation), group autoMode turn & pin/bookmark/template APIs verified by Batch8ChatProductivityAndRetryTest."
     },
     "core-model-llm-providers": {
       "status": "probed",
@@ -191,6 +191,22 @@
     "app-platform-speech-input": {
       "status": "probed",
       "note": "Batch 7C (P2-08): AndroidSpeechInput system SpeechRecognizer dictation + AudioRecord 60s PCM/WAV capture for Whisper API with safe RECORD_AUDIO/recognizer fallback and release lifecycle; wired in StminiAppContainer and released in close()."
+    },
+    "core-engine-autocomplete-engine": {
+      "status": "probed",
+      "note": "Batch 8A (P2-03): pure-JVM / and {{ autocomplete verified by Batch8ChatAutocompleteTest (8/8) and AndroidIcuRegexGuardTest."
+    },
+    "core-engine-productivity-helpers": {
+      "status": "probed",
+      "note": "Batch 8A (P2-03): floorDirectory, statistics and lossless stmini_pinned/bookmarks metadata verified by Batch8ChatProductivityAndRetryTest."
+    },
+    "app-platform-completion-chime": {
+      "status": "probed",
+      "note": "Batch 8A (P2-03): ToneGenerator chime with safe fallback and release wired into StminiAppContainer.close(); verified by Batch8ChatProductivityViewModelTest."
+    },
+    "app-feature-chat-productivity-dialogs": {
+      "status": "probed",
+      "note": "Batch 8A (P2-03): SwipePickerDialog, FloorDirectoryDialog, ChatStatsAndBookmarksDialog wired into ChatScreen; verified via :app:testDebugUnitTest (126/126) and :app:compileDebugKotlin."
     }
   },
   "checks": [
@@ -513,6 +529,26 @@
       "name": "batch7c-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 7C (P2-08) coordinator final verification: 768/768 unit tests passed (core-model 30, core-storage 115, core-llm 71, core-engine 327, core-runtime 103, app 122), :app:assembleDebug passed (20.31 MB, 0 new deps), topology coverage 258/258 (0 gaps)."
+    },
+    {
+      "name": "batch8a-core-model-core-storage-tests",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-model:test :core-storage:test --no-daemon passed (BUILD SUCCESSFUL)."
+    },
+    {
+      "name": "batch8a-core-engine-targeted-and-icu-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests autocomplete/chat/group.* and AndroidIcuRegexGuardTest passed (23/23 tests, 0 failures)."
+    },
+    {
+      "name": "batch8a-app-tests-and-compile",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon passed (126/126 tests, 0 failures)."
+    },
+    {
+      "name": "batch8a-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 262, owned_files 262, unowned_files 0, 0 gaps."
     }
   ],
   "passes": {}

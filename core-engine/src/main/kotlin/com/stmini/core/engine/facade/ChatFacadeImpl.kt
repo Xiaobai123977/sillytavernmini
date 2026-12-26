@@ -564,6 +564,116 @@ class ChatFacadeImpl(
         }
     }
 
+    suspend fun branchFromMessage(chatId: ChatId, messageId: MessageId, title: String? = null): DomainResult<ChatSessionSnapshot> =
+        forkBranch(chatId, messageId, title)
+
+    suspend fun createBookmarkBranch(chatId: ChatId, messageId: MessageId, newTitle: String?): DomainResult<ChatSessionSnapshot> =
+        branchFromMessage(chatId, messageId, newTitle)
+
+    suspend fun createChatFromTemplate(sourceChatId: ChatId, newTitle: String? = null): DomainResult<ChatSessionSnapshot> {
+        val source = when (val loaded = chats.get(sourceChatId)) { is DomainResult.Err -> return loaded; is DomainResult.Ok -> loaded.value }
+        val title = newTitle?.trim()?.takeIf(String::isNotBlank) ?: "${source.summary.title}（模板）"
+        val groupId = source.summary.groupId
+        val characterId = source.summary.characterId
+        val created = when {
+            groupId != null -> createGroupSession(groupId, title)
+            characterId != null -> createSession(characterId, title)
+            else -> return DomainResult.Err(DomainError.Validation("template_binding_missing", "模板会话缺少角色或群聊绑定"))
+        }
+        val base = when (created) { is DomainResult.Err -> return created; is DomainResult.Ok -> created.value }
+        val templateMetadata = run {
+            var meta = base.chatMetadata
+            val authorsNote = metadataRead(source.chatMetadata, ChatMetadataKeys.AUTHORS_NOTE)
+            if (authorsNote != null) meta = updateMetadataValue(meta, ChatMetadataKeys.AUTHORS_NOTE, authorsNote)
+            meta
+        }
+        return chatMutex(base.summary.id).withLock {
+            val fresh = when (val reloaded = chats.get(base.summary.id)) { is DomainResult.Err -> return@withLock reloaded; is DomainResult.Ok -> reloaded.value }
+            val next = ChatSessionSnapshot.of(
+                fresh.summary,
+                fresh.messages,
+                source.activePersonaId,
+                source.boundWorldbookIds,
+                fresh.integritySlug,
+                templateMetadata,
+            )
+            when (val saved = chats.save(next, fresh.summary.revision)) {
+                is DomainResult.Err -> saved
+                is DomainResult.Ok -> {
+                    _activeSession.value = saved.value
+                    emitTavernEvent(TavernEventType.CHAT_CHANGED, saved.value.summary.id, mapOf("reason" to "template_created", "sourceChatId" to sourceChatId.value))
+                    saved
+                }
+            }
+        }
+    }
+
+    suspend fun setChatPinned(chatId: ChatId, pinned: Boolean): DomainResult<Boolean> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        val metadata = com.stmini.core.engine.chat.ChatProductivityHelpers.withPinned(current.chatMetadata, pinned)
+        when (val saved = saveSnapshot(current, current.messages, metadata)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(pinned) }
+        }
+    }
+
+    suspend fun isChatPinned(chatId: ChatId): Boolean {
+        val current = (chats.get(chatId) as? DomainResult.Ok)?.value ?: return false
+        return com.stmini.core.engine.chat.ChatProductivityHelpers.isPinned(current.chatMetadata)
+    }
+
+    suspend fun pinnedChatIds(): Set<ChatId> {
+        val result = mutableSetOf<ChatId>()
+        for (summary in chats.sessions.value) {
+            val snapshot = (chats.get(summary.id) as? DomainResult.Ok)?.value ?: continue
+            if (com.stmini.core.engine.chat.ChatProductivityHelpers.isPinned(snapshot.chatMetadata)) result += summary.id
+        }
+        return result
+    }
+
+    suspend fun toggleMessageBookmark(chatId: ChatId, messageId: MessageId): DomainResult<Boolean> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        if (current.messages.none { it.id == messageId }) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+        val helpers = com.stmini.core.engine.chat.ChatProductivityHelpers
+        val wasBookmarked = messageId.value in helpers.bookmarkedMessageIds(current.chatMetadata)
+        val metadata = helpers.withToggledBookmark(current.chatMetadata, messageId.value)
+        when (val saved = saveSnapshot(current, current.messages, metadata)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(!wasBookmarked) }
+        }
+    }
+
+    suspend fun addChatBookmark(chatId: ChatId, messageId: MessageId, title: String, note: String = ""): DomainResult<com.stmini.core.engine.chat.ChatBookmark> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        if (current.messages.none { it.id == messageId }) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+        val bookmark = com.stmini.core.engine.chat.ChatBookmark(
+            id = ids.nextId("bookmark"),
+            messageId = messageId.value,
+            title = title.trim().ifBlank { messageId.value }.take(120),
+            note = note.trim().take(500),
+            createdAtEpochMs = clock.nowEpochMs(),
+        )
+        val metadata = com.stmini.core.engine.chat.ChatProductivityHelpers.withAddedBookmark(current.chatMetadata, bookmark)
+        when (val saved = saveSnapshot(current, current.messages, metadata)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(bookmark) }
+        }
+    }
+
+    suspend fun removeChatBookmark(chatId: ChatId, bookmarkId: String): DomainResult<Unit> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        val metadata = com.stmini.core.engine.chat.ChatProductivityHelpers.withRemovedBookmark(current.chatMetadata, bookmarkId)
+        when (val saved = saveSnapshot(current, current.messages, metadata)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(Unit) }
+        }
+    }
+
+    suspend fun listChatBookmarks(chatId: ChatId): List<com.stmini.core.engine.chat.ChatBookmark> {
+        val current = (chats.get(chatId) as? DomainResult.Ok)?.value ?: return emptyList()
+        return com.stmini.core.engine.chat.ChatProductivityHelpers.bookmarks(current.chatMetadata)
+    }
+
     override suspend fun forkBranch(chatId: ChatId, fromMessageId: MessageId, title: String?): DomainResult<ChatSessionSnapshot> = mediaReferenceMutex.withLock {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val index = current.messages.indexOfFirst { it.id == fromMessageId }
@@ -583,7 +693,10 @@ class ChatFacadeImpl(
         }
     }
 
-    override suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId?): DomainResult<Unit> = chatMutex(chatId).withLock {
+    override suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId?): DomainResult<Unit> =
+        triggerGroupTurn(chatId, forcedSpeakerId, autoMode = false)
+
+    suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId? = null, autoMode: Boolean): DomainResult<Unit> = chatMutex(chatId).withLock {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         val groupId = current.summary.groupId ?: return@withLock DomainResult.Err(DomainError.Validation("not_group_session", "Session is not a group session"))
         val group = when (val result = groups.get(groupId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
@@ -594,7 +707,7 @@ class ChatFacadeImpl(
             val character = (characters.get(id) as? DomainResult.Ok)?.value ?: return@mapNotNull null
             GroupMember(id.value, character.summary.name, enabled = id !in group.disabledMemberIds)
         }
-        val selected = forcedSpeakerId?.let { listOf(it.value) } ?: groupActivator.select(members, current.messages.map { GroupMessage(it.speakerCharacterId?.value, it.text, it.role.equals("user", true), it.isSystem) }, current.messages.lastOrNull()?.text.orEmpty(), GroupSettings(group.summary.activationStrategy.toEngineStrategy(), group.disabledMemberIds.map { it.value }.toSet(), group.allowSelfResponses))
+        val selected = forcedSpeakerId?.let { listOf(it.value) } ?: groupActivator.select(members, current.messages.map { GroupMessage(it.speakerCharacterId?.value, it.text, it.role.equals("user", true), it.isSystem) }, current.messages.lastOrNull()?.text.orEmpty(), GroupSettings(group.summary.activationStrategy.toEngineStrategy(), group.disabledMemberIds.map { it.value }.toSet(), group.allowSelfResponses, autoMode = autoMode), autoMode = autoMode)
         val speaker = selected.firstOrNull()?.let(::CharacterId) ?: return@withLock DomainResult.Err(DomainError.Validation("no_group_speaker", "No group member can speak"))
         val reserved = reserveGeneration(chatId) ?: return@withLock generationConflict(chatId)
         var handedOff = false
@@ -1239,16 +1352,9 @@ class ChatFacadeImpl(
                 finishFailure(generation, chatId, DomainError.AuthOrConfig(plan.status.name.lowercase(), plan.diagnosticMessage ?: "Generation is not configured"))
                 return
             }
-            val raw = StringBuilder()
-            val thinking = StringBuilder()
-            var lastPublish = 0L
             val reasoningTemplate = ReasoningTemplateCatalog.resolveByName(
                 built.preferences.reasoningTemplateName,
                 built.preferences.customReasoningTemplates,
-            )
-            val streamRegex = StreamRegexSession(
-                built.preferences.streamRegexRules,
-                enabled = built.preferences.streamRegexEnabled,
             )
             val requestedPrompt = if (built.squashSystemMessages) {
                 PromptConverters.squashSystemMessages(built.assembled.messages)
@@ -1284,41 +1390,86 @@ class ChatFacadeImpl(
                 "interceptorFailures" to interceptorOutcome.failures.size.toString(),
                 "prompt" to formatAssembledPrompt(built.assembled).take(MAX_EVENT_PAYLOAD_CHARS),
             ))
-            llm.stream(plan, LlmRequest.of(chatId.value, interceptedMessages, interceptedSampling, built.preferences.streamEnabled)).collect { event ->
-                when (event) {
-                    is LlmStreamEvent.TextDelta -> raw.append(event.text)
-                    is LlmStreamEvent.ThinkingDelta -> thinking.append(event.text)
-                    is LlmStreamEvent.ToolCallDelta, is LlmStreamEvent.StructuredOutputDelta -> Unit
-                    is LlmStreamEvent.Failed -> throw GenerationFailure(event.error)
-                    is LlmStreamEvent.Completed -> Unit
+            val retryPrefs = preferencesProvider()
+            val maxRetryAttempts = if (retryPrefs.autoRetryEnabled) retryPrefs.autoRetryMaxAttempts.coerceIn(0, 5) else 0
+            val retryDelayMs = retryPrefs.autoRetryDelayMs.coerceIn(200L, 10000L)
+            var retryAttempt = 0
+            var text = ""
+            var reasoning = ""
+            while (true) {
+                if (generation.terminal.get() == TerminalState.CANCELLED) return
+                val raw = StringBuilder()
+                val thinking = StringBuilder()
+                var lastPublish = 0L
+                val streamRegex = StreamRegexSession(
+                    built.preferences.streamRegexRules,
+                    enabled = built.preferences.streamRegexEnabled,
+                )
+                val streamError: DomainError? = try {
+                    llm.stream(plan, LlmRequest.of(chatId.value, interceptedMessages, interceptedSampling, built.preferences.streamEnabled)).collect { event ->
+                        when (event) {
+                            is LlmStreamEvent.TextDelta -> raw.append(event.text)
+                            is LlmStreamEvent.ThinkingDelta -> thinking.append(event.text)
+                            is LlmStreamEvent.ToolCallDelta, is LlmStreamEvent.StructuredOutputDelta -> Unit
+                            is LlmStreamEvent.Failed -> throw GenerationFailure(event.error)
+                            is LlmStreamEvent.Completed -> Unit
+                        }
+                        val parsed = ReasoningParser.parseStreamingAuto(
+                            raw.toString(),
+                            template = reasoningTemplate,
+                            customTemplates = built.preferences.customReasoningTemplates,
+                            autoParse = built.preferences.autoParseReasoning,
+                            strict = false,
+                        )
+                        val visibleStream = if (built.preferences.streamRegexEnabled && built.preferences.streamRegexRules.isNotEmpty()) {
+                            streamRegex.update(parsed.content).displayText
+                        } else {
+                            parsed.content
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastPublish >= 25L || event is LlmStreamEvent.Completed) {
+                            lastPublish = now
+                            _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, visibleStream, thinking.toString().ifBlank { parsed.reasoning })
+                        }
+                    }
+                    null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: GenerationFailure) {
+                    failure.error
+                } catch (failure: Throwable) {
+                    DomainError.LlmFailure(
+                        llmCode = LlmErrorCode.PROVIDER_ERROR,
+                        retryable = true,
+                        allowCredentialFailover = false,
+                        message = failure.message ?: "Provider stream failed",
+                    )
                 }
-                val parsed = ReasoningParser.parseStreamingAuto(
+                if (streamError != null) {
+                    if (retryAttempt < maxRetryAttempts && generation.terminal.get() == null && isRetryableGenerationError(streamError)) {
+                        retryAttempt += 1
+                        emitTavernEvent(TavernEventType.GENERATION_STOPPED, chatId, mapOf(
+                            "generationId" to generation.requestId,
+                            "reason" to "auto_retry_$retryAttempt",
+                        ))
+                        _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, "", "")
+                        kotlinx.coroutines.delay(retryDelayMs)
+                        continue
+                    }
+                    finishFailure(generation, chatId, streamError)
+                    return
+                }
+                val finalParsed = ReasoningParser.parseStreamingAuto(
                     raw.toString(),
                     template = reasoningTemplate,
                     customTemplates = built.preferences.customReasoningTemplates,
                     autoParse = built.preferences.autoParseReasoning,
                     strict = false,
                 )
-                val visibleStream = if (built.preferences.streamRegexEnabled && built.preferences.streamRegexRules.isNotEmpty()) {
-                    streamRegex.update(parsed.content).displayText
-                } else {
-                    parsed.content
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastPublish >= 25L || event is LlmStreamEvent.Completed) {
-                    lastPublish = now
-                    _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, visibleStream, thinking.toString().ifBlank { parsed.reasoning })
-                }
+                text = applyRegex(finalParsed.content, built.character, RegexPlacement.AI_OUTPUT)
+                reasoning = applyRegex(thinking.toString().ifBlank { finalParsed.reasoning }, built.character, RegexPlacement.REASONING)
+                break
             }
-            val finalParsed = ReasoningParser.parseStreamingAuto(
-                raw.toString(),
-                template = reasoningTemplate,
-                customTemplates = built.preferences.customReasoningTemplates,
-                autoParse = built.preferences.autoParseReasoning,
-                strict = false,
-            )
-            val text = applyRegex(finalParsed.content, built.character, RegexPlacement.AI_OUTPUT)
-            val reasoning = applyRegex(thinking.toString().ifBlank { finalParsed.reasoning }, built.character, RegexPlacement.REASONING)
             val speaker = built.speaker ?: built.character
             val assistant = ChatMessage.of(
                 MessageId(ids.nextId("message")), "assistant", speaker?.summary?.name ?: "Assistant", speaker?.summary?.id,
@@ -1392,6 +1543,19 @@ class ChatFacadeImpl(
             "generationId" to generation.requestId,
             "reason" to "cancelled",
         ))
+    }
+
+    private fun isRetryableGenerationError(error: DomainError): Boolean = when (error) {
+        is DomainError.AuthOrConfig, is DomainError.Validation, is DomainError.Conflict, is DomainError.Cancelled -> false
+        is DomainError.LlmFailure -> when (error.llmCode) {
+            LlmErrorCode.RATE_LIMITED, LlmErrorCode.TIMEOUT, LlmErrorCode.DNS_FAILED,
+            LlmErrorCode.PROXY_FAILED, LlmErrorCode.SERVER_ERROR, LlmErrorCode.INCOMPLETE_STREAM -> true
+            LlmErrorCode.PROVIDER_ERROR -> error.retryable ||
+                error.httpStatus == null || error.httpStatus == 408 || error.httpStatus == 429 ||
+                (error.httpStatus in 500..599)
+            else -> false
+        }
+        else -> false
     }
 
     private suspend fun finishFailure(generation: ActiveGeneration, chatId: ChatId, error: DomainError) {
@@ -2049,6 +2213,7 @@ class ChatFacadeImpl(
 
 
     private suspend fun hasActiveGeneration(chatId: ChatId): Boolean = activeMutex.withLock { active.containsKey(chatId) }
+    suspend fun isGenerationActive(chatId: ChatId): Boolean = hasActiveGeneration(chatId)
     private fun generationConflict(chatId: ChatId, fields: Set<String> = setOf("active")): DomainResult.Err = DomainResult.Err(DomainError.Conflict.of("generation", chatId.value, fields, "Generation or revision conflict"))
     companion object {
         private const val ATTACHMENT_EXTRA_KEY = "stmini_attachments"

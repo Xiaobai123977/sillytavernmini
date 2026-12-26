@@ -1,0 +1,64 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-autocomplete-engine",
+      "name": "Chat Autocomplete Engine",
+      "kind": "engine",
+      "summary": "纯 JVM 输入框斜杠命令与宏变量补全引擎，支持上下文光标定位与精确区间替换。",
+      "description": "ChatAutocompleteEngine 检测光标前最后一个有效 / 命令 token（行首或 | 后、非双引号内、无空白）与最后一个未闭合 {{ 宏 token，返回不超过 12 条 SLASH/MACRO/VARIABLE/QUICK_REPLY 建议；apply 仅替换 [replaceStart, replaceEnd) 并返回新光标位置。",
+      "constraints": [
+        "返回建议上限 12 条",
+        "纯 JVM 无 Android 依赖",
+        "apply 仅替换指定区间保留前后文本"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/autocomplete/ChatAutocompleteEngine.kt",
+          "symbols": [
+            "ChatAutocompleteEngine",
+            "ChatAutocompleteSuggestion",
+            "ChatAutocompleteKind"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-productivity-helpers",
+      "name": "Chat Productivity Helpers",
+      "kind": "engine",
+      "summary": "纯 JVM 楼层目录检索、会话统计与无损会话元数据（置顶、消息书签、命名书签）辅助。",
+      "description": "ChatProductivityHelpers 提供 floorDirectory 搜索/角色过滤/仅书签过滤与 160 字预览，statistics 统计消息角色分布/字数/估算 Token/Swipe 与书签数，以及 stmini_pinned、stmini_bookmarked_message_ids、stmini_chat_bookmarks 的无损读写（兼容 chat_metadata 包装层与未知键）。",
+      "constraints": [
+        "预览文本不超过 160 字符",
+        "保留全部未知元数据键",
+        "纯 JVM 无 Android 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/chat/ChatProductivityHelpers.kt",
+          "symbols": [
+            "ChatProductivityHelpers",
+            "FloorDirectoryEntry",
+            "ChatStatistics",
+            "ChatBookmark"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-autocomplete-engine",
+      "to": "core-model-assets",
+      "label": "纯 Kotlin 输入补全模型，不依赖 Android",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-productivity-helpers",
+      "to": "core-model-assets",
+      "label": "读取 ChatSessionSnapshot 与 RawJsonDocument",
+      "direction": "oneway"
+    }
+  ]
+}

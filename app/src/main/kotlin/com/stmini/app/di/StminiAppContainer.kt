@@ -184,7 +184,8 @@ class StminiAppContainer(
     )
     val tagAndDataMaidService: com.stmini.core.engine.facade.TagAndDataMaidService =
         com.stmini.core.engine.facade.TagAndDataMaidService(tagStore, dataMaidScanner)
-    val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
+    val completionChimePlayer: com.stmini.app.platform.CompletionChimePlayer = com.stmini.app.platform.CompletionChimePlayer()
+    val chatFacade: ChatFacadeImpl = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
         chatMemoryCoordinator = chatMemoryAtomicCoordinator,
@@ -668,7 +669,7 @@ class StminiAppContainer(
         catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_restore_failed", failure.message ?: "Backup restore failed")) }
     }
 
-    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); speechOutput.release(); speechInput?.release() }
+    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); runCatching { completionChimePlayer.release() }; speechOutput.release(); speechInput?.release() }
 
     fun saveEmbeddingSelection(providerId: String?, modelId: String?) {
         val next = EmbeddingSelection(providerId?.trim().orEmpty(), modelId?.trim().orEmpty())

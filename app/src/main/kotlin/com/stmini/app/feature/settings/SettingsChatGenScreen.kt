@@ -38,6 +38,10 @@ fun SettingsChatGenScreen(
     var wiDepthText by remember(prefs.worldInfoScanDepth) { mutableStateOf(prefs.worldInfoScanDepth.toString()) }
     var wiBudgetText by remember(prefs.worldInfoTokenBudget) { mutableStateOf(prefs.worldInfoTokenBudget.toString()) }
     var wiMaxStepsText by remember(prefs.worldInfoMaxRecursionSteps) { mutableStateOf(prefs.worldInfoMaxRecursionSteps.toString()) }
+    var autoRetryAttemptsText by remember(prefs.autoRetryMaxAttempts) { mutableStateOf(prefs.autoRetryMaxAttempts.toString()) }
+    var autoRetryDelayText by remember(prefs.autoRetryDelayMs) { mutableStateOf(prefs.autoRetryDelayMs.toString()) }
+    var groupAutoDelayText by remember(prefs.groupAutoModeDelayMs) { mutableStateOf(prefs.groupAutoModeDelayMs.toString()) }
+    var groupAutoMaxTurnsText by remember(prefs.groupAutoModeMaxTurns) { mutableStateOf(prefs.groupAutoModeMaxTurns.toString()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var editingCustomTemplate by remember { mutableStateOf<ReasoningTemplateConfig?>(null) }
     var editingCustomTemplateIndex by remember { mutableStateOf(-1) }
@@ -55,6 +59,10 @@ fun SettingsChatGenScreen(
                 worldInfoScanDepth = (wiDepthText.toIntOrNull() ?: cur.worldInfoScanDepth).coerceAtLeast(0),
                 worldInfoTokenBudget = (wiBudgetText.toIntOrNull() ?: cur.worldInfoTokenBudget).coerceAtLeast(64),
                 worldInfoMaxRecursionSteps = (wiMaxStepsText.toIntOrNull() ?: cur.worldInfoMaxRecursionSteps).coerceAtLeast(0),
+                autoRetryMaxAttempts = (autoRetryAttemptsText.toIntOrNull() ?: cur.autoRetryMaxAttempts).coerceIn(0, 5),
+                autoRetryDelayMs = (autoRetryDelayText.toLongOrNull() ?: cur.autoRetryDelayMs).coerceIn(200L, 10000L),
+                groupAutoModeDelayMs = (groupAutoDelayText.toLongOrNull() ?: cur.groupAutoModeDelayMs).coerceIn(500L, 30000L),
+                groupAutoModeMaxTurns = (groupAutoMaxTurnsText.toIntOrNull() ?: cur.groupAutoModeMaxTurns).coerceIn(1, 100),
             )
         }
         statusText = "对话与生成设置已保存并立即生效"
@@ -171,6 +179,34 @@ fun SettingsChatGenScreen(
                         container.updateChatGenPreferences { it.copy(defaultGroupStrategy = GroupActivationStrategy.entries[idx]) }
                     },
                 )
+            }
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("自动重试与群聊自动对话", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Spacer(Modifier.height(6.dp))
+                EditorialSwitchRow(
+                    title = "失败自动重试",
+                    subtitle = "遇到网络波动、超时或限流等瞬时错误时自动重试；鉴权与参数错误不重试",
+                    checked = prefs.autoRetryEnabled,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(autoRetryEnabled = v) } },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(autoRetryAttemptsText, { autoRetryAttemptsText = it }, label = "重试次数（0-5）", modifier = Modifier.weight(1f))
+                    EditorialTextField(autoRetryDelayText, { autoRetryDelayText = it }, label = "重试间隔（毫秒）", modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                EditorialSwitchRow(
+                    title = "回复完成提示音",
+                    subtitle = "当前会话回复生成完成时播放轻柔提示音",
+                    checked = prefs.completionSoundEnabled,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(completionSoundEnabled = v) } },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(groupAutoDelayText, { groupAutoDelayText = it }, label = "群聊自动对话间隔（毫秒）", modifier = Modifier.weight(1f))
+                    EditorialTextField(groupAutoMaxTurnsText, { groupAutoMaxTurnsText = it }, label = "最大轮数（1-100）", modifier = Modifier.weight(1f))
+                }
             }
 
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
