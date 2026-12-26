@@ -66,11 +66,11 @@
     },
     "core-storage-codec-png": {
       "status": "probed",
-      "note": "Batch 2 (P0-11b): Read-only chara-ext-asset_ extraction (tEXt + iTXt) with lossless roundtrip preserved verified via CardEmbeddedAssetExtractionTest (4/4)."
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     },
     "core-storage-codec-zip": {
       "status": "probed",
-      "note": "Batch 2 (P0-11b): Streaming CharX assets/ extraction & traversal rejection verified via CardEmbeddedAssetExtractionTest (4/4)."
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     },
     "core-engine-text-stream-regex": {
       "status": "probed",
@@ -363,6 +363,22 @@
     "app-baibai-tools-editor-widgets": {
       "status": "probed",
       "note": "Batch 10 (P3-03): EditorToolboxHost/Controller + group headers, reorder controls, group assign dialog, snapshot backup/rollback (auto pre-rollback snapshot) integrated into PresetEditorScreen & RegexEditorScreen; verified via :app:testDebugUnitTest + :app:compileDebugKotlin."
+    },
+    "core-storage-codec-ccv3-metadata-helpers": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "app-feature-manage-ccv3-metadata-editor": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "app-feature-manage-character-editor": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "core-storage-media-office": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     }
   },
   "checks": [
@@ -850,6 +866,26 @@
       "name": "batch10-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 10 (P3-01 + P3-02 + P3-03) coordinator final verification after merging all 3 parallel workers and wiring RecallCoordinator dynamic config providers + expanded rerank pool, StminiAppContainer persistent memory_advanced_config / OkHttpRerankClient / HeuristicMemoryQueryRewriter / ImageGen memorySummaryProvider / JvmEditorToolboxStore / BaiBaiPenService, MemoryCenterSection save+secret persistence, and ChatScreen BaiBaiImageDialogsHost + BaiBaiPenDialog + edit-time anchor relocation + FloorInlineSummaryBar: 929/929 unit tests passed (core-model 31, core-storage 128, core-llm 102, core-engine 422, core-runtime 103, app 143), :app:assembleDebug passed (20.45 MB, 0 new deps, core-model/core-runtime 0 Android/File/Path), topology coverage 295/295 (0 gaps)."
+    },
+    {
+      "name": "batch11-core-storage-test",
+      "status": "passed",
+      "note": "./gradlew.bat :core-storage:test --no-daemon -> BUILD SUCCESSFUL (135 tests, 0 failed; includes Batch11Ccv3AndOfficeEdgeTest)."
+    },
+    {
+      "name": "batch11-android-icu-regex-guard",
+      "status": "passed",
+      "note": "./gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon -> BUILD SUCCESSFUL."
+    },
+    {
+      "name": "batch11-app-test-and-compile",
+      "status": "passed",
+      "note": "./gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL."
+    },
+    {
+      "name": "batch11-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files=297, owned_files=297, unowned_files=0, gaps=0."
     }
   ],
   "passes": {}

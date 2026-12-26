@@ -56,6 +56,7 @@ fun CharacterEditorScreen(
     var characterVoice by remember(characterId) { mutableStateOf(container.speechFacade.config.value.voiceMap[characterId.value].orEmpty()) }
     var tagsText by remember { mutableStateOf("") }
     val alternateGreetings = remember { mutableStateListOf<String>() }
+    var ccv3Metadata by remember(characterId) { mutableStateOf(com.stmini.core.storage.codec.Ccv3ExtendedMetadata()) }
     val boundWorldbookIds = remember { mutableStateListOf<WorldbookId>() }
 
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -123,6 +124,7 @@ fun CharacterEditorScreen(
         alternateGreetings.clear()
         val rawAlts = (target["alternate_greetings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         alternateGreetings.addAll(rawAlts)
+        ccv3Metadata = com.stmini.core.storage.codec.Ccv3CardMetadataHelpers.readExtendedMetadata(d.rawDocument)
     }
 
     LaunchedEffect(characterId) {
@@ -142,7 +144,9 @@ fun CharacterEditorScreen(
             val prefix = if (isV2V3) listOf("data") else emptyList()
             val tagsArray = JsonArray(tagsText.split(',').map(String::trim).filter(String::isNotEmpty).map(::JsonPrimitive))
             val altArray = JsonArray(alternateGreetings.map { JsonPrimitive(it) })
+            val ccv3Updates = com.stmini.core.storage.codec.Ccv3CardMetadataHelpers.extendedMetadataPatchValues(current.rawDocument, ccv3Metadata)
             val updates = buildList<Pair<List<String>, JsonElement?>> {
+                addAll(ccv3Updates)
                 add((prefix + "name") to JsonPrimitive(name.trim()))
                 add((prefix + "creator") to JsonPrimitive(creator))
                 add((prefix + "description") to JsonPrimitive(description))
@@ -371,6 +375,11 @@ fun CharacterEditorScreen(
                     }
                 }
             }
+
+            Ccv3MetadataEditorSection(
+                metadata = ccv3Metadata,
+                onChange = { ccv3Metadata = it },
+            )
 
             // Standalone worldbook bindings
             if (expressionStore != null) {
