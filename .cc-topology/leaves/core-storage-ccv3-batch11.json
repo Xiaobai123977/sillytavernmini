@@ -1,0 +1,37 @@
+{
+  "parent": "core-storage-codec",
+  "nodes": [
+    {
+      "id": "core-storage-codec-ccv3-metadata-helpers",
+      "name": "CCv3 Metadata & APNG Ext-Asset Helpers",
+      "kind": "class",
+      "summary": "CCv3 扩展元数据无损读写与 APNG / chara-ext-asset_ PNG 块工具",
+      "description": "Ccv3CardMetadataHelpers 无损读写 nickname、creator_notes_multilingual、source、assets、group_only_greetings（保留其余未知 JSON 字段），并提供 isApng、extractPngChunkTypes 与 upsertPngExtAssets（保留 APNG acTL/fcTL/fdAT 及其他未知 PNG 块原始字节与 CRC32）。",
+      "constraints": [
+        "patchExtendedMetadata 只修改目标 5 个字段，其余 JSON 字段与 assets 内未知键原样保留",
+        "upsertPngExtAssets 仅替换匹配的 chara-ext-asset_ tEXt 块，APNG 与其他块原始字节不变",
+        "单个内嵌资产上限 16 MiB，关键字与块长度严格校验防 OOM"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/codec/Ccv3CardMetadataHelpers.kt",
+          "symbols": ["Ccv3CardMetadataHelpers", "Ccv3AssetEntry", "Ccv3ExtendedMetadata"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-codec-ccv3-metadata-helpers",
+      "to": "core-storage-codec-png",
+      "label": "复用 PNG 内嵌资产提取",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-codec-ccv3-metadata-helpers",
+      "to": "core-model-assets",
+      "label": "依赖 RawJsonDocument",
+      "direction": "oneway"
+    }
+  ]
+}

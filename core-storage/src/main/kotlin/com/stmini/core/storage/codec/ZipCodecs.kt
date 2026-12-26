@@ -140,11 +140,23 @@ class CharxCardCodec : CardCodec {
 
     override fun encode(card: DecodedCard, options: CardEncodeOptions): DomainResult<ByteArray> = try {
         val original = card.originalContainer ?: return validationError("charx_container_missing")
-        if (card.rawJsonBytes.isNotEmpty()) {
+        val originalArchive = ZipSupport.zipStart(original)
+        val existing = ZipSupport.read(originalArchive)
+        val originalCardBytes = existing.firstOrNull { it.path == "card.json" }?.bytes
+        val unchanged = originalCardBytes != null &&
+            (if (card.rawJsonBytes.isNotEmpty()) card.rawJsonBytes.contentEquals(originalCardBytes)
+            else runCatching { parseJsonDocument(originalCardBytes).canonicalEquals(card.rawJson) }.getOrDefault(false))
+        if (unchanged) {
             return DomainResult.Ok(original)
         }
-        val originalArchive = ZipSupport.zipStart(original)
-        val entries = ZipSupport.read(originalArchive).map { if (it.path == "card.json") it.copy(bytes = jsonBytes(card)) else it }
+        val nextCardBytes = jsonBytes(card)
+        var replaced = false
+        val entries = existing.map {
+            if (it.path == "card.json") {
+                replaced = true
+                it.copy(bytes = nextCardBytes)
+            } else it
+        }.let { list -> if (replaced) list else listOf(ZipItem("card.json", nextCardBytes)) + list }
         DomainResult.Ok(ZipSupport.write(entries))
     } catch (e: SecurityException) {
         validationError("invalid_zip_security", e.message ?: "invalid ZIP")

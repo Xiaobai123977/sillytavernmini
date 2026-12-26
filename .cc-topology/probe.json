@@ -66,11 +66,11 @@
     },
     "core-storage-codec-png": {
       "status": "probed",
-      "note": "Batch 2 (P0-11b): Read-only chara-ext-asset_ extraction (tEXt + iTXt) with lossless roundtrip preserved verified via CardEmbeddedAssetExtractionTest (4/4)."
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     },
     "core-storage-codec-zip": {
       "status": "probed",
-      "note": "Batch 2 (P0-11b): Streaming CharX assets/ extraction & traversal rejection verified via CardEmbeddedAssetExtractionTest (4/4)."
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     },
     "core-engine-text-stream-regex": {
       "status": "probed",
@@ -375,6 +375,22 @@
     "app-feature-manage-wi-recommender-dialog": {
       "status": "probed",
       "note": "Batch 11A (P3-04): WorldInfoRecommenderHost + WorldInfoRecommenderDialog + WorldbookEditorScreen AI 推荐条目 integration verified via :app:compileDebugKotlin and :app:testDebugUnitTest."
+    },
+    "core-storage-codec-ccv3-metadata-helpers": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "app-feature-manage-ccv3-metadata-editor": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "app-feature-manage-character-editor": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
+    },
+    "core-storage-media-office": {
+      "status": "probed",
+      "note": "Batch 11 (P3-06): CCv3 APNG/ext-asset lossless roundtrip, extended metadata helpers/editor, and Office ODF/PPTX/XLSX edge support verified via Batch11Ccv3AndOfficeEdgeTest + full targeted suites."
     }
   },
   "checks": [
@@ -907,6 +923,21 @@
       "name": "batch11-topology-leaves",
       "status": "passed",
       "note": "Registered 4 new batch11 leaf shards (core-model-xiaobaix-creative-batch11 -> core-model-runtime, core-storage-xiaobaix-creative-batch11 -> core-storage-repository, core-runtime-xiaobaix-creative-batch11 -> core-runtime-xiaobaix, app-xiaobaix-creative-batch11 -> app-feature-manage) with 2-space UTF-8 JSON; no existing leaf files modified."
+    },
+    {
+      "name": "batch11-core-storage-test",
+      "status": "passed",
+      "note": "./gradlew.bat :core-storage:test --no-daemon -> BUILD SUCCESSFUL (135 tests, 0 failed; includes Batch11Ccv3AndOfficeEdgeTest)."
+    },
+    {
+      "name": "batch11-android-icu-regex-guard",
+      "status": "passed",
+      "note": "./gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon -> BUILD SUCCESSFUL."
+    },
+    {
+      "name": "batch11-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files=297, owned_files=297, unowned_files=0, gaps=0."
     }
   ],
   "passes": {}

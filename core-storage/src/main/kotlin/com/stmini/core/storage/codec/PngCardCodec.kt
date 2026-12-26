@@ -311,6 +311,19 @@ class PngCardCodec : CardCodec {
         return output.toByteArray()
     }
 
+    /** Returns true when [bytes] is a PNG container containing an APNG `acTL` chunk. */
+    fun isApng(bytes: ByteArray): Boolean = Ccv3CardMetadataHelpers.isApng(bytes)
+
+    /** Lists PNG chunk types in file order (stops at `IEND`). */
+    fun extractPngChunkTypes(bytes: ByteArray): List<String> = Ccv3CardMetadataHelpers.extractPngChunkTypes(bytes)
+
+    /**
+     * Upserts `chara-ext-asset_:<id>` base64 `tEXt` chunks before `IEND` while preserving all
+     * other chunks (including APNG `acTL`/`fcTL`/`fdAT` and `chara-ext-asset_` siblings) byte-for-byte.
+     */
+    fun upsertPngExtAssets(pngBytes: ByteArray, extAssets: Map<String, ByteArray>): ByteArray =
+        Ccv3CardMetadataHelpers.upsertPngExtAssets(pngBytes, extAssets)
+
     companion object {
         private const val EXT_ASSET_PREFIX = "chara-ext-asset_"
         private const val MAX_ITXT_OUTPUT_BYTES = 16L * 1024L * 1024L
@@ -318,5 +331,9 @@ class PngCardCodec : CardCodec {
         const val MAX_TOTAL_EMBEDDED_ASSET_BYTES = 64L * 1024L * 1024L
         private val SIGNATURE = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
         fun isPng(bytes: ByteArray): Boolean = bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(SIGNATURE)
+        fun isApng(bytes: ByteArray): Boolean = Ccv3CardMetadataHelpers.isApng(bytes)
+        fun extractPngChunkTypes(bytes: ByteArray): List<String> = Ccv3CardMetadataHelpers.extractPngChunkTypes(bytes)
+        fun upsertPngExtAssets(pngBytes: ByteArray, extAssets: Map<String, ByteArray>): ByteArray =
+            Ccv3CardMetadataHelpers.upsertPngExtAssets(pngBytes, extAssets)
     }
 }

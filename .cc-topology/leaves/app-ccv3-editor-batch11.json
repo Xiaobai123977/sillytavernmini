@@ -1,0 +1,36 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-feature-manage-ccv3-metadata-editor",
+      "name": "Ccv3MetadataEditorSection",
+      "kind": "screen",
+      "summary": "CCv3 扩展元数据折叠编辑卡片（多语言备注 / 来源 / 资产 / 昵称 / 群聊开场白）",
+      "description": "Ccv3MetadataEditorSection 是角色编辑器内默认折叠的 CCv3 扩展元数据编辑组件，支持编辑 nickname、增删改 creator_notes_multilingual 语言键值、维护 source 列表、查看编辑 assets 描述符（type/name/uri/ext）以及 group_only_greetings，通过回调交由 CharacterEditorScreen 无损提交字段补丁。",
+      "constraints": [
+        "默认折叠，不影响默认角色编辑界面简洁度",
+        "仅通过 Ccv3CardMetadataHelpers 无损补丁提交，不覆盖卡片其他未知字段"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/characters/Ccv3MetadataEditorSection.kt",
+          "symbols": ["Ccv3MetadataEditorSection"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-manage-ccv3-metadata-editor",
+      "to": "app-feature-manage-character-editor",
+      "label": "嵌入角色编辑器并同步保存",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-ccv3-metadata-editor",
+      "to": "core-storage-codec-ccv3-metadata-helpers",
+      "label": "CCv3 元数据模型",
+      "direction": "oneway"
+    }
+  ]
+}
