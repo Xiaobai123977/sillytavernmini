@@ -1,0 +1,42 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-feature-manage-wi-recommender-dialog",
+      "name": "WorldInfo Recommender Workspace Dialog",
+      "kind": "screen",
+      "summary": "AI 推荐条目交互工作区：上下文来源选择、红绿 Diff 卡片、多轮修订小会话与一键写回",
+      "description": "WorldInfoRecommenderHost 提供轻量唤起入口（供 ChatScreen 一行挂载 WorldInfoRecommenderDialogHost，或在 WorldbookEditorScreen 工具栏「AI 推荐条目」直接打开）；支持从活跃聊天最近 N 层提取摘录或手动粘贴与重点关注输入；展示勾选卡片、新增/修订徽标、红删绿增 Diff，并为每张卡片提供可展开的多轮交互修订会话；一键写回调用 WorldInfoRecommenderService.applyRecommendationsToWorldbookJson 并经 resourceFacade.patchWorldbook / characterFacade.patchCharacter 无损持久化后刷新编辑器。",
+      "constraints": [
+        "严格按所选 worldbookId 与当前活跃 chatId 作用域提取上下文",
+        "运行中禁止重复提交任务，对话框销毁时取消未完成协程 Job",
+        "不新建 API 密钥管理界面，直接使用容器 modelConfigResolver 与 llmClient"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/WorldInfoRecommenderDialog.kt",
+          "symbols": [
+            "WorldInfoRecommenderHost",
+            "PendingWiRecommendRequest",
+            "WorldInfoRecommenderDialogHost",
+            "WorldInfoRecommenderDialog"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-manage-wi-recommender-dialog",
+      "to": "core-engine-text-wi-recommender-service",
+      "label": "调用 recommend/reviseCard/applyRecommendationsToWorldbookJson",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-manage-wi-recommender-dialog",
+      "to": "core-model-wi-recommender-models",
+      "label": "推荐卡片与修订会话模型",
+      "direction": "oneway"
+    }
+  ]
+}

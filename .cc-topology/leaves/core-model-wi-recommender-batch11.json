@@ -1,0 +1,32 @@
+{
+  "parent": "core-model-assets",
+  "nodes": [
+    {
+      "id": "core-model-wi-recommender-models",
+      "name": "WorldInfo Recommender Models",
+      "kind": "model",
+      "summary": "AI 世界书推荐与交互修订领域模型：草稿、字段差异、卡片、请求、修订会话与写回结果",
+      "description": "定义 WiRecommendAction、WiEntryDraft、WiEntryDiffField、WiRecommendationCard、WiRecommendRequest、WiRevisionTurn、WiRevisionSession 与 WiApplyResult 纯 JVM 不可变模型，供核心引擎与 Android 推荐工作区共享。",
+      "constraints": [
+        "纯 JVM 模型，0 Android 依赖，0 java.io/File 或 Path 导入",
+        "使用不可变 data class 与默认参数"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/WorldInfoRecommenderModels.kt",
+          "symbols": [
+            "WiRecommendAction",
+            "WiEntryDraft",
+            "WiEntryDiffField",
+            "WiRecommendationCard",
+            "WiRecommendRequest",
+            "WiRevisionTurn",
+            "WiRevisionSession",
+            "WiApplyResult"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": []
+}

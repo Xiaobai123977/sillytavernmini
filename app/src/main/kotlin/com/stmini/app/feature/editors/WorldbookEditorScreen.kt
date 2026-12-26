@@ -215,6 +215,7 @@ fun WorldbookEditorScreen(
     var deleteIndex by remember { mutableStateOf<Int?>(null) }
     var showScanParams by remember { mutableStateOf(false) }
     var showGlobalReplace by remember { mutableStateOf(false) }
+    var showAiRecommender by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
 
@@ -394,6 +395,12 @@ fun WorldbookEditorScreen(
                 PrimaryCtaButton("新增条目", onClick = ::addEntry)
                 SecondaryOutlineButton("全局搜索与批量替换", onClick = { showGlobalReplace = true })
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryOutlineButton(
+                    "AI 推荐条目",
+                    onClick = { showAiRecommender = true },
+                )
+            }
         }
         HairlineDivider()
 
@@ -453,6 +460,56 @@ fun WorldbookEditorScreen(
                 showGlobalReplace = false
             },
             onDismiss = { showGlobalReplace = false },
+        )
+    }
+
+    if (showAiRecommender) {
+        val currentRoot = buildUpdatedBookObject()
+        val initialStory = run {
+            val session = container.chatFacade.activeSession.value
+            session?.messages
+                ?.filter { !it.isHidden && it.text.isNotBlank() }
+                ?.takeLast(8)
+                ?.joinToString("\n\n") { m ->
+                    val speaker = m.speakerName.ifBlank { if (m.role == "user") "用户" else "角色" }
+                    "$speaker：${m.text.trim()}"
+                }
+                ?.takeIf { it.isNotBlank() }
+        }
+        WorldInfoRecommenderDialog(
+            container = container,
+            worldbookId = if (isEmbedded) null else worldbookId,
+            worldbookName = name,
+            characterId = characterId,
+            initialRawJson = currentRoot.toString(),
+            initialStoryExcerpt = initialStory,
+            onApplied = { added, updated ->
+                showAiRecommender = false
+                statusText = "AI 已写回：新增 $added 条，修订 $updated 条"
+                statusError = false
+                scope.launch {
+                    if (characterId != null) {
+                        when (val r = container.characterFacade.getCharacter(characterId)) {
+                            is DomainResult.Ok -> {
+                                loadedChar = r.value
+                                val root = r.value.rawDocument.root as? JsonObject ?: currentRoot
+                                val book = ((root["data"] as? JsonObject)?.get("character_book") ?: root["character_book"]) as? JsonObject
+                                if (book != null) hydrateBook(book, name)
+                            }
+                            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                        }
+                    } else if (worldbookId != null) {
+                        when (val r = container.resourceFacade.getWorldbook(worldbookId)) {
+                            is DomainResult.Ok -> {
+                                loadedWb = r.value
+                                hydrateBook(r.value.rawDocument.root as? JsonObject ?: currentRoot, name)
+                            }
+                            is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                        }
+                    }
+                }
+            },
+            onDismiss = { showAiRecommender = false },
         )
     }
 

@@ -1,0 +1,46 @@
+{
+  "parent": "core-engine-text",
+  "nodes": [
+    {
+      "id": "core-engine-text-wi-recommender-service",
+      "name": "WorldInfo Recommender Service",
+      "kind": "service",
+      "summary": "AI 世界书推荐与交互修订引擎：有界上下文、容错 JSON 解析、多轮修订与对象/数组双格式无损写回",
+      "description": "WorldInfoRecommenderService 通过注入的 executor 或 ModelConfigResolver + LlmClient 执行推荐与修订；recommend 汇总既有条目并截断剧情摘录后调用模型，容错解析围栏代码块、裸数组与 suggestions 包装对象，按 targetUid 或大小写不敏感 comment 匹配 UPDATE 目标并计算 7 个字段 diff；reviseCard 维护有界多轮历史并重算差异；applyRecommendationsToWorldbookJson 以不可变树重建同时支持对象映射与数组 entries，保留未触及字段、extensions 与未知字段并分配无冲突 uid。",
+      "constraints": [
+        "剧情摘录截断至 12000 字符，推荐数量上限 20，历史记录上限 40 条防 OOM",
+        "仅复用 ModelConfigResolver 与 LlmClient，无独立密钥管理",
+        "CancellationException 原样重抛，协程上下文保持活跃检查",
+        "不使用 JVM 专属正则特性以兼容 Android ICU4C",
+        "写回仅修改目标条目，保留未修改条目、extensions 与所有未知字段"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoRecommenderService.kt",
+          "symbols": [
+            "WorldInfoRecommenderService",
+            "WorldInfoRecommenderService.recommend",
+            "WorldInfoRecommenderService.reviseCard",
+            "WorldInfoRecommenderService.applyRecommendationsToWorldbookJson",
+            "WorldInfoRecommenderService.computeDiffs",
+            "WI_RECOMMENDER_SESSION_PREFIX"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-text-wi-recommender-service",
+      "to": "core-model-wi-recommender-models",
+      "label": "推荐/修订/写回领域模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-wi-recommender-service",
+      "to": "core-model-contracts",
+      "label": "LlmClient/ModelConfigResolver/LlmRequest/DomainResult",
+      "direction": "oneway"
+    }
+  ]
+}
