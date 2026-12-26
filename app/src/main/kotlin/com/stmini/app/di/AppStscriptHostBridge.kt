@@ -15,6 +15,7 @@ import com.stmini.core.engine.stscript.StscriptPromptInjection
 import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.engine.stscript.StscriptUiBroker
 import com.stmini.core.engine.tokenizer.TokenizerEngine
+import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
 import com.stmini.core.model.*
 import com.stmini.core.runtime.xiaobaix.*
 import kotlinx.coroutines.CancellationException
@@ -59,6 +60,7 @@ class AppStscriptHostBridge(
     private val xiaobaiState3Engine: XiaobaiState3Engine? = null,
     private val xiaobaiVariableUpdater: XiaobaiVariableUpdater? = null,
     private val vareventEngine: VareventEngine = VareventEngine(),
+    private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
 ) : StscriptHostBridge {
     private val rerollSeeds = ConcurrentHashMap<String, Int>()
     private val resolvedState2: XiaobaiState2Engine by lazy { xiaobaiState2Engine ?: XiaobaiState2Engine(xiaobaiStateService) }
@@ -561,6 +563,7 @@ class AppStscriptHostBridge(
             "xb-state3-eval" -> handleXbState3Eval(args, named, context)
             "xb-var-diff" -> handleXbVarDiff(args, named, context)
             "xb-varevent" -> handleXbVarevent(args, named, context)
+            "wi-triggered" -> handleWiTriggered(args, named, context, activeChat)
             else -> {
                 @Suppress("UNUSED_VARIABLE") val boundFacades = listOf(extensions)
                 if (name in com.stmini.core.engine.stscript.StscriptCommandNames.browserUi) unsupported(name)
@@ -570,6 +573,59 @@ class AppStscriptHostBridge(
         return result
     }
 
+    private fun handleWiTriggered(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+        activeChat: ChatId?,
+    ): DomainResult<ScriptExecutionResult> {
+        val chatId = activeChat?.value ?: context.chatId?.value
+        if (chatId.isNullOrBlank()) return validation("stscript.chat_unavailable", "/wi-triggered 需要当前对话")
+        val snapshot = traceStore.latestFor(chatId)
+        val traces = snapshot?.traces.orEmpty()
+        val asJson = (named["format"] ?: args.firstOrNull())?.trim()?.lowercase() == "json"
+        val entries = traces.map { trace ->
+            val keys = (trace.matchedPrimaryKeys + trace.matchedSecondaryKeys + trace.matchedAdditionalKeys).distinct()
+            val reasonZh = when (trace.reason) {
+                com.stmini.core.engine.worldinfo.WorldInfoActivationReason.CONSTANT -> "常驻激活"
+                com.stmini.core.engine.worldinfo.WorldInfoActivationReason.STICKY -> "粘滞激活"
+                com.stmini.core.engine.worldinfo.WorldInfoActivationReason.KEYWORD -> "关键词命中"
+                com.stmini.core.engine.worldinfo.WorldInfoActivationReason.DECORATOR -> "装饰器激活"
+                com.stmini.core.engine.worldinfo.WorldInfoActivationReason.RECURSION -> "递归激活"
+            }
+            buildJsonObject {
+                put("uid", trace.uid)
+                put("comment", trace.comment)
+                put("source", trace.source)
+                put("reason", trace.reason.name)
+                put("reasonLabel", reasonZh)
+                put("keys", JsonArray(keys.map(::JsonPrimitive)))
+                put("tokens", trace.estimatedTokens)
+                put("recursionDepth", trace.recursionDepth)
+            }
+        }
+        if (asJson) {
+            val json = buildJsonObject {
+                put("chatId", chatId)
+                put("count", traces.size)
+                put("totalTokens", snapshot?.totalTokens ?: 0)
+                put("entries", JsonArray(entries))
+            }
+            return ok(xbSlashPrettyJson.encodeToString(JsonObject.serializer(), json), RawJsonDocument.of(json))
+        }
+        val output = if (traces.isEmpty()) {
+            "上一轮未激活任何世界书条目"
+        } else buildString {
+            appendLine("上一轮激活世界书：${traces.size} 条")
+            traces.forEachIndexed { index, trace ->
+                val keys = (trace.matchedPrimaryKeys + trace.matchedSecondaryKeys + trace.matchedAdditionalKeys).distinct()
+                appendLine("${index + 1}. ${trace.comment.ifBlank { trace.uid }}（${trace.uid}）· ${trace.estimatedTokens} 词元")
+                if (keys.isNotEmpty()) appendLine("   命中关键词：${keys.joinToString("、")}")
+                appendLine("   激活原因：${trace.reason.name} · 递归层级 ${trace.recursionDepth}")
+            }
+        }
+        return ok(output, RawJsonDocument.of(JsonArray(entries)))
+    }
     private suspend fun handleGroupMember(name: String, args: List<String>, activeChat: ChatId?): DomainResult<ScriptExecutionResult> {
         val groupId = chat.activeSession.value?.summary?.groupId
             ?: return validation("stscript.group_chat_required", "/$name requires an active group chat")

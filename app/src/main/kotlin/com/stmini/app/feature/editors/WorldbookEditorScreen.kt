@@ -2,6 +2,10 @@ package com.stmini.app.feature.editors
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import com.stmini.core.engine.worldinfo.WorldInfoSearchField
+import com.stmini.core.engine.worldinfo.WorldInfoSearchOptions
+import com.stmini.core.engine.worldinfo.WorldInfoSearchReplace
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -210,6 +214,7 @@ fun WorldbookEditorScreen(
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var deleteIndex by remember { mutableStateOf<Int?>(null) }
     var showScanParams by remember { mutableStateOf(false) }
+    var showGlobalReplace by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
 
@@ -387,6 +392,7 @@ fun WorldbookEditorScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryCtaButton("新增条目", onClick = ::addEntry)
+                SecondaryOutlineButton("全局搜索与批量替换", onClick = { showGlobalReplace = true })
             }
         }
         HairlineDivider()
@@ -435,6 +441,19 @@ fun WorldbookEditorScreen(
                 onDismiss = { editingIndex = null },
             )
         }
+    }
+
+    if (showGlobalReplace) {
+        WorldbookGlobalReplaceDialog(
+            bookRoot = bookOriginal,
+            onApply = { updatedRoot, replaced, modified ->
+                hydrateBook(updatedRoot, name)
+                statusText = "已替换 $replaced 处，涉及 $modified 个条目；记得点击「保存全部」写入存储"
+                statusError = false
+                showGlobalReplace = false
+            },
+            onDismiss = { showGlobalReplace = false },
+        )
     }
 
     deleteIndex?.let { idx ->
@@ -522,6 +541,104 @@ private fun WorldbookEntryDialog(
         },
         confirmButton = {
             TextButton(onClick = { onSave(draft) }) { Text("确定", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = palette.secondary) }
+        },
+    )
+}
+
+@Composable
+private fun WorldbookGlobalReplaceDialog(
+    bookRoot: JsonObject,
+    onApply: (JsonObject, Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    var query by remember { mutableStateOf("") }
+    var replacement by remember { mutableStateOf("") }
+    var useRegex by remember { mutableStateOf(false) }
+    var caseSensitive by remember { mutableStateOf(false) }
+    val selectedFields = remember { mutableStateListOf<WorldInfoSearchField>().apply { addAll(WorldInfoSearchField.DEFAULT_SET) } }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val options = WorldInfoSearchOptions(
+        query = query,
+        fields = selectedFields.toSet(),
+        useRegex = useRegex,
+        caseSensitive = caseSensitive,
+    )
+    val result = remember(bookRoot, options) {
+        if (query.isEmpty()) null else WorldInfoSearchReplace.search(RawJsonDocument.of(bookRoot), options)
+    }
+    val searchResult = (result as? com.stmini.core.model.DomainResult.Ok)?.value
+    val searchError = (result as? com.stmini.core.model.DomainResult.Err)?.error?.message
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("全局搜索与批量替换", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("直接在本世界书原始 JSON 上无损替换，保留全部未知字段、扩展配置与启用状态。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                EditorialTextField(query, { query = it }, label = "查找内容", placeholder = "输入文字或正则表达式")
+                EditorialTextField(replacement, { replacement = it }, label = "替换为", placeholder = "留空表示删除命中内容")
+                EditorialSwitchRow("使用正则表达式", useRegex, { useRegex = it })
+                EditorialSwitchRow("区分大小写", caseSensitive, { caseSensitive = it })
+                Text("搜索字段", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WorldInfoSearchField.entries.forEach { field ->
+                        val checked = field in selectedFields
+                        FilterChip(
+                            selected = checked,
+                            onClick = { if (checked) selectedFields.remove(field) else selectedFields.add(field) },
+                            label = { Text(field.labelZh, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+                searchError?.let { StatusBanner(it, isError = true, onDismiss = {}) }
+                errorText?.let { StatusBanner(it, isError = true, onDismiss = { errorText = null }) }
+                searchResult?.let { sr ->
+                    Text(
+                        "匹配 ${sr.matchedEntryCount} 个条目 · ${sr.totalMatches} 处" + if (sr.truncated) "（已截断）" else "",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    if (sr.entries.isEmpty()) {
+                        EmptyStateCard(title = "暂无匹配结果", subtitle = "调整查找内容或字段后重试")
+                    } else {
+                        sr.entries.take(30).forEach { hit ->
+                            Box(Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("${hit.comment.ifBlank { "条目 #${hit.storageKey}" }} · ${hit.matchCount} 处", style = MaterialTheme.typography.labelMedium, color = palette.ink)
+                                    hit.fields.forEach { f ->
+                                        Text("${f.field.labelZh}：${f.preview}", style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when (val replaced = WorldInfoSearchReplace.replace(RawJsonDocument.of(bookRoot), options, replacement)) {
+                    is com.stmini.core.model.DomainResult.Err -> errorText = replaced.error.message
+                    is com.stmini.core.model.DomainResult.Ok -> {
+                        if (replaced.value.totalReplacements == 0) {
+                            errorText = "没有可替换的内容"
+                        } else {
+                            val updated = replaced.value.document.root as? JsonObject
+                            if (updated == null) errorText = "世界书结构异常"
+                            else onApply(updated, replaced.value.totalReplacements, replaced.value.modifiedEntryCount)
+                        }
+                    }
+                }
+            }) { Text("一键替换", color = palette.ink, fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消", color = palette.secondary) }

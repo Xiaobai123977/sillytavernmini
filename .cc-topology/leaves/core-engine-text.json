@@ -208,6 +208,57 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-engine-text-worldinfo-search-replace",
+      "name": "World Info Search & Replace",
+      "kind": "component",
+      "summary": "世界书全局搜索与无损批量替换：纯 JVM 不可变树重建，支持字面量/正则、字段选择与有界匹配。",
+      "description": "WorldInfoSearchReplace.search/replace 对 RawJsonDocument 原始 JSON 执行不可变树重建，兼容 entries 为对象或数组、顶层与 character_book/data 嵌套容器，以及 extensions 内字段；支持 COMMENT/PRIMARY_KEYS/SECONDARY_KEYS/CONTENT 字段选择、字面量与 JS 正则（经 JsRegexTranslator.toAndroidIcuPattern）、大小写敏感、匹配上限与截断标记；返回结构化 WorldInfoSearchResult（匹配条目/字段计数/预览片段）与 WorldInfoReplaceResult；非法正则返回 DomainResult.Err(Validation)，全量保留未知字段、extensions 与 enabled/disabled 状态。",
+      "constraints": [
+        "不可变树重建，原 RawJsonDocument 不被修改，所有未知字段与扩展原样保留",
+        "正则模式经 JsRegexTranslator.toAndroidIcuPattern 翻译以适配 Android ICU4C",
+        "maxEntries 与 maxMatches 有界，非法正则返回 DomainResult.Err 而不抛异常"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoSearchReplace.kt",
+          "symbols": [
+            "WorldInfoSearchReplace",
+            "WorldInfoSearchReplace.search",
+            "WorldInfoSearchReplace.replace",
+            "WorldInfoSearchOptions",
+            "WorldInfoSearchField",
+            "WorldInfoSearchResult",
+            "WorldInfoReplaceResult"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-worldinfo-trace-store",
+      "name": "World Info Trace Store",
+      "kind": "component",
+      "summary": "按原生 chatId 隔离的有界 LRU 世界书激活追踪缓存，最多保存 32 个会话。",
+      "description": "WorldInfoTraceStore 以 LinkedHashMap LRU 缓存 WorldInfoTurnTraceSnapshot（chatId、recordedAtEpochMs、worldbookNames、trace/traces、promptSources、totalTokens），提供 StateFlow<Map<String, WorldInfoTurnTraceSnapshot>>、latestFor、record、clear 与进程级 shared 默认实例；同步锁保证线程安全，达到 maxChats 上限时淘汰最久未访问会话，防止追踪数据跨聊天泄漏或无限增长。",
+      "constraints": [
+        "严格按 chatId 隔离，快照不跨会话泄漏",
+        "LRU 容量默认 32 个会话（上限 128），内存有界",
+        "record/clear 同步更新 StateFlow 快照"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoTraceStore.kt",
+          "symbols": [
+            "WorldInfoTraceStore",
+            "WorldInfoTraceStore.shared",
+            "WorldInfoTraceStore.record",
+            "WorldInfoTraceStore.latestFor",
+            "WorldInfoTraceStore.clear",
+            "WorldInfoTurnTraceSnapshot"
+          ]
+        }
+      ]
     }
   ],
   "edges": [

@@ -159,6 +159,14 @@
     "core-storage-backup-zip": {
       "status": "probed",
       "note": "Batch 6 Worker 2 (P1-09): ZipBackupService routes runtime.state.* docs under runtime/ and preserves xiaobaix scheduled-tasks/message-templates/extension-documents byte-for-byte across OVERWRITE/MERGE restore with archive v1 legacy-path compatibility verified via Batch6ScheduledTasksBackupTest 2/2 + core-storage suite 105/105."
+    },
+    "core-engine-text-worldinfo-search-replace": {
+      "status": "probed",
+      "note": "Batch7 (P2-01): pure-JVM lossless immutable tree rebuild search/batch replace with ICU-safe regex and bounded caps verified via Batch7WorldInfoTracerAndSearchReplaceTest + Batch7WiTriggeredAndToolboxTest."
+    },
+    "core-engine-text-worldinfo-trace-store": {
+      "status": "probed",
+      "note": "Batch7 (P2-01): chatId-scoped bounded LRU activation trace store verified via Batch7WorldInfoTracerAndSearchReplaceTest + Batch7WiTriggeredAndToolboxTest; wired into ChatFacadeImpl and /wi-triggered."
     }
   },
   "checks": [
@@ -406,6 +414,26 @@
       "name": "batch6-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 6 coordinator final verification after merging all 3 workers, wiring XiaobaiX State2/State3/Updater/ScheduledTasks/Templates in StminiAppContainer + ChatViewModel, and fixing all 3 upstream bugs found by P0-09 differential tests (MacroLexer {{.myvar--5}}, StscriptExecutor math empty initial pipe, RegexEngine {{match}} trimStrings; golden knownGaps=0): 743/743 unit tests passed (core-model 30, core-storage 112, core-llm 67, core-engine 313, core-runtime 103, app 118), :app:assembleDebug passed (19.91 MB, 0 new deps, 0 Android/File/Path in core-runtime), topology coverage 250/250 (0 gaps)."
+    },
+    {
+      "name": "batch7-core-engine-search-replace-and-trace-store",
+      "status": "passed",
+      "note": "Batch7WorldInfoTracerAndSearchReplaceTest 8/8 passed: lossless immutable tree rebuild over raw Worldbook JSON (object/array entries, extensions, unknown fields, enabled flags), literal/regex ICU translation, bounded caps, chatId-scoped LRU WorldInfoTraceStore and PromptSegmentSource attribution."
+    },
+    {
+      "name": "batch7-core-engine-required-gradle-verification",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.worldinfo.Batch7*\" --tests \"com.stmini.core.engine.prompt.PromptManager*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon -> 0 Batch7/guard failures (only pre-existing sibling fixture PromptManagerTest requiring upstream sillytavern Default.json)."
+    },
+    {
+      "name": "batch7-app-tests-and-compile",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL (0 failures), incl. Batch7WiTriggeredAndToolboxTest 3/3 covering /wi-triggered text+format=json, empty state, chatId isolation and lossless search/replace."
+    },
+    {
+      "name": "batch7-topology-coverage",
+      "status": "passed",
+      "note": "Registered core-engine-text-worldinfo-search-replace and core-engine-text-worldinfo-trace-store in .cc-topology/leaves/core-engine-text.json (2-space UTF-8); worker topology --mode coverage: 252/252 owned_files, 0 unowned_files, 0 gaps."
     }
   ],
   "passes": {}

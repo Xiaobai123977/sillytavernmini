@@ -46,6 +46,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.core.engine.prompt.PromptSegmentSource
+import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
+import com.stmini.core.engine.worldinfo.WorldInfoTurnTraceSnapshot
 import com.stmini.app.platform.CodeBlockCollapseMode
 import com.stmini.app.platform.ExtensionRuntimeConfig
 import com.stmini.app.theme.LocalSystemDensity
@@ -227,6 +230,10 @@ fun ChatRoomScreen(
     var varInitialScope by remember { mutableStateOf(VariableScopeKind.CHAT) }
     var varTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showPromptPreview by remember { mutableStateOf(false) }
+    var showWorldInfoTracer by remember { mutableStateOf(false) }
+    var showIframeConsoleLog by remember { mutableStateOf(false) }
+    val traceSnapshots by WorldInfoTraceStore.shared.snapshotsFlow.collectAsState()
+    val lastTraceSnapshot: WorldInfoTurnTraceSnapshot? = traceSnapshots[chatId.value]
     var lightboxRecord by remember { mutableStateOf<FloorImageRecord?>(null) }
     var avatarLightbox by remember { mutableStateOf<CharacterSummary?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -747,6 +754,9 @@ fun ChatRoomScreen(
                 cardPanelExpanded = cardPanelExpanded,
                 showVariableShortcut = extCfg.xiaobaiShowVarEntryInChat,
                 developerMode = extCfg.developerMode,
+                activeWorldInfoCount = lastTraceSnapshot?.activeCount ?: 0,
+                onOpenWorldInfoTracer = { showWorldInfoTracer = true },
+                onOpenIframeConsoleLog = { showIframeConsoleLog = true },
                 onBack = onBack,
                 onAvatarClick = { avatarOwner?.let { avatarLightbox = it } },
                 onEditCharacter = onEditCharacter,
@@ -1061,6 +1071,12 @@ fun ChatRoomScreen(
         activeCharacter = activeCharacter,
         activeGroup = activeGroup,
         promptPreview = vmState.promptPreview,
+        promptSegmentSources = lastTraceSnapshot?.promptSources.orEmpty(),
+        worldInfoTraceSnapshot = lastTraceSnapshot,
+        showWorldInfoTracer = showWorldInfoTracer,
+        showIframeConsoleLog = showIframeConsoleLog,
+        onDismissWorldInfoTracer = { showWorldInfoTracer = false },
+        onDismissIframeConsoleLog = { showIframeConsoleLog = false },
         showSessionSwitcher = showSessionSwitcher,
         showResourceDialog = showResourceDialog,
         showVariableDialog = showVariableDialog,
@@ -1204,6 +1220,9 @@ private fun ChatTopBar(
     cardPanelExpanded: Boolean,
     showVariableShortcut: Boolean = false,
     developerMode: Boolean = false,
+    activeWorldInfoCount: Int = 0,
+    onOpenWorldInfoTracer: () -> Unit = {},
+    onOpenIframeConsoleLog: () -> Unit = {},
     onBack: () -> Unit,
     onAvatarClick: () -> Unit,
     onEditCharacter: ((CharacterId) -> Unit)?,
@@ -1325,6 +1344,18 @@ private fun ChatTopBar(
                 modifier = Modifier.size(18.dp),
             )
         }
+        if (activeWorldInfoCount > 0) {
+            Text(
+                "世界书 $activeWorldInfoCount",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.clay,
+                modifier = Modifier
+                    .clip(StminiShapes.Pill)
+                    .background(palette.clay.copy(alpha = 0.14f))
+                    .clickable(onClick = onOpenWorldInfoTracer)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
         if (showVariableShortcut) {
             Text(
                 "变量",
@@ -1376,6 +1407,14 @@ private fun ChatTopBar(
                 DropdownMenuItem(
                     text = { Text("消息模板") },
                     onClick = { showOverflowMenu = false; onOpenTemplates() },
+                )
+                DropdownMenuItem(
+                    text = { Text("世界书激活追踪") },
+                    onClick = { showOverflowMenu = false; onOpenWorldInfoTracer() },
+                )
+                DropdownMenuItem(
+                    text = { Text("卡片运行日志") },
+                    onClick = { showOverflowMenu = false; onOpenIframeConsoleLog() },
                 )
                 DropdownMenuItem(
                     text = { Text("消息预览与音频") },
@@ -2237,6 +2276,12 @@ private fun ChatDialogsHost(
     activeCharacter: CharacterSummary?,
     activeGroup: GroupSummary?,
     promptPreview: PromptPreviewSnapshot?,
+    promptSegmentSources: List<PromptSegmentSource>,
+    worldInfoTraceSnapshot: WorldInfoTurnTraceSnapshot?,
+    showWorldInfoTracer: Boolean,
+    showIframeConsoleLog: Boolean,
+    onDismissWorldInfoTracer: () -> Unit,
+    onDismissIframeConsoleLog: () -> Unit,
     showSessionSwitcher: Boolean,
     showResourceDialog: Boolean,
     showVariableDialog: Boolean,
@@ -2330,7 +2375,19 @@ private fun ChatDialogsHost(
     }
 
     if (showPromptPreview && promptPreview != null) {
-        PromptPreviewDialog(snapshot = promptPreview, onDismiss = onDismissPromptPreview)
+        PromptPreviewDialog(snapshot = promptPreview, segmentSources = promptSegmentSources, onDismiss = onDismissPromptPreview)
+    }
+
+    if (showWorldInfoTracer) {
+        WorldInfoTracerDialog(snapshot = worldInfoTraceSnapshot, onDismiss = onDismissWorldInfoTracer)
+    }
+
+    if (showIframeConsoleLog) {
+        IframeConsoleLogDialog(
+            coordinator = container.webViewHostCoordinator,
+            activeChatId = chatId,
+            onDismiss = onDismissIframeConsoleLog,
+        )
     }
 
     avatarLightbox?.let { target ->

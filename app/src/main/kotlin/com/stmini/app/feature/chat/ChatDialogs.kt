@@ -16,8 +16,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.webview.ConsoleLogLevel
+import com.stmini.app.webview.WebViewConsoleLogEntry
+import com.stmini.app.webview.WebViewHostCoordinator
+import com.stmini.core.engine.prompt.PromptSegmentSource
+import com.stmini.core.engine.prompt.PromptSourceKind
+import com.stmini.core.engine.worldinfo.WorldInfoActivationReason
+import com.stmini.core.engine.worldinfo.WorldInfoTurnTraceSnapshot
 import com.stmini.app.feature.settings.readXiaobaiUpdaterPrefs
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
@@ -225,6 +235,7 @@ internal fun SessionResourcesDialog(
 @Composable
 internal fun PromptPreviewDialog(
     snapshot: PromptPreviewSnapshot,
+    segmentSources: List<PromptSegmentSource> = emptyList(),
     onDismiss: () -> Unit,
 ) {
     val palette = StminiThemeTokens.palette
@@ -293,6 +304,24 @@ internal fun PromptPreviewDialog(
                         }
                     }
                 }
+                if (segmentSources.isNotEmpty()) {
+                    Text("提示词来源明细（${segmentSources.size} 段）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    segmentSources.forEach { source ->
+                        Box(
+                            Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    PromptSourceBadge(source)
+                                    Text("${source.role} · ${source.tokens} 词元", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                                }
+                                if (source.detail.isNotBlank()) {
+                                    Text(source.detail, style = MaterialTheme.typography.labelSmall, color = palette.tertiary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
                 Text("系统段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.systemMessages.forEach { msg ->
                     Box(
@@ -320,6 +349,185 @@ internal fun PromptPreviewDialog(
     )
 }
 
+/** Human-readable Chinese label for an activation reason. */
+private fun reasonLabelZh(reason: WorldInfoActivationReason): String = when (reason) {
+    WorldInfoActivationReason.CONSTANT -> "常驻激活"
+    WorldInfoActivationReason.STICKY -> "粘滞激活"
+    WorldInfoActivationReason.KEYWORD -> "关键词命中"
+    WorldInfoActivationReason.DECORATOR -> "装饰器激活"
+    WorldInfoActivationReason.RECURSION -> "递归激活"
+}
+
+/** Source badge for one assembled prompt segment. */
+@Composable
+private fun PromptSourceBadge(source: PromptSegmentSource) {
+    val palette = StminiThemeTokens.palette
+    val bg = when (source.sourceKind) {
+        PromptSourceKind.WORLDBOOK -> palette.clay.copy(alpha = 0.18f)
+        PromptSourceKind.AUTHORS_NOTE -> palette.secondary.copy(alpha = 0.18f)
+        PromptSourceKind.INJECTION, PromptSourceKind.MEMORY -> palette.clay.copy(alpha = 0.10f)
+        else -> palette.surfaceSunk
+    }
+    Text(
+        "${source.sourceKind.labelZh} · ${source.sourceLabel}",
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.ink,
+        modifier = Modifier.clip(StminiShapes.Pill).background(bg).padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+/** Last-turn World Info activation tracer with badge count, matched keys, reason and token cost. */
+@Composable
+internal fun WorldInfoTracerDialog(
+    snapshot: WorldInfoTurnTraceSnapshot?,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val traces = snapshot?.traces.orEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("世界书激活追踪", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "本轮激活 ${traces.size} 条",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.ink,
+                        modifier = Modifier.clip(StminiShapes.Pill).background(palette.clay.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                    snapshot?.let {
+                        Text("提示词总计 ${it.totalTokens} 词元 · 世界书 ${it.worldbookNames.size} 本", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                    }
+                }
+                if (traces.isEmpty()) {
+                    EmptyStateCard(title = "上一轮未激活世界书条目", subtitle = "发送一条消息后，这里会显示命中原因与关键词")
+                } else {
+                    traces.forEachIndexed { index, trace ->
+                        val keys = (trace.matchedPrimaryKeys + trace.matchedSecondaryKeys + trace.matchedAdditionalKeys).distinct()
+                        Box(
+                            Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(12.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${index + 1}. ${trace.comment.ifBlank { trace.uid }}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.ink, modifier = Modifier.weight(1f))
+                                    Text("${trace.estimatedTokens} 词元", style = MaterialTheme.typography.labelSmall, color = palette.clay)
+                                }
+                                Text("编号 ${trace.uid} · ${reasonLabelZh(trace.reason)}", style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                                if (keys.isNotEmpty()) Text("命中关键词：${keys.joinToString("、")}", style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                                Text(
+                                    "递归层级 ${trace.recursionDepth} · 扫描轮次 ${trace.scanPass} · ${trace.position.name} · 深度 ${trace.depth} · ${trace.role}" +
+                                        (if (trace.ignoreBudget) " · 忽略预算" else ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.tertiary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = palette.ink, fontWeight = FontWeight.SemiBold) } },
+    )
+}
+
+/** Bounded iframe console log viewer with severity filter, floor/chat filter, copy and clear. */
+@Composable
+internal fun IframeConsoleLogDialog(
+    coordinator: WebViewHostCoordinator,
+    activeChatId: ChatId?,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val context = LocalContext.current
+    val allLogs by coordinator.consoleLogs.collectAsState()
+    var levelFilter by remember { mutableStateOf("全部") }
+    var chatFilter by remember { mutableStateOf(activeChatId?.value.orEmpty()) }
+    var floorFilter by remember { mutableStateOf("") }
+    val levels = listOf("全部", "错误", "警告", "日志")
+    val filtered = remember(allLogs, levelFilter, chatFilter, floorFilter) {
+        allLogs.filter { entry ->
+            val levelOk = when (levelFilter) {
+                "错误" -> entry.level == ConsoleLogLevel.ERROR
+                "警告" -> entry.level == ConsoleLogLevel.WARN
+                "日志" -> entry.level != ConsoleLogLevel.ERROR && entry.level != ConsoleLogLevel.WARN
+                else -> true
+            }
+            val chatOk = chatFilter.isBlank() || entry.chatId?.value == chatFilter
+            val floorOk = floorFilter.isBlank() || entry.floorId.contains(floorFilter, ignoreCase = true)
+            levelOk && chatOk && floorOk
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("卡片运行日志", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("共 ${allLogs.size} 条 · 当前显示 ${filtered.size} 条（最多保留 500 条）", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                SunkenSegmentedBar(items = levels, selectedIndex = levels.indexOf(levelFilter).coerceAtLeast(0), onSelect = { levelFilter = levels[it] })
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EditorialTextField(chatFilter, { chatFilter = it }, placeholder = "按会话编号筛选", modifier = Modifier.weight(1f))
+                    EditorialTextField(floorFilter, { floorFilter = it }, placeholder = "按楼层筛选", modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryOutlineButton("复制日志", onClick = {
+                        val text = filtered.joinToString("\n") { entry ->
+                            "[${entry.level.name}] ${entry.frameId}/${entry.floorId} ${entry.message}"
+                        }
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        if (text.isNotBlank() && clipboard != null) {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("卡片运行日志", text))
+                            Toast.makeText(context, "已复制 ${filtered.size} 条日志", Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                    SecondaryOutlineButton("清空日志", onClick = {
+                        coordinator.consoleLogBuffer.clearAll()
+                        Toast.makeText(context, "已清空日志", Toast.LENGTH_SHORT).show()
+                    })
+                }
+                if (filtered.isEmpty()) {
+                    EmptyStateCard(title = "暂无运行日志", subtitle = "卡片控制台输出与报错会显示在这里")
+                } else {
+                    filtered.forEach { entry -> LogEntryCard(entry) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = palette.ink, fontWeight = FontWeight.SemiBold) } },
+    )
+}
+
+@Composable
+private fun LogEntryCard(entry: WebViewConsoleLogEntry) {
+    val palette = StminiThemeTokens.palette
+    val color = when (entry.level) {
+        ConsoleLogLevel.ERROR -> palette.danger
+        ConsoleLogLevel.WARN -> palette.clay
+        else -> palette.secondary
+    }
+    Box(Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "${entry.level.name} · ${entry.floorId.ifBlank { "宿主" }} · ${entry.frameId.take(16)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = color,
+            )
+            Text(entry.message, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.ink)
+            if (entry.source != null) {
+                Text("${entry.source}:${entry.line ?: 0}:${entry.column ?: 0}", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            }
+        }
+    }
+}
 @Composable
 internal fun ScopedVariablesDialog(
     container: StminiAppContainer,
