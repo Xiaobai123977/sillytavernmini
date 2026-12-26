@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.platform.ExpressionSpriteStore
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
@@ -31,6 +33,7 @@ fun CharacterEditorScreen(
     onOpenEmbeddedWorldbook: (CharacterId) -> Unit,
     onOpenEmbeddedRegex: (CharacterId) -> Unit,
     onStartNewChat: ((ChatId) -> Unit)? = null,
+    expressionStore: ExpressionSpriteStore? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -370,6 +373,10 @@ fun CharacterEditorScreen(
             }
 
             // Standalone worldbook bindings
+            if (expressionStore != null) {
+                ExpressionSpritesCard(characterId = characterId.value, store = expressionStore)
+            }
+
             SettingsGroupCard(title = "绑定独立世界书") {
                 if (allWorldbooks.isEmpty()) {
                     SettingsGroupRow("暂无独立世界书", subtitle = "前往资源中心创建", showDivider = false)
@@ -427,6 +434,117 @@ fun CharacterEditorScreen(
             },
             onDismiss = { showAvatarLightbox = false },
         )
+    }
+}
+
+@Composable
+private fun ExpressionSpritesCard(characterId: String, store: ExpressionSpriteStore) {
+    val palette = StminiThemeTokens.palette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val config by store.config.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var noticeError by remember { mutableStateOf(false) }
+    var customEmotion by remember { mutableStateOf("") }
+    var pendingEmotion by remember { mutableStateOf("neutral") }
+    val charSprites = config.spritesFor(characterId)
+    val spritePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val emo = pendingEmotion
+        if (uri != null && emo.isNotBlank()) {
+            scope.launch {
+                val bytes = readUriBytesCapped(context, uri, ExpressionSpriteStore.MAX_SPRITE_BYTES)
+                if (bytes == null) {
+                    notice = "立绘读取失败或超过 12 MiB 上限"; noticeError = true
+                } else {
+                    val name = uri.lastPathSegment?.substringAfterLast("/") ?: "$emo.png"
+                    when (val r = store.saveSprite(characterId, emo, name, bytes)) {
+                        is DomainResult.Ok -> { notice = "已保存「${ExpressionCatalog.labelOf(emo)}」立绘"; noticeError = false }
+                        is DomainResult.Err -> { notice = r.error.message; noticeError = true }
+                    }
+                }
+            }
+        }
+    }
+
+    EditorialCard(contentPadding = PaddingValues(14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("表情立绘 (Expressions)", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Text(
+                    "已配置 " + charSprites.size + " 个表情 · " + config.displayMode.labelZh,
+                    style = MaterialTheme.typography.labelSmall, color = palette.tertiary,
+                )
+            }
+            Icon(
+                if (expanded) StminiIcons.ChevronUp else StminiIcons.ChevronDown,
+                contentDescription = null, tint = palette.tertiary, modifier = Modifier.size(20.dp),
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            notice?.let { StatusBanner(it, isError = noticeError) }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ExpressionDisplayMode.entries.forEach { mode ->
+                    SunkenChip(
+                        text = mode.labelZh,
+                        selected = config.displayMode == mode,
+                        onClick = { scope.launch { store.setDisplayMode(mode) } },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            val allEmotions = (ExpressionCatalog.standardEmotions + charSprites.keys).distinct()
+            allEmotions.forEach { emo ->
+                val binding = charSprites[emo]
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(ExpressionCatalog.labelOf(emo), style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                        Text(
+                            emo + (binding?.let { " · " + it.fileName } ?: " · 未绑定"),
+                            style = MaterialTheme.typography.labelSmall, color = palette.tertiary, maxLines = 1,
+                        )
+                    }
+                    SecondaryOutlineButton(
+                        text = if (binding == null) "导入" else "更换",
+                        onClick = { pendingEmotion = emo; spritePicker.launch(arrayOf("image/*")) },
+                    )
+                    if (binding != null) {
+                        IconButton(onClick = {
+                            scope.launch {
+                                store.deleteSprite(characterId, emo)
+                                notice = "已删除「${ExpressionCatalog.labelOf(emo)}」立绘"; noticeError = false
+                            }
+                        }) {
+                            Icon(StminiIcons.Trash, contentDescription = "删除立绘", tint = palette.danger, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            HairlineDivider()
+            Spacer(Modifier.height(8.dp))
+            EditorialTextField(
+                customEmotion, { customEmotion = it },
+                label = "自定义情绪键（可选）", placeholder = "如 wink、pout",
+            )
+            Spacer(Modifier.height(6.dp))
+            SecondaryOutlineButton("导入自定义情绪立绘", onClick = {
+                val key = customEmotion.trim()
+                if (key.isEmpty()) { notice = "请输入情绪名称或英文键"; noticeError = true }
+                else { pendingEmotion = key; spritePicker.launch(arrayOf("image/*")) }
+            })
+        }
     }
 }
 

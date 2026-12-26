@@ -1,0 +1,42 @@
+{
+  "parent": "core-model-assets",
+  "nodes": [
+    {
+      "id": "core-model-expression-audio-models",
+      "name": "Expression & Audio Domain Models",
+      "kind": "component",
+      "summary": "表情立绘模式、立绘绑定、音频通道/循环模式、曲目与双通道播放状态及 AudioPlayerPort",
+      "description": "ExpressionAndAudioModels.kt 定义 ExpressionDisplayMode、ExpressionCatalog（18 种标准表情 + 中文标签）、CharacterSpriteBinding、ExpressionConfig、AudioChannelKind、AudioRepeatMode、AudioTrackItem、AudioChannelState、AudioPlayerState 与 AudioPlayerPort，纯 JVM 无 Android/File 依赖。",
+      "constraints": [
+        "core-model 纯 JVM：0 Android 与 0 File/Path 导入",
+        "AudioPlayerState 同时承载 BGM 与 AMBIENT 两个独立通道状态",
+        "AudioPlayerPort 方法签名同步无异常，release 幂等"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/ExpressionAndAudioModels.kt",
+          "symbols": [
+            "ExpressionDisplayMode",
+            "ExpressionCatalog",
+            "CharacterSpriteBinding",
+            "ExpressionConfig",
+            "AudioChannelKind",
+            "AudioRepeatMode",
+            "AudioTrackItem",
+            "AudioChannelState",
+            "AudioPlayerState",
+            "AudioPlayerPort"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-expression-audio-models",
+      "to": "core-model-contracts",
+      "label": "纯 JVM 端口与协程 StateFlow 契约",
+      "direction": "oneway"
+    }
+  ]
+}
