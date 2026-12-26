@@ -14,6 +14,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.feature.chat.IframeConsoleLogDialog
+import com.stmini.app.feature.chat.WorldInfoTracerDialog
+import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
 import com.stmini.app.platform.CodeBlockCollapseMode
 import com.stmini.app.platform.ExtensionRuntimeConfig
 import com.stmini.app.theme.StminiThemeTokens
@@ -43,6 +46,8 @@ fun SettingsTavernHelperScreen(
     val cfg = remember(runtimeState.settings) { ExtensionRuntimeConfig.fromDocument(runtimeState.settings) }
     var showAdvanced by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var showIframeConsoleLog by remember { mutableStateOf(false) }
+    var showWorldInfoTracer by remember { mutableStateOf(false) }
 
     fun update(transform: (ExtensionRuntimeConfig) -> ExtensionRuntimeConfig) {
         scope.launch {
@@ -173,8 +178,32 @@ fun SettingsTavernHelperScreen(
                     }
                 }
             }
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("工具箱", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Spacer(Modifier.height(8.dp))
+                Text("查看交互卡片控制台输出与世界书上一轮激活详情。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryOutlineButton("卡片运行日志", onClick = { showIframeConsoleLog = true })
+                    SecondaryOutlineButton("世界书激活追踪", onClick = { showWorldInfoTracer = true })
+                }
+            }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showIframeConsoleLog) {
+        IframeConsoleLogDialog(
+            coordinator = container.webViewHostCoordinator,
+            activeChatId = container.chatFacade.activeSession.value?.summary?.id,
+            onDismiss = { showIframeConsoleLog = false },
+        )
+    }
+    if (showWorldInfoTracer) {
+        WorldInfoTracerDialog(
+            snapshot = WorldInfoTraceStore.shared.latestFor(container.chatFacade.activeSession.value?.summary?.id?.value.orEmpty()),
+            onDismiss = { showWorldInfoTracer = false },
+        )
     }
 }
 
@@ -428,6 +457,8 @@ fun SettingsDeveloperScreen(
     var diagText by remember { mutableStateOf<String?>(null) }
     var scriptInput by remember { mutableStateOf("") }
     var scriptOutput by remember { mutableStateOf("") }
+    var showIframeConsoleLog by remember { mutableStateOf(false) }
+    var showWorldInfoTracer by remember { mutableStateOf(false) }
 
     var varKindIdx by remember { mutableStateOf(0) }
     var varTargetId by remember { mutableStateOf("") }
@@ -558,6 +589,14 @@ fun SettingsDeveloperScreen(
             }
 
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("工具箱快捷入口", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryOutlineButton("卡片运行日志", onClick = { showIframeConsoleLog = true })
+                    SecondaryOutlineButton("世界书激活追踪", onClick = { showWorldInfoTracer = true })
+                }
+            }
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 Text("斜杠命令调试台", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
                 Spacer(Modifier.height(6.dp))
                 EditorialTextField(scriptInput, { scriptInput = it }, label = "输入命令（可含前导 /）", placeholder = "/echo 你好", singleLine = false, minLines = 2, maxLines = 5)
@@ -620,9 +659,23 @@ fun SettingsDeveloperScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    if (showIframeConsoleLog) {
+        IframeConsoleLogDialog(
+            coordinator = container.webViewHostCoordinator,
+            activeChatId = activeSession?.summary?.id,
+            onDismiss = { showIframeConsoleLog = false },
+        )
+    }
+    if (showWorldInfoTracer) {
+        WorldInfoTracerDialog(
+            snapshot = WorldInfoTraceStore.shared.latestFor(activeSession?.summary?.id?.value.orEmpty()),
+            onDismiss = { showWorldInfoTracer = false },
+        )
+    }
 }
 
-/** User preferences for XiaobaiX State 2/3 checkpoints and AI variable updates, persisted in extension settings. */
+/** User preferences for XiaobaiX for XiaobaiX State 2/3 checkpoints and AI variable updates, persisted in extension settings. */
 data class XiaobaiUpdaterPrefs(
     val autoUpdateEnabled: Boolean = false,
     val showDiffBeforeApply: Boolean = true,

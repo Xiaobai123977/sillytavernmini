@@ -19,6 +19,45 @@ import java.util.IdentityHashMap
 
 fun interface TokenCounter { fun count(text: String): Int }
 
+/** Origin of a segment in the assembled prompt, for human-readable source attribution. */
+enum class PromptSourceKind(val labelZh: String) {
+    PRESET("预设条目"),
+    WORLDBOOK("世界书条目"),
+    MEMORY("记忆"),
+    INJECTION("动态注入"),
+    AUTHORS_NOTE("作者注释"),
+    CHARACTER("角色设定"),
+    PERSONA("用户人设"),
+    HISTORY("对话历史"),
+    SYSTEM("系统"),
+    UNKNOWN("其他"),
+}
+
+data class PromptSegmentSource(
+    val index: Int,
+    val role: String,
+    val sourceKind: PromptSourceKind,
+    val sourceLabel: String,
+    val detail: String = "",
+    val tokens: Int = 0,
+)
+
+private fun PromptTokenCategory.toSourceKind(): PromptSourceKind = when (this) {
+    PromptTokenCategory.WORLD_INFO -> PromptSourceKind.WORLDBOOK
+    PromptTokenCategory.AUTHORS_NOTE -> PromptSourceKind.AUTHORS_NOTE
+    PromptTokenCategory.MEMORY -> PromptSourceKind.MEMORY
+    PromptTokenCategory.INJECT -> PromptSourceKind.INJECTION
+    PromptTokenCategory.CHARACTER_DESCRIPTION,
+    PromptTokenCategory.CHARACTER_PERSONALITY,
+    PromptTokenCategory.CHARACTER_SCENARIO,
+    PromptTokenCategory.EXAMPLES -> PromptSourceKind.CHARACTER
+    PromptTokenCategory.PERSONA -> PromptSourceKind.PERSONA
+    PromptTokenCategory.CHAT_HISTORY,
+    PromptTokenCategory.POST_HISTORY -> PromptSourceKind.HISTORY
+    PromptTokenCategory.SYSTEM_PROMPT -> PromptSourceKind.SYSTEM
+    else -> PromptSourceKind.UNKNOWN
+}
+
 data class PromptInputs(
     val values: Map<String, String> = emptyMap(),
     val chatHistory: List<PromptMessage> = emptyList(),
@@ -57,6 +96,7 @@ data class AssembledPrompt(
     val trimmedHistoryMessages: Int,
     val breakdown: ItemizedPromptBreakdown? = null,
     val postProcessingMode: PromptPostProcessingMode = PromptPostProcessingMode.NONE,
+    val segmentSources: List<PromptSegmentSource> = emptyList(),
 ) {
     fun toLlmMessages(): List<LlmMessage> = messages.map { message ->
         LlmMessage(message.role, if (message.content is JsonPrimitive && message.content.isString) message.content.content else message.content.toString(), message.name, message.attachments)
@@ -174,8 +214,8 @@ class PromptManager(
             if (injection.identifier.startsWith("stscriptInject:")) {
                 return PromptSectionInput(
                     id = injection.identifier,
-                    name = "Script Injection",
-                    category = PromptTokenCategory.OTHER,
+                    name = "动态注入",
+                    category = PromptTokenCategory.INJECT,
                     role = injection.role,
                     content = injection.content,
                     sourceType = "script_injection",
@@ -210,8 +250,8 @@ class PromptManager(
         }
         fun injectionSection(spec: PromptInjectionSpec): PromptSectionInput = PromptSectionInput(
             id = "stscriptInject:${spec.id}",
-            name = "Script Injection",
-            category = PromptTokenCategory.OTHER,
+            name = "动态注入",
+            category = PromptTokenCategory.INJECT,
             role = spec.role,
             content = spec.content,
             sourceType = "script_injection",
@@ -281,7 +321,7 @@ class PromptManager(
             if (injectionPosition(spec) == "chat") {
                 injections += OpenAiPrompt(
                     identifier = "stscriptInject:${spec.id}",
-                    name = "Script Injection",
+                    name = "动态注入",
                     role = spec.role,
                     content = spec.content,
                     systemPrompt = false,
@@ -371,6 +411,22 @@ class PromptManager(
             providerHint = providerKind,
             trimmedHistoryMessages = trimmedCount,
         )
+        val sectionTokensById = breakdown?.items?.associate { it.id to it.tokenCount }
+        val segmentSources = sections.mapIndexed { index, section ->
+            val kind = section.category.toSourceKind()
+            val label = when (kind) {
+                PromptSourceKind.WORLDBOOK, PromptSourceKind.AUTHORS_NOTE -> kind.labelZh
+                else -> section.name.ifBlank { kind.labelZh }
+            }
+            PromptSegmentSource(
+                index = index,
+                role = section.role,
+                sourceKind = kind,
+                sourceLabel = label,
+                detail = section.id,
+                tokens = sectionTokensById?.get(section.id) ?: effectiveCounter.count(section.content),
+            )
+        }
         val finalMessages = if (postProcessingMode == PromptPostProcessingMode.NONE) messages else PromptConverters.postProcessPrompt(messages, postProcessingMode, promptNames)
         return AssembledPrompt(
             messages = finalMessages,
@@ -379,6 +435,7 @@ class PromptManager(
             trimmedHistoryMessages = trimmedCount,
             breakdown = breakdown,
             postProcessingMode = postProcessingMode,
+            segmentSources = segmentSources,
         )
     }
 

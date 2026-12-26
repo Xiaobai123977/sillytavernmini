@@ -57,6 +57,8 @@ import com.stmini.core.engine.stscript.StscriptExecutor
 import com.stmini.core.engine.stscript.StscriptPromptInjection
 import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.engine.worldinfo.WorldInfoActivationRequest
+import com.stmini.core.engine.worldinfo.WorldInfoActivationTrace
+import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
 import com.stmini.core.engine.worldinfo.WorldInfoEngine
 import com.stmini.core.engine.worldinfo.WorldInfoEntry
 import com.stmini.core.engine.worldinfo.WorldInfoParser
@@ -128,6 +130,7 @@ class ChatFacadeImpl(
     private val eventSink: suspend (TavernEvent) -> Unit = {},
     private val swipeDeletionHook: suspend (SwipeDeletion) -> Unit = {},
     private val scheduledTaskHook: (suspend (ChatId, String, Int) -> Unit)? = null,
+    private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -154,6 +157,7 @@ class ChatFacadeImpl(
         val planResult: DomainResult<GenerationPlan>,
         val updatedChatMetadata: RawJsonDocument,
         val worldInfoEntryIds: List<String> = emptyList(),
+        val worldInfoTraces: List<WorldInfoActivationTrace> = emptyList(),
         val modelId: String = "",
     )
 
@@ -1573,11 +1577,20 @@ class ChatFacadeImpl(
         var updatedMetadata = withTimedState(snapshot.chatMetadata, wi.timedState)
         val existingEjsState = readMetadataValue(snapshot, ChatMetadataKeys.EJS_VARIABLES) != null
         if (ejsEvaluatedAny || existingEjsState) updatedMetadata = withEjsVariables(updatedMetadata, ejsContext.variables.snapshot())
+        traceStore.record(
+            chatId = snapshot.summary.id.value,
+            worldbookNames = worldInfo.activeIds.map { it.value },
+            trace = wi.traces.lastOrNull(),
+            traces = wi.traces,
+            promptSources = assembled.segmentSources,
+            totalTokens = assembled.tokenCount,
+        )
         return DomainResult.Ok(PromptBuild(
             assembled, worldInfo.activeIds, character, speaker,
             rawPreset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true,
             presetSampling, prefs, planResult, updatedMetadata,
             worldInfoEntryIds = wi.activated.map { it.uid },
+            worldInfoTraces = wi.traces,
             modelId = modelId,
         ))
     }
