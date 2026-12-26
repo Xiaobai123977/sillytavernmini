@@ -218,17 +218,12 @@
       "name": "batch4-p0-04-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: 233/233 owned_files, 0 unowned_files, 0 gaps after registering StscriptPromptInjectionStore.kt and StscriptUiBridge.kt in .cc-topology/leaves/core-engine-stscript.json."
+    },
+    {
+      "name": "batch4-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 4 coordinator final verification after merging all 3 workers + mounting StscriptInteractionHost(vm) in ChatScreen: 604/604 unit tests passed (core-model 26, core-storage 102, core-llm 67, core-engine 279, core-runtime 40, app 90), :app:assembleDebug passed (18.26 MB, 0 new deps), topology coverage 235/235 (0 gaps)."
     }
   ],
-  "passes": {
-    "core-engine/src/test/kotlin/com/stmini/core/engine/prompt/OpenAiPresetParserTest.kt": {
-      "note": "Known isolated-checkout fixture dependency: PromptManagerTest#real Default preset keeps jailbreak prompt after the chat history marker throws IllegalStateException at OpenAiPresetParserTest.kt:42 because sibling D:/STmini fixture folders are unavailable next to the temp checkout. Not caused by Batch 4 changes; OpenAiPresetParserTest and UpstreamPromptConvertersTest pass."
-    },
-    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt": {
-      "note": "Pre-existing fixture-path dependency in isolated checkout: parsesAllThreeCommunityFixturesWithoutDroppingEntries and mvuExtensionsOverridePositionAndNumericRoleUsesPromptRoleNames throw NoSuchElementException (WorldInfoEngineTest.kt:295/301) because docs_archive fixtures live under sibling D:/STmini. All other WorldInfo tests pass."
-    },
-    "app/src/main/kotlin/com/stmini/app/feature/chat/ChatScreen.kt": {
-      "note": "Owned by parallel Batch 4 Worker 3 and intentionally untouched per strict file boundary. StscriptInteractionHost(viewModel) is implemented in ChatDialogs.kt and ChatViewModel installs itself as StscriptUiHost into StscriptUiBroker.shared; ChatScreen only needs the reserved one-line call StscriptInteractionHost(vm) in its dialogs tree to display the native prompts."
-    }
-  }
+  "passes": {}
 }

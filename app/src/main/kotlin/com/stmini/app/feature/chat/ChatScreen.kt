@@ -937,6 +937,7 @@ fun ChatRoomScreen(
             }
         },
     )
+    StscriptInteractionHost(vm)
 }
 
 @Composable
