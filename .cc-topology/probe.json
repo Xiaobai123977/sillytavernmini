@@ -850,7 +850,42 @@
       "name": "batch10-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 10 (P3-01 + P3-02 + P3-03) coordinator final verification after merging all 3 parallel workers and wiring RecallCoordinator dynamic config providers + expanded rerank pool, StminiAppContainer persistent memory_advanced_config / OkHttpRerankClient / HeuristicMemoryQueryRewriter / ImageGen memorySummaryProvider / JvmEditorToolboxStore / BaiBaiPenService, MemoryCenterSection save+secret persistence, and ChatScreen BaiBaiImageDialogsHost + BaiBaiPenDialog + edit-time anchor relocation + FloorInlineSummaryBar: 929/929 unit tests passed (core-model 31, core-storage 128, core-llm 102, core-engine 422, core-runtime 103, app 143), :app:assembleDebug passed (20.45 MB, 0 new deps, core-model/core-runtime 0 Android/File/Path), topology coverage 295/295 (0 gaps)."
+    },
+    {
+      "name": "batch11-gradle-core-model-storage-runtime",
+      "status": "passed",
+      "note": "Batch 11 (P3-05): .\\gradlew.bat :core-model:test :core-storage:test :core-runtime:test --no-daemon -> BUILD SUCCESSFUL. New Batch11XiaobaiCreativeStoreTest 4/4 (persistence reload, act cap 50, corrupted-JSON fallback, ZipBackupService OVERWRITE/MERGE roundtrip of xiaobaix_creative_state) + Batch11XiaobaiCreativeEngineTest 18/18 (secondary API routing, context filtering/window/hidden/char budget, HTML/script/style/div/fence stripping, outline JSON + numbered-list parsing + overlay, Ena PLAN/CONFLICT/FORESHADOW/CHARACTER parsing, combined injection preview, chatId isolation, auto-consume)."
+    },
+    {
+      "name": "batch11-icu-regex-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon -> BUILD SUCCESSFUL. CreativeContextFilter uses pure linear scanning, zero regex."
+    },
+    {
+      "name": "batch11-gradle-app",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL (compileDebugKotlin + full testDebugUnitTest green after adding XiaobaiCreativeSection.kt, ResourcesScreen CREATIVE section, SettingsExtensionScreens summary card)."
+    },
+    {
+      "name": "batch11-purity-and-no-silo",
+      "status": "passed",
+      "note": "core-model XiaobaiCreativeModels.kt and core-runtime XiaobaiCreativeSuiteEngine.kt verified 0 Android imports and 0 java.io.File/java.nio.file.Path imports (only doc comments mention them). SecondaryTextApiBinding stores only connectionProfileId/poolEntryId references reusing ConnectionProfile/AiPoolEntry — zero duplicate API key inputs. gradle/libs.versions.toml and all build.gradle.kts untouched; 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch11-topology-leaves",
+      "status": "passed",
+      "note": "Registered 4 new batch11 leaf shards (core-model-xiaobaix-creative-batch11 -> core-model-runtime, core-storage-xiaobaix-creative-batch11 -> core-storage-repository, core-runtime-xiaobaix-creative-batch11 -> core-runtime-xiaobaix, app-xiaobaix-creative-batch11 -> app-feature-manage) with 2-space UTF-8 JSON; no existing leaf files modified."
     }
   ],
-  "passes": {}
+  "passes": {
+    "app-feature-resources-creative": {
+      "note": "Batch 11 (P3-05): ResourcesScreen 新增「剧情创作」分区（ResourceSection.CREATIVE），渲染 XiaobaiCreativeSection 并以最近会话为默认 chatId；未改动任何禁改共享文件。"
+    },
+    "app-feature-settings-extensions-creative": {
+      "note": "Batch 11 (P3-05): SettingsXiaobaiXScreen 顶部新增剧情创作套件摘要卡片（大纲/Ena 快照计数 + 资源页入口说明）。"
+    },
+    "batch11-flaky-tavern-generate-test": {
+      "note": "Batch5TavernGenerateApiTest.stopAllGeneration 在首次全量运行时出现 5s 超时抖动；单独重跑 BUILD SUCCESSFUL，与本批次改动无关（未触碰 tavernhelper 文件）。"
+    }
+  }
 }

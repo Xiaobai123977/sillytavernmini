@@ -1,0 +1,50 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-xiaobaix-creative-section",
+      "name": "XiaobaiCreativeSection",
+      "kind": "screen",
+      "summary": "剧情创作界面：副 API 预设、小白板大纲与 Ena 规划三子页",
+      "description": "XiaobaiCreativeSection 提供中文三子页 UI（副 API 预设绑定复用连接档案/池条目、大纲幕列表与 AI 生成、Ena 风格与上下文过滤控制）；XiaobaiCreativeHost 为协调者注入 service/llmInvoker 的轻量单例；XiaobaiCreativeDialog 供 ChatScreen 溢出菜单直接打开。",
+      "constraints": [
+        "零重复 API Key 输入：预设页仅引用既有连接档案与池条目 ID",
+        "注入预览卡片展示确切提示块（大纲块/Ena 块/合并）",
+        "宿主未注入 LLM 调用器时生成返回明确 AuthOrConfig 错误",
+        "LLM 生成按钮有 generating 状态防重入"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/XiaobaiCreativeSection.kt",
+          "symbols": [
+            "XiaobaiCreativeHost",
+            "XiaobaiCreativeSection",
+            "XiaobaiCreativeDialog",
+            "buildCreativeContext",
+            "buildCreativeContextFromHost"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-xiaobaix-creative-section",
+      "to": "app-di",
+      "label": "通过 container.blobStore 懒创建兜底服务",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-xiaobaix-creative-section",
+      "to": "core-runtime-xiaobaix",
+      "label": "调用 CreativeContextFilter 与套件服务",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-xiaobaix-creative-section",
+      "to": "app-shell",
+      "label": "使用主题令牌与通用 UI 组件",
+      "direction": "oneway"
+    }
+  ]
+}

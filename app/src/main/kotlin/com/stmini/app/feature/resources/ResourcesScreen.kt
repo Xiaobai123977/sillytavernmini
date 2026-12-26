@@ -57,6 +57,7 @@ private enum class ResourceSection(val groupTitle: String, val label: String, va
     QUICK_REPLIES("全局工具配置", "快捷回复", "快捷回复"),
     EXTENSIONS("全局工具配置", "扩展与脚本", "扩展"),
     DATA_BANK("核心角色与设定", "资料库", "资料库"),
+    CREATIVE("核心角色与设定", "剧情创作", "创作"),
 }
 
 @Composable
@@ -121,6 +122,14 @@ fun ResourcesScreen(
     var showResourcesTagManager by remember { mutableStateOf(false) }
     var showResourcesDataMaid by remember { mutableStateOf(false) }
     var showWbBulkEdit by remember { mutableStateOf(false) }
+    // Batch 11：剧情创作目标会话（默认取最近更新的会话，可在分区里切换）
+    val chatSessions by container.chatRepository.sessions.collectAsState()
+    var creativeChatId by remember { mutableStateOf("") }
+    LaunchedEffect(chatSessions) {
+        if (creativeChatId.isBlank() && chatSessions.isNotEmpty()) {
+            creativeChatId = chatSessions.sortedByDescending { it.updatedAtEpochMs }.first().id.value
+        }
+    }
     val filteredWorldbooks = remember(worldbooks, tagState, wbFilterTagId) {
         if (wbFilterTagId == null) worldbooks
         else {
@@ -534,6 +543,20 @@ fun ResourcesScreen(
                             onOpenXiaobaiXSettings = onOpenXiaobaiXSettings,
                             onMessage = ::notify,
                         )
+
+                        ResourceSection.CREATIVE -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                            Text(
+                                "小白X 剧情创作：副 API 预设、小白板大纲与 Ena 剧情规划。选择一个会话后在此编辑。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            XiaobaiCreativeSection(
+                                container = container,
+                                chatId = creativeChatId,
+                                onMessage = ::notify,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(24.dp))
                 }

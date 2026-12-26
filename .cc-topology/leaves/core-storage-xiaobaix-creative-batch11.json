@@ -1,0 +1,39 @@
+{
+  "parent": "core-storage-repository",
+  "nodes": [
+    {
+      "id": "core-storage-xiaobaix-creative-store",
+      "name": "Xiaobai Creative Store",
+      "kind": "class",
+      "summary": "剧情创作套件单键原子持久化仓储",
+      "description": "JvmXiaobaiCreativeStore 将 XiaobaiCreativeState 编码为单键 xiaobaix_creative_state 原子持久化于 RecoverableBlobStore，自动进入 ZipBackupService OVERWRITE/MERGE 备份；损坏 JSON 优雅回退空状态。",
+      "constraints": [
+        "每聊天幕数上限 50，聊天文档与 Ena 快照数上限 120（按时间淘汰最旧）",
+        "单键原子提交，绝不触碰核心状态键",
+        "解码失败回退默认空状态，绝不抛异常"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmXiaobaiCreativeStore.kt",
+          "symbols": [
+            "JvmXiaobaiCreativeStore"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-xiaobaix-creative-store",
+      "to": "core-storage-store",
+      "label": "RecoverableBlobStore 单键原子持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-xiaobaix-creative-store",
+      "to": "core-model-xiaobaix-creative",
+      "label": "实现 XiaobaiCreativeStorePort 并编解码状态",
+      "direction": "oneway"
+    }
+  ]
+}
