@@ -1,0 +1,105 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-baibai-tools-pen-dialog",
+      "name": "BaiBai Pen Dialog",
+      "kind": "screen",
+      "summary": "柏宝砚局部批注改写对话框与轻量宿主",
+      "description": "BaiBaiPenDialog 提供段落快选/起止选区、快捷批注 chips 与自定义指令、红删绿增 diff 预览、重试与一键应用替换；BaiBaiPenHost 供 ChatScreen 协调者挂载。",
+      "constraints": [
+        "运行中禁止取消对话框，防误关丢失生成结果",
+        "选区始终 coerce 在 0..fullText.length",
+        "应用替换只改选区，选区外文本逐字节保留",
+        "penService 由容器组装后传入，无独立密钥管理界面"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/BaiBaiPenDialog.kt",
+          "symbols": [
+            "BaiBaiPenHost",
+            "PendingPenRequest",
+            "BaiBaiPenDialog"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-baibai-tools-editor-widgets",
+      "name": "Editor Snapshot & Group Widgets",
+      "kind": "screen",
+      "summary": "编辑器分组折叠/指派、重排控件与快照备份回滚对话框",
+      "description": "EditorToolboxHost 惰性持有 JvmEditorToolboxStore（可注入共享实例）；EditorToolboxController 桥接存储与组合层；EditorGroupHeaderRow/EditorReorderControls/EditorGroupAssignDialog/EditorSnapshotDialog 提供分组折叠、重排、指派与快照回滚（回滚前自动备份）UI。",
+      "constraints": [
+        "回滚前自动创建 \"回滚前自动备份\" 快照，绝不静默丢数据",
+        "EditorToolboxHost 支持协调者注入共享实例",
+        "重排控件越界禁用，bounds 安全"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/EditorSnapshotAndGroupWidgets.kt",
+          "symbols": [
+            "EditorToolboxHost",
+            "EditorToolboxController",
+            "rememberEditorToolbox",
+            "EditorGroupHeaderRow",
+            "EditorReorderControls",
+            "EditorGroupAssignDialog",
+            "EditorSnapshotDialog",
+            "applyEditorMove"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/PresetEditorScreen.kt",
+          "symbols": [
+            "PresetEditorScreen"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/editors/RegexEditorScreen.kt",
+          "symbols": [
+            "RegexEditorScreen"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-baibai-tools-pen-dialog",
+      "to": "core-engine-tools-baibai-pen",
+      "label": "调用 BaiBaiPenService.rewrite 执行改写",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-baibai-tools-pen-dialog",
+      "to": "core-model-baibai-tools-models",
+      "label": "PenPresetInstruction/PenDiffSegment 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-baibai-tools-editor-widgets",
+      "to": "core-storage-repository-editor-toolbox",
+      "label": "JvmEditorToolboxStore 快照与分组持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-baibai-tools-editor-widgets",
+      "to": "core-engine-tools-editor-organization",
+      "label": "EditorOrganizationHelpers 分组与重排",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-baibai-tools-editor-widgets",
+      "to": "app-feature-manage-preset-editor",
+      "label": "PresetEditorScreen 集成快照与分组",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-baibai-tools-editor-widgets",
+      "to": "app-feature-manage-regex-editor",
+      "label": "RegexEditorScreen 集成快照",
+      "direction": "oneway"
+    }
+  ]
+}

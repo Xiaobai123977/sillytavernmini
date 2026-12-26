@@ -1,0 +1,45 @@
+{
+  "parent": "core-model-assets",
+  "nodes": [
+    {
+      "id": "core-model-baibai-tools-models",
+      "name": "BaiBai Tools Domain Models",
+      "kind": "component",
+      "summary": "柏宝砚局部批注改写与编辑器快照/分组/自定义指令领域模型",
+      "description": "BaiBaiToolsModels.kt 定义柏宝砚（BaiBai Pen）选区/指令/改写请求/差分段/改写结果模型，以及编辑器快照作用域、快照条目、分组状态与工具箱整体状态容器和 EditorToolboxStorePort 端口。",
+      "constraints": [
+        "PenSelectionRange 为半开区间 [startIndex, endIndex)，isValidFor 校验 0 <= start < end <= length",
+        "PenRewriteRequest 要求 chatId/messageId 非空且 contextRadiusChars > 0",
+        "PenDiffSegment 按 UNCHANGED+REMOVED 拼接还原原文，UNCHANGED+ADDED 拼接还原改写文",
+        "EditorToolboxState 集合冻结为不可变并按 id/targetKey 去重",
+        "EditorToolboxStorePort 为纯 JVM 端口接口，无 Android/File 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/BaiBaiToolsModels.kt",
+          "symbols": [
+            "PenSelectionRange",
+            "PenPresetInstruction",
+            "PenRewriteRequest",
+            "PenDiffKind",
+            "PenDiffSegment",
+            "PenRewriteResult",
+            "EditorSnapshotScope",
+            "EditorSnapshotEntry",
+            "EditorGroupState",
+            "EditorToolboxState",
+            "EditorToolboxStorePort"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-baibai-tools-models",
+      "to": "core-model-contracts",
+      "label": "DomainResult 与冻结集合工具",
+      "direction": "oneway"
+    }
+  ]
+}

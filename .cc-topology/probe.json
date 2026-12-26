@@ -287,6 +287,30 @@
     "app-feature-manage-databank-section": {
       "status": "probed",
       "note": "Batch 9C (P2-07b): DataBankSection.kt (DataBankHost @Volatile, scope filter chips, SAF import, manual text dialog, doc cards with enable switch/preview/delete, compact recall config, live query test) + ResourcesScreen DATA_BANK tab; verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-model-baibai-tools-models": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): BaiBai Pen selection/instruction/request/diff/result models + EditorSnapshot/GroupState/ToolboxState/StorePort verified via :core-model:test BUILD SUCCESSFUL."
+    },
+    "core-storage-repository-editor-toolbox": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): JvmEditorToolboxStore single-key atomic persistence, 20-snapshot cap eviction, group collapse, pen preset CRUD, ZipBackupService OVERWRITE/MERGE roundtrip verified via Batch10EditorToolboxStoreTest (5/5) in :core-storage:test."
+    },
+    "core-engine-tools-baibai-pen": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): lossless exact-span replacement, fence/quote/rewrite-tag sanitization, diff reconstruction, invalid bounds rejection, executor error propagation verified via Batch10BaiBaiPenAndOrganizationTest (13/13) + AndroidIcuRegexGuardTest in :core-engine:test."
+    },
+    "core-engine-tools-editor-organization": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): group inference (override/bracket/slash/default), deterministic grouped buckets with collapse, bounds-safe moveItem family, snapshot payload validation verified via Batch10BaiBaiPenAndOrganizationTest."
+    },
+    "app-baibai-tools-pen-dialog": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): BaiBaiPenDialog + BaiBaiPenHost compile cleanly via :app:compileDebugKotlin (BUILD SUCCESSFUL); runtime mount reserved for coordinator ChatScreen wiring."
+    },
+    "app-baibai-tools-editor-widgets": {
+      "status": "probed",
+      "note": "Batch 10 (P3-03): EditorToolboxHost/Controller + group headers, reorder controls, group assign dialog, snapshot backup/rollback (auto pre-rollback snapshot) integrated into PresetEditorScreen & RegexEditorScreen; verified via :app:testDebugUnitTest + :app:compileDebugKotlin."
     }
   },
   "checks": [
@@ -714,7 +738,52 @@
       "name": "batch9-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 9 (P2-06 + P2-07a + P2-07b) coordinator final verification after merging all 3 parallel workers and wiring ExpressionSpriteStore/AndroidBgmAmbientPlayer/TavernAudioHostPort/slash audio/ConnectionProfileService/DataBankService/ChatFacadeImpl dataBankInjectionHook/ChatScreen sprite & audio overlays/Data Maid reference protection: 867/867 unit tests passed (core-model 30, core-storage 123, core-llm 89, core-engine 381, core-runtime 103, app 141), :app:assembleDebug passed (20.53 MB, 0 new deps), topology coverage 283/283 (0 gaps). P2 100% closed (8/8)."
+    },
+    {
+      "name": "batch10-gradle-core-model-storage",
+      "status": "passed",
+      "note": "./gradlew.bat :core-model:test :core-storage:test --no-daemon -> BUILD SUCCESSFUL (incl. Batch10EditorToolboxStoreTest 5/5)."
+    },
+    {
+      "name": "batch10-gradle-core-engine-tools",
+      "status": "passed",
+      "note": "./gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.tools.*\" --tests \"...AndroidIcuRegexGuardTest\" --no-daemon -> BUILD SUCCESSFUL (15 tests, 0 failed)."
+    },
+    {
+      "name": "batch10-gradle-app",
+      "status": "passed",
+      "note": "./gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL."
+    },
+    {
+      "name": "batch10-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files=289, unowned_files=0, gaps=0."
     }
   ],
-  "passes": {}
+  "passes": {
+    "core-model/src/main/kotlin/com/stmini/core/model/BaiBaiToolsModels.kt": {
+      "note": ":core-model:test passed (BUILD SUCCESSFUL). Pure JVM, no Android/File imports."
+    },
+    "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmEditorToolboxStore.kt": {
+      "note": ":core-storage:test passed incl. Batch10EditorToolboxStoreTest (atomic reload, 20-cap eviction, collapse toggle, ZipBackupService OVERWRITE/MERGE roundtrip, pen preset CRUD)."
+    },
+    "core-engine/src/main/kotlin/com/stmini/core/engine/tools/BaiBaiPenService.kt": {
+      "note": ":core-engine:test --tests com.stmini.core.engine.tools.* passed; exact-span lossless replacement, sanitization, diff, bounds, errors covered."
+    },
+    "core-engine/src/main/kotlin/com/stmini/core/engine/tools/EditorOrganizationHelpers.kt": {
+      "note": ":core-engine:test passed; grouping inference, collapse buckets, safe reorder, snapshot validation covered. No regex literals (ICU4C safe)."
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/chat/BaiBaiPenDialog.kt": {
+      "note": ":app:compileDebugKotlin + :app:testDebugUnitTest passed. Not mounted in ChatScreen (forbidden file) - BaiBaiPenHost provided for coordinator wiring."
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/editors/EditorSnapshotAndGroupWidgets.kt": {
+      "note": ":app compile+tests passed; widgets used by both editor screens; EditorToolboxHost allows post-merge container injection."
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/editors/PresetEditorScreen.kt": {
+      "note": "Exclusive file upgraded: group collapse headers, reorder controls, group assignment, snapshot toolbar+dialog with rollback auto-backup. Verified via :app:compileDebugKotlin."
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/editors/RegexEditorScreen.kt": {
+      "note": "Exclusive file upgraded: snapshot toolbar+dialog with rollback auto-backup. Verified via :app:compileDebugKotlin."
+    }
+  }
 }

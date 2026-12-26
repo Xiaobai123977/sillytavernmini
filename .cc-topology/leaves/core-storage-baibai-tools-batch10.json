@@ -1,0 +1,52 @@
+{
+  "parent": "core-storage-repository",
+  "nodes": [
+    {
+      "id": "core-storage-repository-editor-toolbox",
+      "name": "Editor Toolbox Store",
+      "kind": "class",
+      "summary": "编辑器工具箱原子持久化仓储：快照、分组状态与柏宝砚自定义指令",
+      "description": "JvmEditorToolboxStore 将 EditorToolboxState 序列化为单键 editor_toolbox_state 原子写入 RecoverableBlobStore，自动进入 ZipBackupService 整库备份/恢复；每目标快照上限 20 条，超出淘汰最旧。",
+      "constraints": [
+        "状态持久化为 RecoverableBlobStore 单键 editor_toolbox_state 原子提交",
+        "MAX_SNAPSHOTS_PER_TARGET = 20，超出时淘汰最旧快照",
+        "快照/分组/自定义指令 CRUD 均经 synchronized(mutex) 读-改-写",
+        "ZipBackupService OVERWRITE/MERGE 恢复自动覆盖/保留该键"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmEditorToolboxStore.kt",
+          "symbols": [
+            "JvmEditorToolboxStore",
+            "JvmEditorToolboxStore.saveSnapshot",
+            "JvmEditorToolboxStore.listSnapshots",
+            "JvmEditorToolboxStore.deleteSnapshot",
+            "JvmEditorToolboxStore.getGroupState",
+            "JvmEditorToolboxStore.saveGroupState",
+            "JvmEditorToolboxStore.savePenPreset"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-repository-editor-toolbox",
+      "to": "core-storage-store",
+      "label": "RecoverableBlobStore 单键原子持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-editor-toolbox",
+      "to": "core-model-baibai-tools-models",
+      "label": "EditorToolboxState/EditorSnapshotEntry 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-editor-toolbox",
+      "to": "core-model-contracts",
+      "label": "EditorToolboxStorePort 端口实现",
+      "direction": "oneway"
+    }
+  ]
+}

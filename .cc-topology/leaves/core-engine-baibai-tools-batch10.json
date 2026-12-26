@@ -1,0 +1,79 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-tools-baibai-pen",
+      "name": "BaiBai Pen Service",
+      "kind": "service",
+      "summary": "柏宝砚 AI 局部批注改写引擎：有界上下文提示词、输出净化、无损替换与行级 diff",
+      "description": "BaiBaiPenService 以 executor lambda（生产由 ModelConfigResolver + LlmClient 组装，复用统一模型池）执行选区改写；applyReplacement 保证选区外字符逐字节保留；sanitizeRewriteOutput 剥离围栏/引号/rewrite 标签；computeDiff 为前缀后缀收缩+有界行级 LCS。",
+      "constraints": [
+        "选区越界与空指令返回 DomainError.Validation，不抛异常",
+        "applyReplacement 保证 [startIndex, endIndex) 之外逐字节保留",
+        "LCS 行数乘积超 1,000,000 时退化为整块替换防 OOM",
+        "CancellationException 原样重抛，协程取消语义正确",
+        "复用 LlmClient/ModelConfigResolver，无独立密钥管理"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tools/BaiBaiPenService.kt",
+          "symbols": [
+            "BaiBaiPenService",
+            "BaiBaiPenService.rewrite",
+            "BaiBaiPenService.applyReplacement",
+            "BaiBaiPenService.sanitizeRewriteOutput",
+            "BaiBaiPenService.computeDiff"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-tools-editor-organization",
+      "name": "Editor Organization Helpers",
+      "kind": "component",
+      "summary": "编辑器整理纯函数：分组推断、分组桶、安全重排与快照校验",
+      "description": "EditorOrganizationHelpers 提供分组名推断（显式覆盖/【分组】[分组]前缀/分组/斜杠/默认分组）、确定性有序分组桶、bounds 安全的 moveItem/moveItemUp/Down/ToTop/ToBottom，以及 createSnapshotEntry 与 validateSnapshotPayload 括号配平校验。",
+      "constraints": [
+        "所有函数为纯函数，输入不可变列表返回新列表",
+        "moveItem 系列越界时原样返回，绝不上抛",
+        "validateSnapshotPayload 为基本括号配平校验，字符串内括号不计",
+        "不使用正则（ICU4C 兼容）"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tools/EditorOrganizationHelpers.kt",
+          "symbols": [
+            "EditorOrganizationHelpers",
+            "EditorOrganizationHelpers.inferGroupName",
+            "EditorOrganizationHelpers.groupItems",
+            "EditorOrganizationHelpers.moveItem",
+            "EditorOrganizationHelpers.moveItemUp",
+            "EditorOrganizationHelpers.moveItemToTop",
+            "EditorOrganizationHelpers.createSnapshotEntry",
+            "EditorOrganizationHelpers.validateSnapshotPayload"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-tools-baibai-pen",
+      "to": "core-model-baibai-tools-models",
+      "label": "PenRewriteRequest/PenRewriteResult/PenDiffSegment 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-tools-baibai-pen",
+      "to": "core-model-contracts",
+      "label": "LlmRequest/LlmClient/ModelConfigResolver/DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-tools-editor-organization",
+      "to": "core-model-baibai-tools-models",
+      "label": "EditorGroupState/EditorSnapshotEntry 模型",
+      "direction": "oneway"
+    }
+  ]
+}
