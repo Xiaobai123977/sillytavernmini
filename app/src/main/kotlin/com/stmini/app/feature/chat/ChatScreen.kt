@@ -259,6 +259,9 @@ fun ChatRoomScreen(
     var showingTranslations by remember(chatId) { mutableStateOf<Set<MessageId>>(emptySet()) }
     var translatingIds by remember(chatId) { mutableStateOf<Set<MessageId>>(emptySet()) }
     val appearanceConfig by container.appearanceStore.config.collectAsState()
+    val expressionConfig by container.expressionSpriteStore.config.collectAsState()
+    val audioPlayerState by container.bgmAmbientPlayer.state.collectAsState()
+    var spriteExpanded by remember(chatId) { mutableStateOf(false) }
     var composerCursor by remember(chatId) { mutableStateOf(input.length) }
     var externalCursorOffset by remember(chatId) { mutableStateOf<Int?>(null) }
     var autocompleteSuggestions by remember(chatId) { mutableStateOf<List<ChatAutocompleteSuggestion>>(emptyList()) }
@@ -946,6 +949,67 @@ fun ChatRoomScreen(
                 )
             }
 
+            if (audioPlayerState.bgm.playlist.isNotEmpty() || audioPlayerState.bgm.playing ||
+                audioPlayerState.ambient.playlist.isNotEmpty() || audioPlayerState.ambient.playing
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    ChatAudioMiniBar(
+                        state = audioPlayerState,
+                        onToggleBgm = {
+                            if (audioPlayerState.bgm.playing) container.bgmAmbientPlayer.pause(com.stmini.core.model.AudioChannelKind.BGM)
+                            else container.bgmAmbientPlayer.play(com.stmini.core.model.AudioChannelKind.BGM)
+                        },
+                        onToggleAmbient = {
+                            if (audioPlayerState.ambient.playing) container.bgmAmbientPlayer.pause(com.stmini.core.model.AudioChannelKind.AMBIENT)
+                            else container.bgmAmbientPlayer.play(com.stmini.core.model.AudioChannelKind.AMBIENT)
+                        },
+                        onOpenPlayer = { xiaobaiToolsDialog = XiaobaiToolsDialog.AUDIO_PREVIEW },
+                    )
+                }
+            }
+
+            val spriteCharId = activeCharacter?.id?.value ?: avatarOwner?.id?.value
+            val latestAssistantText = remember(routeChat?.messages) {
+                routeChat?.messages?.lastOrNull { !it.role.equals("user", ignoreCase = true) }?.text.orEmpty()
+            }
+            val resolvedSpriteBinding = remember(expressionConfig, spriteCharId, latestAssistantText) {
+                if (spriteCharId.isNullOrBlank() || expressionConfig.displayMode == com.stmini.core.model.ExpressionDisplayMode.OFF) {
+                    null
+                } else {
+                    val available = expressionConfig.spritesByCharacter[spriteCharId]?.keys.orEmpty()
+                    val emotion = if (expressionConfig.autoDetectFromReply && latestAssistantText.isNotBlank()) {
+                        com.stmini.core.engine.expression.ExpressionClassifier.detectEmotion(
+                            replyText = latestAssistantText,
+                            availableEmotions = available,
+                            fallback = expressionConfig.defaultEmotion,
+                        )
+                    } else expressionConfig.defaultEmotion
+                    container.expressionSpriteStore.resolveSprite(spriteCharId, emotion)
+                }
+            }
+            val resolvedSpriteBytes = remember(resolvedSpriteBinding?.blobKey) {
+                resolvedSpriteBinding?.let { container.expressionSpriteStore.readSpriteBytes(it.blobKey) }
+            }
+            if (resolvedSpriteBinding != null && resolvedSpriteBytes != null) {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    contentAlignment = if (expressionConfig.displayMode == com.stmini.core.model.ExpressionDisplayMode.FLOATING) Alignment.CenterEnd else Alignment.Center,
+                ) {
+                    ChatExpressionSpriteOverlay(
+                        spriteBytes = resolvedSpriteBytes,
+                        characterName = activeCharacter?.name ?: avatarOwner?.name.orEmpty(),
+                        emotionLabel = com.stmini.core.model.ExpressionCatalog.labelsZh[resolvedSpriteBinding.emotion] ?: resolvedSpriteBinding.emotion,
+                        displayMode = expressionConfig.displayMode,
+                        heightDp = expressionConfig.spriteHeightDp,
+                        expanded = spriteExpanded,
+                        onToggleExpanded = { spriteExpanded = !spriteExpanded },
+                    )
+                }
+            }
+
             if (activeGroup != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1402,6 +1466,7 @@ fun ChatRoomScreen(
         },
         onDismiss = { xiaobaiToolsDialog = null },
         onBanner = { msg, err -> bannerText = msg; bannerError = err },
+        audioPlayer = container.bgmAmbientPlayer,
     )
     StscriptInteractionHost(vm)
     if (showBackgroundPicker) {

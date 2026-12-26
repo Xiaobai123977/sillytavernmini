@@ -158,6 +158,49 @@ class StminiAppContainer(
     val tagStore: com.stmini.core.model.TagStorePort = com.stmini.core.storage.repository.JvmTagAndDataMaidStore(blobStore)
     val appearanceStore: com.stmini.app.platform.AppearanceAndThemeStore =
         com.stmini.app.platform.AppearanceAndThemeStore(blobStore, clock)
+    val expressionSpriteStore: com.stmini.app.platform.ExpressionSpriteStore =
+        com.stmini.app.platform.ExpressionSpriteStore(blobStore, clock)
+    val bgmAmbientPlayer: com.stmini.app.platform.AndroidBgmAmbientPlayer =
+        com.stmini.app.platform.AndroidBgmAmbientPlayer(blobStore, platformContext, clock = clock)
+    val connectionProfileService: com.stmini.core.engine.facade.ConnectionProfileService =
+        com.stmini.core.engine.facade.ConnectionProfileService(
+            store = object : com.stmini.core.model.ConnectionProfileStorePort {
+                override suspend fun read(): String? = runCatching { blobStore.read("connection_profiles_state")?.decodeToString() }.getOrNull()
+                override suspend fun write(json: String) { runCatching { blobStore.put("connection_profiles_state", json.toByteArray(Charsets.UTF_8)) } }
+            },
+            clock = { clock.nowEpochMs() },
+        ).also { svc ->
+            com.stmini.core.engine.facade.ConnectionProfileHost.service = svc
+            com.stmini.core.engine.facade.ConnectionProfileHost.currentSetupProvider = {
+                val topEntry = aiConfigRepository.poolEntries.value.firstOrNull { it.enabled }
+                com.stmini.core.model.ConnectionProfile(
+                    id = "snapshot",
+                    name = "当前配置",
+                    providerId = topEntry?.providerId?.value,
+                    poolEntryId = topEntry?.id?.value,
+                    modelId = topEntry?.modelId,
+                    presetId = settingsRepository.activePresetId.value?.value,
+                    temperature = _chatGenPreferences.value.defaultTemperature,
+                    maxOutputTokens = _chatGenPreferences.value.defaultMaxResponseTokens,
+                    streamEnabled = _chatGenPreferences.value.streamEnabled,
+                    updatedAtEpochMs = clock.nowEpochMs(),
+                )
+            }
+            catalogScope.launch { runCatching { svc.restore() } }
+        }
+    val dataBankStore: com.stmini.core.storage.databank.JvmDataBankStore =
+        com.stmini.core.storage.databank.JvmDataBankStore(blobStore, clock)
+    val dataBankService: com.stmini.core.engine.databank.DataBankService =
+        com.stmini.core.engine.databank.DataBankService(
+            store = dataBankStore,
+            documentExtractor = com.stmini.core.storage.media.JvmOfficeDocumentExtractor(),
+            embeddingClient = embeddingClient,
+            embeddingIdentityProvider = ::embeddingIdentity,
+            clock = { clock.nowEpochMs() },
+        ).also { svc ->
+            com.stmini.app.feature.resources.DataBankHost.service = svc
+            catalogScope.launch { runCatching { svc.restore() } }
+        }
     val translateAndCaptionClient: com.stmini.core.llm.OkHttpTranslateAndCaptionClient =
         com.stmini.core.llm.OkHttpTranslateAndCaptionClient(
             llmDelegate = { systemPrompt, userPrompt ->
@@ -245,7 +288,9 @@ class StminiAppContainer(
         },
         extraReferencedKeysProvider = {
             _displayPreferences.value.importedFonts.map { font -> "$CUSTOM_FONT_BLOB_PREFIX${font.id}" } +
-                appearanceStore.referencedBackgroundKeys()
+                appearanceStore.referencedBackgroundKeys() +
+                expressionSpriteStore.referencedBlobKeys() +
+                bgmAmbientPlayer.referencedBlobKeys()
         },
     )
     val tagAndDataMaidService: com.stmini.core.engine.facade.TagAndDataMaidService =
@@ -310,6 +355,9 @@ class StminiAppContainer(
                 is DomainResult.Ok -> captioned.value
                 is DomainResult.Err -> null
             }
+        },
+        dataBankInjectionHook = { queryText, characterId, chatId ->
+            dataBankService.buildPromptInjection(queryText, characterId, chatId)
         })
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
@@ -345,6 +393,35 @@ class StminiAppContainer(
         TavernRuntimeApiService(
             injections = tavernPromptInjectionSink,
             macroResolver = TavernMacroResolver { text, _ -> resolveTavernHostMacros(text) },
+            audioHost = TavernAudioHostPort { audioState ->
+                val channel = if (audioState.type.equals("ambient", ignoreCase = true)) {
+                    com.stmini.core.model.AudioChannelKind.AMBIENT
+                } else {
+                    com.stmini.core.model.AudioChannelKind.BGM
+                }
+                val tracks = audioState.playlist.mapIndexed { idx, item ->
+                    com.stmini.core.model.AudioTrackItem(
+                        id = "th_${channel.name.lowercase()}_$idx",
+                        title = item.title.ifBlank { item.url.substringAfterLast('/').ifBlank { "音轨 ${idx + 1}" } },
+                        sourceUrl = item.url,
+                        channel = channel,
+                    )
+                }
+                if (tracks.isNotEmpty()) {
+                    bgmAmbientPlayer.setPlaylist(channel, tracks)
+                }
+                bgmAmbientPlayer.setVolume(channel, (audioState.settings.volume / 100f).coerceIn(0f, 1f))
+                bgmAmbientPlayer.setMuted(channel, audioState.settings.muted)
+                val repeatMode = when (audioState.settings.mode.lowercase()) {
+                    "single", "one", "loop_one" -> com.stmini.core.model.AudioRepeatMode.LOOP_ONE
+                    "random", "shuffle" -> com.stmini.core.model.AudioRepeatMode.SHUFFLE
+                    "once", "none" -> com.stmini.core.model.AudioRepeatMode.ONCE
+                    else -> com.stmini.core.model.AudioRepeatMode.LOOP_LIST
+                }
+                bgmAmbientPlayer.setRepeatMode(channel, repeatMode)
+                if (audioState.playing && tracks.isNotEmpty()) bgmAmbientPlayer.play(channel)
+                else if (!audioState.playing) bgmAmbientPlayer.pause(channel)
+            },
             rawImport = tavernRawImportPort,
             lastGenerationIdProvider = { tavernGenerateApiService.lastGenerationId },
         )
@@ -626,6 +703,8 @@ class StminiAppContainer(
             xiaobaiState3Engine = xiaobaiState3Engine,
             xiaobaiVariableUpdater = xiaobaiVariableUpdater,
             vareventEngine = vareventEngine,
+            connectionProfileService = connectionProfileService,
+            audioPlayer = bgmAmbientPlayer,
         )
     }
     val stscriptExecutor: StscriptExecutor by lazy { StscriptExecutor(scopedVariableRepository, hostBridge = appStscriptHostBridge) }
@@ -719,7 +798,14 @@ class StminiAppContainer(
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
             (tagStore as? com.stmini.core.storage.repository.JvmTagAndDataMaidStore)?.reloadFromStore()
             appearanceStore.reload()
-            catalogScope.launch { runCatching { translateAndCaptionService.restore() } }
+            expressionSpriteStore.reload()
+            bgmAmbientPlayer.reload()
+            dataBankStore.reloadFromStore()
+            catalogScope.launch {
+                runCatching { translateAndCaptionService.restore() }
+                runCatching { connectionProfileService.restore() }
+                runCatching { dataBankService.restore() }
+            }
             _embeddingSelection.value = loadEmbeddingSelection()
             _chatGenPreferences.value = AppPrefsCodec.decodeChatGen(chatGenPrefsFile.read())
             _displayPreferences.value = AppPrefsCodec.decodeDisplay(displayPrefsFile.read())
@@ -749,7 +835,7 @@ class StminiAppContainer(
         catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_restore_failed", failure.message ?: "Backup restore failed")) }
     }
 
-    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); runCatching { completionChimePlayer.release() }; speechOutput.release(); speechInput?.release() }
+    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); runCatching { completionChimePlayer.release() }; runCatching { bgmAmbientPlayer.release() }; speechOutput.release(); speechInput?.release() }
 
     fun saveEmbeddingSelection(providerId: String?, modelId: String?) {
         val next = EmbeddingSelection(providerId?.trim().orEmpty(), modelId?.trim().orEmpty())

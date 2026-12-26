@@ -132,6 +132,7 @@ class ChatFacadeImpl(
     private val scheduledTaskHook: (suspend (ChatId, String, Int) -> Unit)? = null,
     private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
     private val imageCaptionHook: (suspend (attachmentId: String, mimeType: String, modelSupportsVision: Boolean) -> String?)? = null,
+    private val dataBankInjectionHook: (suspend (queryText: String, characterId: String?, chatId: String?) -> String?)? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -1732,8 +1733,15 @@ class ChatFacadeImpl(
             PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = parts)
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
+        val dataBankQuery = draft.ifBlank { snapshot.messages.lastOrNull { it.role.equals("user", true) }?.text.orEmpty() }
+        val dataBankHook = dataBankInjectionHook
+        val dataBankBlock = if (dataBankHook != null && dataBankQuery.isNotBlank()) {
+            runCatching { dataBankHook.invoke(dataBankQuery, characterId?.value, snapshot.summary.id.value) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        } else null
+        val afterCharWithDataBank = wi.buckets.afterChar.map(macro) + listOfNotNull(dataBankBlock)
         val inputs = PromptInputs(
-            values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "",
+            values, history, wi.buckets.beforeChar.map(macro), afterCharWithDataBank, authorNote = "",
             authorNoteConfig = activeNote,
             worldInfoDepth = wi.buckets.atDepth.flatMap { bucket -> bucket.contents.map { PromptDepthInjection(bucket.depth, bucket.role, macro(it)) } },
             worldInfoAnBefore = wi.buckets.beforeAn.map(macro), worldInfoAnAfter = wi.buckets.afterAn.map(macro),

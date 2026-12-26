@@ -300,6 +300,7 @@ fun StminiNavGraph(container: StminiAppContainer) {
                     onOpenEmbeddedWorldbook = { cid -> navController.navigate("editor/character/${encodeArg(cid.value)}/worldbook") },
                     onOpenEmbeddedRegex = { cid -> navController.navigate("editor/character/${encodeArg(cid.value)}/regex") },
                     onStartNewChat = ::openChat,
+                    expressionStore = container.expressionSpriteStore,
                 )
             }
             composable(

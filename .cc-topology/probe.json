@@ -709,6 +709,11 @@
       "name": "batch9c-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files 273, owned_files 273, unowned_files 0, gaps 0 after registering 4 new databank leaves (core-model-databank, core-storage-databank, core-engine-databank, app-databank-batch9)."
+    },
+    {
+      "name": "batch9-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 9 (P2-06 + P2-07a + P2-07b) coordinator final verification after merging all 3 parallel workers and wiring ExpressionSpriteStore/AndroidBgmAmbientPlayer/TavernAudioHostPort/slash audio/ConnectionProfileService/DataBankService/ChatFacadeImpl dataBankInjectionHook/ChatScreen sprite & audio overlays/Data Maid reference protection: 867/867 unit tests passed (core-model 30, core-storage 123, core-llm 89, core-engine 381, core-runtime 103, app 141), :app:assembleDebug passed (20.53 MB, 0 new deps), topology coverage 283/283 (0 gaps). P2 100% closed (8/8)."
     }
   ],
   "passes": {}

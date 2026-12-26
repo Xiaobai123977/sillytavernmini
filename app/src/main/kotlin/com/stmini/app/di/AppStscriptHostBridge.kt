@@ -65,6 +65,7 @@ class AppStscriptHostBridge(
     private val vareventEngine: VareventEngine = VareventEngine(),
     private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
     private val connectionProfileService: ConnectionProfileService? = null,
+    private val audioPlayer: com.stmini.app.platform.AndroidBgmAmbientPlayer? = null,
 ) : StscriptHostBridge {
     private val rerollSeeds = ConcurrentHashMap<String, Int>()
     private val resolvedState2: XiaobaiState2Engine by lazy { xiaobaiState2Engine ?: XiaobaiState2Engine(xiaobaiStateService) }
@@ -575,6 +576,15 @@ class AppStscriptHostBridge(
             "profile-get" -> handleProfileGet(args, named)
             "profile-create" -> handleProfileCreate(args, named, context)
             "profile-update" -> handleProfileUpdate(args, named, context)
+            "audio" -> {
+                val player = audioPlayer
+                    ?: return unsupported("audio")
+                val rawArgs = buildList {
+                    named.forEach { (k, v) -> add("$k=$v") }
+                    addAll(args)
+                }.joinToString(" ")
+                ok(player.executeSlashAudio(rawArgs))
+            }
             else -> {
                 @Suppress("UNUSED_VARIABLE") val boundFacades = listOf(extensions)
                 if (name in com.stmini.core.engine.stscript.StscriptCommandNames.browserUi) unsupported(name)
