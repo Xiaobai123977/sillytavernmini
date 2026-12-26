@@ -23,6 +23,8 @@ import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
 import com.stmini.core.runtime.xiaobaix.XiaobaiStateService
+import com.stmini.app.feature.resources.XiaobaiCreativeHost
+import com.stmini.core.model.XiaobaiCreativeState
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -268,6 +270,24 @@ fun SettingsXiaobaiXScreen(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Batch 11：小白X 剧情创作套件摘要与入口
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                val creativeState by XiaobaiCreativeHost.service?.state?.collectAsState()
+                    ?: remember { mutableStateOf<XiaobaiCreativeState?>(null) }
+                Text("剧情创作套件", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Text(
+                    "副 API 预设 · 小白板剧情大纲 · Ena 剧情规划器。大纲文档 ${creativeState?.outlinesByChat?.size ?: 0} 份，Ena 快照 ${creativeState?.enaPlansByChat?.size ?: 0} 份。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tertiary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "入口：资源页 →「剧情创作」分区（按聊天管理大纲与规划注入）。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondary,
+                )
+            }
+
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 EditorialSwitchRow(
                     title = "启用小白X 总开关",

@@ -1,0 +1,43 @@
+{
+  "parent": "core-runtime-xiaobaix",
+  "nodes": [
+    {
+      "id": "core-runtime-xiaobaix-creative-engine",
+      "name": "Xiaobai Creative Suite Engine",
+      "kind": "engine",
+      "summary": "剧情创作套件引擎：上下文过滤、绑定路由、大纲/规划解析与注入预览",
+      "description": "CreativeContextFilter 以线性扫描剥离 script/style/div/代码围栏并按楼层窗口与字符预算裁剪；XiaobaiCreativeSuiteEngine 提供副文本绑定路由、大纲/Ena 提示词构造与宽松解析、合并注入预览；XiaobaiCreativeSuiteService 提供 StateFlow 状态、CRUD、生成调用与每轮自动消费。",
+      "constraints": [
+        "上下文清洗不使用任何正则（ICU4C 安全线性扫描）",
+        "解析失败返回 Validation 错误或空列表，绝不抛异常",
+        "绑定路由仅复用既有 ConnectionProfile/AiPoolEntry 引用",
+        "buildCombinedInjectionPreview 是协调者接线 ChatFacadeImpl 的唯一入口",
+        "纯 JVM：0 Android import、0 File/Path 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/XiaobaiCreativeSuiteEngine.kt",
+          "symbols": [
+            "CreativeContextFilter",
+            "XiaobaiCreativeSuiteEngine",
+            "XiaobaiCreativeSuiteService"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-runtime-xiaobaix-creative-engine",
+      "to": "core-model-xiaobaix-creative",
+      "label": "消费剧情创作模型与端口",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-creative-engine",
+      "to": "core-storage-xiaobaix-creative-store",
+      "label": "持久化经由 XiaobaiCreativeStorePort",
+      "direction": "oneway"
+    }
+  ]
+}

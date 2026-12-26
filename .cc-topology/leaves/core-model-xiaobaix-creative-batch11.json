@@ -1,0 +1,52 @@
+{
+  "parent": "core-model-runtime",
+  "nodes": [
+    {
+      "id": "core-model-xiaobaix-creative",
+      "name": "Xiaobai Creative Suite Models",
+      "kind": "file",
+      "summary": "小白X 剧情创作套件模型：副文本 API 预设绑定、小白板大纲、Ena 规划器与注入预览",
+      "description": "XiaobaiCreativeModels.kt 定义 SecondaryTextApiPurpose/SecondaryTextApiBinding/SecondaryTextApiPresets（复用既有 ConnectionProfile/AiPoolEntry 引用）、StoryActStatus/StoryOutlineAct/StoryOutlineDocument、EnaPlannerStyle/EnaPlannerConfig/EnaPlanSnapshot、CreativeMessageExcerpt/CreativeInjectionPreview、XiaobaiCreativeState 与 XiaobaiCreativeStorePort。",
+      "constraints": [
+        "绑定仅保存引用 ID，绝不持有 API Key 明文（密钥由 SecretStore 管理）",
+        "StoryActStatus.fromWire 按 name/wire/中文标签宽松匹配并回退 PLANNED",
+        "纯 Kotlin：0 Android import、0 java.io.File / java.nio.file 依赖",
+        "XiaobaiCreativeStorePort 实现负责原子持久化与容量上限"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/XiaobaiCreativeModels.kt",
+          "symbols": [
+            "SecondaryTextApiPurpose",
+            "SecondaryTextApiBinding",
+            "SecondaryTextApiPresets",
+            "StoryActStatus",
+            "StoryOutlineAct",
+            "StoryOutlineDocument",
+            "EnaPlannerStyle",
+            "EnaPlannerConfig",
+            "EnaPlanSnapshot",
+            "CreativeMessageExcerpt",
+            "CreativeInjectionPreview",
+            "XiaobaiCreativeState",
+            "XiaobaiCreativeStorePort"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-xiaobaix-creative",
+      "to": "core-storage-repository",
+      "label": "JvmXiaobaiCreativeStore 实现 XiaobaiCreativeStorePort",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix",
+      "to": "core-model-xiaobaix-creative",
+      "label": "引擎与服务消费剧情创作模型",
+      "direction": "oneway"
+    }
+  ]
+}

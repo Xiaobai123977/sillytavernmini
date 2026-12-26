@@ -882,14 +882,32 @@
       "name": "batch11-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files=298, owned_files=298, unowned_files=0, gaps=0."
+    },
+    {
+      "name": "batch11-gradle-core-model-storage-runtime",
+      "status": "passed",
+      "note": "Batch 11 (P3-05): .\\gradlew.bat :core-model:test :core-storage:test :core-runtime:test --no-daemon -> BUILD SUCCESSFUL. New Batch11XiaobaiCreativeStoreTest 4/4 (persistence reload, act cap 50, corrupted-JSON fallback, ZipBackupService OVERWRITE/MERGE roundtrip of xiaobaix_creative_state) + Batch11XiaobaiCreativeEngineTest 18/18 (secondary API routing, context filtering/window/hidden/char budget, HTML/script/style/div/fence stripping, outline JSON + numbered-list parsing + overlay, Ena PLAN/CONFLICT/FORESHADOW/CHARACTER parsing, combined injection preview, chatId isolation, auto-consume)."
+    },
+    {
+      "name": "batch11-icu-regex-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon -> BUILD SUCCESSFUL. CreativeContextFilter uses pure linear scanning, zero regex."
+    },
+    {
+      "name": "batch11-gradle-app",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL (compileDebugKotlin + full testDebugUnitTest green after adding XiaobaiCreativeSection.kt, ResourcesScreen CREATIVE section, SettingsExtensionScreens summary card)."
+    },
+    {
+      "name": "batch11-purity-and-no-silo",
+      "status": "passed",
+      "note": "core-model XiaobaiCreativeModels.kt and core-runtime XiaobaiCreativeSuiteEngine.kt verified 0 Android imports and 0 java.io.File/java.nio.file.Path imports (only doc comments mention them). SecondaryTextApiBinding stores only connectionProfileId/poolEntryId references reusing ConnectionProfile/AiPoolEntry — zero duplicate API key inputs. gradle/libs.versions.toml and all build.gradle.kts untouched; 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch11-topology-leaves",
+      "status": "passed",
+      "note": "Registered 4 new batch11 leaf shards (core-model-xiaobaix-creative-batch11 -> core-model-runtime, core-storage-xiaobaix-creative-batch11 -> core-storage-repository, core-runtime-xiaobaix-creative-batch11 -> core-runtime-xiaobaix, app-xiaobaix-creative-batch11 -> app-feature-manage) with 2-space UTF-8 JSON; no existing leaf files modified."
     }
   ],
-  "passes": {
-    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt::parsesAllThreeCommunityFixturesWithoutDroppingEntries": {
-      "note": "Pre-existing isolated-checkout environment limitation: docs_archive/test_cards directory is absent (Test-Path docs_archive = False), so generateSequence(Path.of(\"\")).first { Files.exists(it.resolve(\"docs_archive/test_cards\")) } throws NoSuchElementException at WorldInfoEngineTest.kt:295. WorldInfoEngineTest.kt and docs_archive are untouched by Worker 11A; scoped Batch11 + ICU guard tests all pass."
-    },
-    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt::mvuExtensionsOverridePositionAndNumericRoleUsesPromptRoleNames": {
-      "note": "Pre-existing isolated-checkout environment limitation: docs_archive/test_cards directory is absent, causing first { Files.exists(.../docs_archive/test_cards) } to throw NoSuchElementException at WorldInfoEngineTest.kt:301. Unrelated to Batch 11A changes; WorldInfoEngineTest.kt unmodified."
-    }
-  }
+  "passes": {}
 }
