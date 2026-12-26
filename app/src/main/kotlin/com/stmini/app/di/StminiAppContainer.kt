@@ -248,6 +248,61 @@ class StminiAppContainer(
     }
     val baiBaiPenService: com.stmini.core.engine.tools.BaiBaiPenService =
         com.stmini.core.engine.tools.BaiBaiPenService(modelConfigResolver, llmClient)
+    val worldInfoRecommenderService: com.stmini.core.engine.worldinfo.WorldInfoRecommenderService =
+        com.stmini.core.engine.worldinfo.WorldInfoRecommenderService(modelConfigResolver, llmClient)
+    val xiaobaiCreativeStore: XiaobaiCreativeStorePort = JvmXiaobaiCreativeStore(blobStore)
+    val xiaobaiCreativeService: XiaobaiCreativeSuiteService = XiaobaiCreativeSuiteService(xiaobaiCreativeStore) { clock.nowEpochMs() }.also { svc ->
+        com.stmini.app.feature.resources.XiaobaiCreativeHost.install(
+            service = svc,
+            llmInvoker = { systemPrompt, userPrompt, binding ->
+                val resolvedSession = binding.poolEntryId?.takeIf { it.isNotBlank() }?.let { "creative:$it" } ?: "creative"
+                when (val planResult = modelConfigResolver.resolvePlan(PlanResolveRequest(sessionKey = resolvedSession))) {
+                    is DomainResult.Err -> planResult
+                    is DomainResult.Ok -> {
+                        val fullSystem = buildString {
+                            if (binding.customSystemPrefix.isNotBlank()) {
+                                append(binding.customSystemPrefix.trim())
+                                append("\n\n")
+                            }
+                            append(systemPrompt)
+                        }
+                        val req = LlmRequest.of(
+                            sessionKey = resolvedSession,
+                            messages = listOf(LlmMessage("system", fullSystem), LlmMessage("user", userPrompt)),
+                            samplingOverride = SamplingConfig.of(
+                                temperature = binding.temperature.coerceIn(0.0, 2.0),
+                                maxOutputTokens = binding.maxOutputTokens.coerceIn(64, 8192),
+                            ),
+                            stream = false,
+                        )
+                        val sb = StringBuilder()
+                        var err: DomainError? = null
+                        llmClient.stream(planResult.value, req).collect { ev ->
+                            when (ev) {
+                                is LlmStreamEvent.TextDelta -> sb.append(ev.text)
+                                is LlmStreamEvent.Failed -> err = ev.error
+                                else -> Unit
+                            }
+                        }
+                        val failure = err
+                        if (failure != null && sb.isEmpty()) DomainResult.Err(failure)
+                        else DomainResult.Ok(sb.toString())
+                    }
+                }
+            },
+        )
+        com.stmini.app.feature.resources.XiaobaiCreativeHost.contextProvider = { targetChatId ->
+            val snap = runCatching { (chatRepository.get(ChatId(targetChatId)) as? DomainResult.Ok)?.value }.getOrNull()
+            snap?.messages.orEmpty().map { m ->
+                CreativeMessageExcerpt(
+                    role = m.speakerName.ifBlank { m.role },
+                    content = m.text,
+                    hidden = m.isHidden,
+                )
+            }
+        }
+        catalogScope.launch { runCatching { svc.restore() } }
+    }
     val tagStore: com.stmini.core.model.TagStorePort = com.stmini.core.storage.repository.JvmTagAndDataMaidStore(blobStore)
     val appearanceStore: com.stmini.app.platform.AppearanceAndThemeStore =
         com.stmini.app.platform.AppearanceAndThemeStore(blobStore, clock)
@@ -451,6 +506,13 @@ class StminiAppContainer(
         },
         dataBankInjectionHook = { queryText, characterId, chatId ->
             dataBankService.buildPromptInjection(queryText, characterId, chatId)
+        },
+        creativeInjectionHook = { targetChatId ->
+            val preview = xiaobaiCreativeService.injectionPreview(targetChatId)
+            if (preview.hasActiveEnaPlan) {
+                xiaobaiCreativeService.consumeEnaPlanAfterTurn(targetChatId)
+            }
+            preview.combinedPrompt.takeIf { it.isNotBlank() }
         })
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()

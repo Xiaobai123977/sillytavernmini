@@ -257,6 +257,7 @@ fun ChatRoomScreen(
     var showFloorDirectory by remember(chatId) { mutableStateOf(false) }
     var showStatsBookmarks by remember(chatId) { mutableStateOf(false) }
     var showBackgroundPicker by remember(chatId) { mutableStateOf(false) }
+    var showCreativeDialog by remember(chatId) { mutableStateOf(false) }
     var swipePickerMessageId by remember(chatId) { mutableStateOf<MessageId?>(null) }
     var chatBookmarks by remember(chatId) { mutableStateOf<List<ChatBookmark>>(emptyList()) }
     var translations by remember(chatId) { mutableStateOf<Map<MessageId, com.stmini.core.model.MessageTranslationEntry>>(emptyMap()) }
@@ -930,6 +931,21 @@ fun ChatRoomScreen(
                 onOpenFloorDirectory = { showFloorDirectory = true },
                 onOpenStatsBookmarks = { showStatsBookmarks = true },
                 onOpenBackgroundPicker = { showBackgroundPicker = true },
+                onOpenCreativeSuite = { showCreativeDialog = true },
+                onOpenWorldInfoRecommender = {
+                    val allWbs = container.worldbookRepository.worldbooks.value
+                    val boundId = routeChat?.boundWorldbookIds?.firstOrNull()
+                    val targetWb = boundId?.let { id -> allWbs.firstOrNull { it.id == id } } ?: allWbs.firstOrNull()
+                    if (targetWb == null) {
+                        bannerText = "当前暂无可用世界书，请先在资源中心创建或导入世界书"
+                        bannerError = false
+                    } else {
+                        com.stmini.app.feature.editors.WorldInfoRecommenderHost.open(
+                            worldbookId = targetWb.id,
+                            worldbookName = targetWb.name,
+                        )
+                    }
+                },
             )
 
             ChatSearchBar(
@@ -1544,6 +1560,15 @@ fun ChatRoomScreen(
         )
     }
 
+    com.stmini.app.feature.editors.WorldInfoRecommenderDialogHost(container)
+    if (showCreativeDialog) {
+        com.stmini.app.feature.resources.XiaobaiCreativeDialog(
+            container = container,
+            chatId = chatId.value,
+            onDismiss = { showCreativeDialog = false },
+        )
+    }
+
     StscriptInteractionHost(vm)
     if (showBackgroundPicker) {
         ChatBackgroundPickerDialog(
@@ -1652,6 +1677,8 @@ private fun ChatTopBar(
     onOpenFloorDirectory: () -> Unit = {},
     onOpenStatsBookmarks: () -> Unit = {},
     onOpenBackgroundPicker: () -> Unit = {},
+    onOpenCreativeSuite: () -> Unit = {},
+    onOpenWorldInfoRecommender: () -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
     var showTitleMenu by remember(chatId) { mutableStateOf(false) }
@@ -1808,6 +1835,14 @@ private fun ChatTopBar(
                     DropdownMenuItem(
                         text = { Text("聊天背景") },
                         onClick = { showOverflowMenu = false; onOpenBackgroundPicker() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("AI 推荐世界书") },
+                        onClick = { showOverflowMenu = false; onOpenWorldInfoRecommender() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("剧情创作（大纲 / Ena）") },
+                        onClick = { showOverflowMenu = false; onOpenCreativeSuite() },
                     )
                     DropdownMenuItem(
                         text = { Text("会话资源绑定") },

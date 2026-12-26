@@ -133,6 +133,7 @@ class ChatFacadeImpl(
     private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
     private val imageCaptionHook: (suspend (attachmentId: String, mimeType: String, modelSupportsVision: Boolean) -> String?)? = null,
     private val dataBankInjectionHook: (suspend (queryText: String, characterId: String?, chatId: String?) -> String?)? = null,
+    private val creativeInjectionHook: (suspend (chatId: String) -> String?)? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -1739,7 +1740,12 @@ class ChatFacadeImpl(
             runCatching { dataBankHook.invoke(dataBankQuery, characterId?.value, snapshot.summary.id.value) }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
         } else null
-        val afterCharWithDataBank = wi.buckets.afterChar.map(macro) + listOfNotNull(dataBankBlock)
+        val creativeHook = creativeInjectionHook
+        val creativeBlock = if (creativeHook != null) {
+            runCatching { creativeHook.invoke(snapshot.summary.id.value) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        } else null
+        val afterCharWithDataBank = wi.buckets.afterChar.map(macro) + listOfNotNull(dataBankBlock, creativeBlock)
         val inputs = PromptInputs(
             values, history, wi.buckets.beforeChar.map(macro), afterCharWithDataBank, authorNote = "",
             authorNoteConfig = activeNote,
