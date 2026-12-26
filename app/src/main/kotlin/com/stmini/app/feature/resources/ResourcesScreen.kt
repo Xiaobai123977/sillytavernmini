@@ -56,6 +56,7 @@ private enum class ResourceSection(val groupTitle: String, val label: String, va
     REGEX("全局工具配置", "正则", "正则"),
     QUICK_REPLIES("全局工具配置", "快捷回复", "快捷回复"),
     EXTENSIONS("全局工具配置", "扩展与脚本", "扩展"),
+    DATA_BANK("核心角色与设定", "资料库", "资料库"),
 }
 
 @Composable
@@ -417,6 +418,13 @@ fun ResourcesScreen(
 
                         ResourceSection.MEMORY -> MemoryCenterSection(container, ::notify)
                         ResourceSection.BAIBAI -> BaiBaiCenterSection(container, ::notify)
+
+                        ResourceSection.DATA_BANK -> DataBankSection(
+                            service = DataBankHost.service,
+                            activeCharacterId = null,
+                            activeChatId = (container.chatFacade.activeSession.value)?.summary?.id?.value,
+                            onNotify = ::notify,
+                        )
 
                         ResourceSection.PRESETS -> Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

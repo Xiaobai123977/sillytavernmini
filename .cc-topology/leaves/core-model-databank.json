@@ -1,0 +1,41 @@
+{
+  "parent": "core-model-memory",
+  "nodes": [
+    {
+      "id": "core-model-databank",
+      "name": "Data Bank Models & Store Port",
+      "kind": "component",
+      "summary": "通用文档向量资料库纯 JVM 领域模型、快照/向量存储端口与编解码",
+      "description": "DataBankModels.kt 定义 DataBankScope（全局/角色/单聊）、DataBankDocument、DataBankChunk、DataBankRecallConfig、DataBankHit、DataBankSnapshot、DataBankStorePort 端口、InMemoryDataBankStore 与 DataBankCodec（宽容 JSON 编解码、越界截断、损坏回落默认值）。",
+      "constraints": [
+        "0 Android 依赖、0 File/Path 引用",
+        "文档数量上限 200、单文档原始文本 <= 512KB、单文档块数 <= 200",
+        "编解码失败回落默认空快照/空向量，绝不抛出"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/DataBankModels.kt",
+          "symbols": [
+            "DataBankScope",
+            "DataBankDocument",
+            "DataBankChunk",
+            "DataBankRecallConfig",
+            "DataBankHit",
+            "DataBankSnapshot",
+            "DataBankStorePort",
+            "InMemoryDataBankStore",
+            "DataBankCodec"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-databank",
+      "to": "core-model-memory-atoms",
+      "label": "复用 MemoryScopeKind 同源的作用域隔离思想与 DomainResult",
+      "direction": "oneway"
+    }
+  ]
+}

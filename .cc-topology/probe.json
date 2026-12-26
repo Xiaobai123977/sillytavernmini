@@ -235,6 +235,22 @@
     "app-feature-chat-translate-caption": {
       "status": "probed",
       "note": "Batch 8C (P2-05): SettingsTranslateCaptionScreen + MessageTranslationWidgets + SettingsScreen optional onOpenTranslateCaption row verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-model-databank": {
+      "status": "probed",
+      "note": "Batch 9C (P2-07b): DataBankModels.kt pure-JVM (0 Android, 0 File/Path): DataBankScope/Document/Chunk/RecallConfig/Hit/Snapshot + DataBankStorePort + InMemoryDataBankStore + DataBankCodec (lenient decode, range clamp, corrupt fallback) verified via :core-model:test + Batch9DataBankStoreTest codec case."
+    },
+    "core-storage-databank": {
+      "status": "probed",
+      "note": "Batch 9C (P2-07b): JvmDataBankStore on RecoverableBlobStore keys databank_state/databank_vectors, ReentrantLock, reloadFromStore, corrupt-blob graceful fallback verified via Batch9DataBankStoreTest 4/4 (reload persistence, delete cleanup, corrupt fallback, codec tolerance)."
+    },
+    "core-engine-databank": {
+      "status": "probed",
+      "note": "Batch 9C (P2-07b): DataBankService verified via Batch9DataBankServiceTest 11/11: deterministic O(N) chunking overlap+strict forward progress+200-chunk cap, CJK bigram/trigram + Latin word lexical retrieval, hybrid 0.7*cosine+0.3*lexical with fake EmbeddingClient, embedding failure never breaks ingestion, strict GLOBAL/CHARACTER/CHAT isolation (chat B never sees chat A), disabled doc exclusion, buildPromptInjection template+maxInjectChars cap, 512KB truncation, deleteDocument vector cleanup, restore()."
+    },
+    "app-feature-manage-databank-section": {
+      "status": "probed",
+      "note": "Batch 9C (P2-07b): DataBankSection.kt (DataBankHost @Volatile, scope filter chips, SAF import, manual text dialog, doc cards with enable switch/preview/delete, compact recall config, live query test) + ResourcesScreen DATA_BANK tab; verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
     }
   },
   "checks": [
@@ -612,6 +628,26 @@
       "name": "batch8-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 8 (P2-03 + P2-04 + P2-05) coordinator final verification after merging all 3 parallel workers, fixing MessageTranslateActionButton clickable, and wiring AppearanceAndThemeStore/MainActivity/StminiWebViewHost customCss/ChatBackgroundLayer/TranslateAndCaptionService/ChatFacadeImpl imageCaptionHook/StminiNavGraph: 830/830 unit tests passed (core-model 30, core-storage 117, core-llm 89, core-engine 356, core-runtime 103, app 135), :app:assembleDebug passed (19.83 MB, 0 new deps), topology coverage 269/269 (0 gaps)."
+    },
+    {
+      "name": "batch9c-core-model-core-storage-tests",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-model:test :core-storage:test --no-daemon passed (exit 0), including Batch9DataBankStoreTest 4/4."
+    },
+    {
+      "name": "batch9c-core-engine-databank-and-icu-guard",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.databank.*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon passed (exit 0): Batch9DataBankServiceTest 11/11 + AndroidIcuRegexGuardTest."
+    },
+    {
+      "name": "batch9c-app-tests-and-compile",
+      "status": "passed",
+      "note": ".\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon passed (exit 0); DataBankSection + ResourcesScreen DATA_BANK tab compile and all app tests green. 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch9c-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 273, owned_files 273, unowned_files 0, gaps 0 after registering 4 new databank leaves (core-model-databank, core-storage-databank, core-engine-databank, app-databank-batch9)."
     }
   ],
   "passes": {}
