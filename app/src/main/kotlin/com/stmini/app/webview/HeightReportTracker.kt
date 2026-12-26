@@ -31,7 +31,16 @@ class HeightReportTracker(
         previous.revision = report.contentRevision
         val latest = previous.pending?.takeIf { it.contentRevision > normalized.contentRevision ||
             it.contentRevision == normalized.contentRevision && it.sequence > normalized.sequence } ?: normalized
-        if (now - previous.appliedAt < minIntervalMs || kotlin.math.abs(latest.height - previous.appliedHeight) < hysteresisPx) {
+        val delta = latest.height - previous.appliedHeight
+        if (kotlin.math.abs(delta) < hysteresisPx) {
+            previous.pending = latest
+            return null
+        }
+        // Expanding content (e.g. <details> or switching tabs) applies immediately so the iframe is never
+        // clipped by the throttle window; shrinking/shifting stays throttled and trailing-edge coalesced
+        // to avoid jitter while panels collapse.
+        val growing = delta > 0
+        if (!growing && now - previous.appliedAt < minIntervalMs) {
             previous.pending = latest
             return null
         }

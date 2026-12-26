@@ -238,6 +238,26 @@
       "name": "batch5-worker1-app-tests-and-compile",
       "status": "passed",
       "note": "Batch 5 Worker 1: :core-model:compileKotlin :core-runtime:compileKotlin :core-engine:compileKotlin :app:compileDebugKotlin and full :app:testDebugUnitTest passed (22 suites, 92/92 tests, 0 failures), including Batch5NativeFrameEventsTest 2/2 for NativeFrameSession same-chat event delivery, bounded pre-ready queue (oldest dropped), realtime context snapshot cross-chat rejection, and bridge auth path. Note: Gradle 9 task-scoped --tests options bind to the following task, so the combined one-liner with --tests before :app:testDebugUnitTest applies engine filters to the app task; equivalent task-scoped invocations (:core-model:test :core-runtime:test; :core-engine:test --tests ...; :app:testDebugUnitTest) all passed with 0 failures and 0 new Gradle dependencies."
+    },
+    {
+      "name": "batch5-worker3-required-command",
+      "status": "passed",
+      "note": "Ran .\\gradlew.bat :core-runtime:test :core-storage:test :app:testDebugUnitTest --no-daemon -> BUILD SUCCESSFUL. XML totals: core-runtime 45/45 (0 failures), core-storage 103/103, app 96/96. 0 new Gradle dependencies; :core-runtime remains 0 Android/File/Path; forbidden parallel-worker files untouched."
+    },
+    {
+      "name": "batch5-worker3-script-tree-four-scope",
+      "status": "passed",
+      "note": "ScriptTreeFourScopeTest 5/5 passed: independent GLOBAL/CHARACTER/PRESET/WORLDBOOK namespaces with revision Conflict handling and scoped patch isolation; character card/preset/worldbook embedded script import; deterministic global->preset->character->worldbooks merge with enabled folder gating, dedupe and embedded-card fallback; visible button resolution with getButtonEvent(scriptId_hash) naming; JSON import/export round trip preserving folder/unknown/data fields and optional button/data stripping. ScriptTreeBackupTest 1/1 proves ZipBackupService exports/restores runtime.state.extension-documents with all four script namespaces intact and backward-compatible archive version."
+    },
+    {
+      "name": "batch5-worker3-multi-floor-floating-touch",
+      "status": "passed",
+      "note": "MultiFloorAndFloatingHostTest 6/6 passed: renderDepth default 3 bounded 1..8 and FloorWindowPolicy.forRenderDepth active cap; WebViewMultiFloorPool recent-slot retention, pinned expand promotion, bounded eviction, collapse/remove/clear; SessionFloatingHostPolicy mount gating for __stmini_session_floating__; WebViewTouchArbiter horizontal/slidable capture, vertical edge/overScrolled release; HeightReportTracker immediate growth without clipping plus coalesced shrink/jitter flush."
+    },
+    {
+      "name": "batch5-worker3-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: 237/237 owned_files, 0 unowned_files, 0 gaps after registering WebViewMultiFloorPool.kt and WebViewTouchArbiter.kt in .cc-topology/leaves/app-webview.json. worker submit accepted current diff + probe."
     }
   ],
   "passes": {}

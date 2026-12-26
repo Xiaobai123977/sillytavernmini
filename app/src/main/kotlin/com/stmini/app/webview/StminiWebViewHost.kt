@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -93,6 +94,12 @@ class StminiWebViewHost internal constructor(
         localAssetResolver = localAssetResolver,
     )
     private val floors = FloorWindowPolicy()
+    private val _lifecycleState = MutableStateFlow(HostLifecycleState.UNINITIALIZED)
+    val lifecycleState: StateFlow<HostLifecycleState> = _lifecycleState.asStateFlow()
+    internal val runtimeIdForCoordinator: String get() = session.runtimeId
+    internal val isClosedOrClosing: Boolean get() = closing || destroyed
+    private val touchArbiter = WebViewTouchArbiter()
+    private var eventSequence = 0L
     private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
     internal var onConsoleLog: ((WebViewConsoleLogEntry) -> Unit)? = null
@@ -116,7 +123,7 @@ class StminiWebViewHost internal constructor(
     }
 
     init {
-        onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CREATING)
+        emitStatus(HostLifecycleState.CREATING)
         session.contextEventSink = { frameId, event ->
             withContext(dispatcher) {
                 val card = cards[frameId] ?: error("Context event frame is no longer registered")
@@ -152,7 +159,7 @@ class StminiWebViewHost internal constructor(
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 Log.w(TAG, "WebView renderer exited")
                 rendererGone = true
-                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.RENDERER_GONE)
+                emitStatus(HostLifecycleState.RENDERER_GONE)
                 onRendererGone(generation)
                 close()
                 destroyOnce()
@@ -167,6 +174,41 @@ class StminiWebViewHost internal constructor(
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean =
                 WebViewNavigationPolicy.allowsPopup()
         }
+        installTouchArbiter()
+    }
+
+    private fun installTouchArbiter() {
+        view.setOnTouchListener { _, event ->
+            val phase = when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> TouchPhase.DOWN
+                MotionEvent.ACTION_MOVE -> TouchPhase.MOVE
+                MotionEvent.ACTION_UP -> TouchPhase.UP
+                MotionEvent.ACTION_CANCEL -> TouchPhase.CANCEL
+                else -> return@setOnTouchListener false
+            }
+            val scrollState = WebViewTouchArbiter.ContentScrollState(
+                canScrollHorizontally = view.canScrollHorizontally(-1) || view.canScrollHorizontally(1),
+                canScrollVertically = view.canScrollVertically(-1) || view.canScrollVertically(1),
+                atTop = !view.canScrollVertically(-1),
+                atBottom = !view.canScrollVertically(1),
+            )
+            applyTouchArbiterDecision(touchArbiter.onTouch(phase, event.x, event.y, scrollState))
+            false
+        }
+        view.setOnScrollChangeListener { _, _, _, _, _ ->
+            if (touchArbiter.mode == WebViewTouchArbiter.Mode.IDLE) return@setOnScrollChangeListener
+            val clampedX = !view.canScrollHorizontally(-1) || !view.canScrollHorizontally(1)
+            val clampedY = !view.canScrollVertically(-1) || !view.canScrollVertically(1)
+            applyTouchArbiterDecision(touchArbiter.onOverScrolled(clampedX, clampedY))
+        }
+    }
+
+    private fun applyTouchArbiterDecision(decision: TouchArbiterDecision) {
+        when (decision) {
+            TouchArbiterDecision.CAPTURE_CARD -> view.parent?.requestDisallowInterceptTouchEvent(true)
+            TouchArbiterDecision.RELEASE_TO_PARENT -> view.parent?.requestDisallowInterceptTouchEvent(false)
+            TouchArbiterDecision.OBSERVE -> Unit
+        }
     }
 
     fun loadHostPage() {
@@ -174,6 +216,33 @@ class StminiWebViewHost internal constructor(
         check(!loaded && !closing)
         loaded = true
         view.loadUrl(HOST_PAGE)
+    }
+
+    /**
+     * Broadcasts a host event (e.g. a script quick button event named by getButtonEvent) to
+     * all registered cards or a single floor's card. Returns the number of target cards.
+     */
+    fun broadcastEvent(name: String, payload: JsonObject = JsonObject(emptyMap()), floorId: String? = null): Int {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { broadcastEvent(name, payload, floorId) }
+            return 0
+        }
+        if (closing || name.isBlank() || hostFrame == null) return 0
+        val targets = if (floorId == null) cards.values.toList() else listOfNotNull(cards[session.cardId(floorId)])
+        if (targets.isEmpty()) return 0
+        for (card in targets) {
+            val sequence = ++eventSequence
+            send(buildJsonObject {
+                put("kind", "event")
+                put("frameId", card.id)
+                put("documentId", card.documentId)
+                put("eventId", "${session.runtimeId}:${card.id}:$sequence")
+                put("sequence", sequence)
+                put("name", name)
+                put("payload", payload)
+            })
+        }
+        return targets.size
     }
 
     fun updateThemeTokens(tokens: SmartThemeCssTokens) {
@@ -357,7 +426,7 @@ class StminiWebViewHost internal constructor(
                 if (hostFrame != null || origin != HOST_ORIGIN) return@lifecycle invalid("Invalid shell origin")
                 val frame = session.register(session.hostId, FrameKind.HOST, hostCapabilities)
                 check(session.activate(frame, origin)); hostFrame = frame
-                onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.READY)
+                emitStatus(HostLifecycleState.READY)
                 floors.floors().filterNot { it.active }.asReversed().forEach { floor ->
                     send(buildJsonObject { put("kind", "remove"); put("frameId", session.cardId(floor.id)); put("summary", floor.summary) })
                 }
@@ -459,7 +528,7 @@ class StminiWebViewHost internal constructor(
     override fun close() = beginClose(revokeEpoch = true)
     private fun beginClose(revokeEpoch: Boolean) {
         checkMain(); if (closing) return
-        closing = true; onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSING)
+        closing = true; emitStatus(HostLifecycleState.CLOSING)
         scope.cancel(); nativePort?.close(); nativePort = null; resources.clear(); localAssetResolver?.clearCache()
         CoroutineScope(dispatcher).launch {
             try { dispatch.withLock { session.close(); if (revokeEpoch) epochs.revokeEpoch(session.epoch) } }
@@ -480,8 +549,12 @@ class StminiWebViewHost internal constructor(
         view.webChromeClient = WebChromeClient()
         view.destroy()
         destroyed = true
-        onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSED)
+        emitStatus(HostLifecycleState.CLOSED)
         closed.complete(Unit)
+    }
+    private fun emitStatus(state: HostLifecycleState) {
+        _lifecycleState.value = state
+        onStatus(generation, session.runtimeId, session.epoch, state)
     }
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper()) { "WebView host requires the main thread" }
     private companion object {

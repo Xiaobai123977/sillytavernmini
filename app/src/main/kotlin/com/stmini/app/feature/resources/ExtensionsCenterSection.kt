@@ -1,9 +1,11 @@
 package com.stmini.app.feature.resources
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -11,6 +13,12 @@ import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
+import com.stmini.core.runtime.tavernhelper.ScriptButtonConfig
+import com.stmini.core.runtime.tavernhelper.ScriptButtonItem
+import com.stmini.core.runtime.tavernhelper.ScriptDimension
+import com.stmini.core.runtime.tavernhelper.ScriptEntry
+import com.stmini.core.runtime.tavernhelper.ScriptScope
+import com.stmini.core.runtime.tavernhelper.ScriptTreeRepository
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -28,6 +36,8 @@ internal fun ExtensionsCenterSection(
     val activeSession by container.chatFacade.activeSession.collectAsState()
     val characters by container.characterFacade.characters.collectAsState()
     val activePresetId by container.resourceFacade.activePresetId.collectAsState()
+    val presets by container.resourceFacade.presets.collectAsState()
+    val worldbooks by container.resourceFacade.worldbooks.collectAsState()
 
     var subTab by remember { mutableStateOf(0) } // 0 = 脚本管理, 1 = 变量管理
 
@@ -54,107 +64,322 @@ internal fun ExtensionsCenterSection(
 
         when (subTab) {
             0 -> {
-                var docRevision by remember { mutableStateOf(0L) }
-                var modernTreesText by remember { mutableStateOf("[]") }
+                val dimensions = listOf(ScriptDimension.GLOBAL, ScriptDimension.CHARACTER, ScriptDimension.PRESET, ScriptDimension.WORLDBOOK)
+                var dimIdx by remember { mutableStateOf(0) }
+                val dimension = dimensions[dimIdx.coerceIn(0, dimensions.lastIndex)]
+                var charIdx by remember { mutableStateOf(0) }
+                var presetIdx by remember { mutableStateOf(0) }
+                var wbIdx by remember { mutableStateOf(0) }
+                var manualOwnerId by remember { mutableStateOf("") }
+                val ownerId: String = when (dimension) {
+                    ScriptDimension.GLOBAL -> ""
+                    ScriptDimension.CHARACTER -> characters.getOrNull(charIdx)?.id?.value ?: manualOwnerId.trim()
+                    ScriptDimension.PRESET -> presets.getOrNull(presetIdx)?.id?.value ?: manualOwnerId.trim()
+                    ScriptDimension.WORLDBOOK -> worldbooks.getOrNull(wbIdx)?.id?.value ?: manualOwnerId.trim()
+                }
+                val currentScope = remember(dimension, ownerId) { ScriptScope(dimension, ownerId) }
+                var scopeRevision by remember { mutableStateOf(0L) }
+                var treeEntries by remember { mutableStateOf<List<ScriptEntry>>(emptyList()) }
                 var legacyReadOnly by remember { mutableStateOf("（空）") }
-                var selectedCharIdx by remember { mutableStateOf(0) }
-                var cardModernText by remember { mutableStateOf("[]") }
+                var ioText by remember { mutableStateOf("") }
+                var selectedPath by remember { mutableStateOf<List<Int>?>(null) }
+                var editId by remember { mutableStateOf("") }
+                var editName by remember { mutableStateOf("") }
+                var editContent by remember { mutableStateOf("") }
+                var editInfo by remember { mutableStateOf("") }
+                var editEnabled by remember { mutableStateOf(true) }
+                var editButtonEnabled by remember { mutableStateOf(true) }
+                var editButtonsText by remember { mutableStateOf("") }
+                var statusNote by remember { mutableStateOf("") }
 
-                suspend fun loadModernAndLegacy() {
-                    when (val snap = container.scriptTreeRepository.readDocumentWithRevision()) {
-                        is DomainResult.Ok -> {
-                            docRevision = snap.value.revision
-                            val arr = (snap.value.document.root as? JsonObject)?.get("scripts") as? JsonArray ?: JsonArray(emptyList())
-                            modernTreesText = runCatching { extPrettyJson.encodeToString(JsonElement.serializer(), arr) }.getOrDefault(arr.toString())
-                        }
-                        is DomainResult.Err -> onMessage(snap.error.message, true)
+                fun selectEntry(path: List<Int>, entry: ScriptEntry) {
+                    selectedPath = path
+                    editId = entry.id
+                    editName = entry.name
+                    editContent = entry.content
+                    editInfo = entry.info
+                    editEnabled = entry.enabled
+                    editButtonEnabled = entry.button.enabled
+                    editButtonsText = entry.button.buttons.joinToString("\n") { "${it.name}|${it.visible}" }
+                }
+
+                val canLoad = dimension == ScriptDimension.GLOBAL || ownerId.isNotBlank()
+                suspend fun refreshScope() {
+                    if (!canLoad) {
+                        treeEntries = emptyList()
+                        scopeRevision = 0L
+                        statusNote = "请选择或填写${dimension.labelZh}编号"
+                        return
                     }
-                    when (val leg = container.scriptTreeRepository.readLegacy()) {
-                        is DomainResult.Ok -> legacyReadOnly = if (leg.value.isEmpty()) "（无旧版脚本）" else leg.value.joinToString("\n---\n") {
-                            "${it.name ?: "旧脚本"}: ${it.script.take(200)}"
+                    when (val snap = container.scriptTreeRepository.readScopeSnapshot(currentScope)) {
+                        is DomainResult.Err -> onMessage(snap.error.message, true)
+                        is DomainResult.Ok -> {
+                            scopeRevision = snap.value.revision
+                            treeEntries = snap.value.entries
+                            statusNote = "版本 ${snap.value.revision} · ${snap.value.scriptCount} 个脚本"
+                            selectedPath = null
                         }
-                        is DomainResult.Err -> legacyReadOnly = leg.error.message
+                    }
+                    if (dimension == ScriptDimension.GLOBAL) {
+                        when (val leg = container.scriptTreeRepository.readLegacy()) {
+                            is DomainResult.Ok -> legacyReadOnly = if (leg.value.isEmpty()) "（无旧版脚本）" else leg.value.joinToString("\n---\n") {
+                                "${it.name ?: "旧脚本"}: ${it.script.take(200)}"
+                            }
+                            is DomainResult.Err -> legacyReadOnly = leg.error.message
+                        }
                     }
                 }
-                LaunchedEffect(Unit) { loadModernAndLegacy() }
+                suspend fun persistEntries(entries: List<ScriptEntry>, successMessage: String): Boolean {
+                    val trees = entries.map { RawJsonDocument.of(it.toJsonObject()) }
+                    return when (val w = container.scriptTreeRepository.replaceTrees(currentScope, trees, scopeRevision)) {
+                        is DomainResult.Err -> { onMessage(w.error.message, true); false }
+                        is DomainResult.Ok -> when (val c = w.value) {
+                            is VariableCommitResult.Committed -> {
+                                scopeRevision = c.snapshot.revision
+                                treeEntries = entries
+                                statusNote = "版本 $scopeRevision · ${entries.sumOf { it.flattenLeaves().size }} 个脚本"
+                                onMessage(successMessage, false)
+                                true
+                            }
+                            is VariableCommitResult.Conflict -> { onMessage("存在并发修改，请刷新后重试", true); false }
+                            is VariableCommitResult.ExpiredEpoch -> { onMessage("运行周期已过期", true); false }
+                        }
+                    }
+                }
+                LaunchedEffect(dimension, ownerId) { refreshScope() }
+                val flatRows = remember(treeEntries) { flattenScriptEntries(treeEntries) }
+
+                SunkenSegmentedBar(
+                    items = dimensions.map { it.labelZh },
+                    selectedIndex = dimIdx,
+                    onSelect = { dimIdx = it; selectedPath = null },
+                )
 
                 EditorialCard(contentPadding = PaddingValues(14.dp)) {
-                    Text("全局脚本树（版本 $docRevision）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    when (dimension) {
+                        ScriptDimension.GLOBAL -> Text("全局脚本树", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        ScriptDimension.CHARACTER -> if (characters.isNotEmpty()) {
+                            SunkenSegmentedBar(
+                                items = characters.map { it.name },
+                                selectedIndex = charIdx.coerceIn(0, characters.lastIndex),
+                                onSelect = { charIdx = it; selectedPath = null },
+                            )
+                        } else EditorialTextField(manualOwnerId, { manualOwnerId = it }, label = "角色编号")
+                        ScriptDimension.PRESET -> if (presets.isNotEmpty()) {
+                            SunkenSegmentedBar(
+                                items = presets.map { it.name },
+                                selectedIndex = presetIdx.coerceIn(0, presets.lastIndex),
+                                onSelect = { presetIdx = it; selectedPath = null },
+                            )
+                        } else EditorialTextField(manualOwnerId, { manualOwnerId = it }, label = "预设编号")
+                        ScriptDimension.WORLDBOOK -> if (worldbooks.isNotEmpty()) {
+                            SunkenSegmentedBar(
+                                items = worldbooks.map { it.name },
+                                selectedIndex = wbIdx.coerceIn(0, worldbooks.lastIndex),
+                                onSelect = { wbIdx = it; selectedPath = null },
+                            )
+                        } else EditorialTextField(manualOwnerId, { manualOwnerId = it }, label = "世界书编号")
+                    }
                     Spacer(Modifier.height(6.dp))
-                    EditorialTextField(modernTreesText, { modernTreesText = it }, label = "脚本配置数组", singleLine = false, minLines = 6, maxLines = 14)
-                    Spacer(Modifier.height(8.dp))
+                    Text(statusNote, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryOutlineButton("刷新", onClick = { scope.launch { loadModernAndLegacy() } })
-                        PrimaryCtaButton("保存脚本", onClick = {
+                        SecondaryOutlineButton("刷新", onClick = { scope.launch { refreshScope() } })
+                        PrimaryCtaButton("新增脚本", onClick = {
+                            val entry = ScriptEntry(id = "script-${java.util.UUID.randomUUID()}", name = "新脚本", content = "", enabled = true)
                             scope.launch {
-                                val arr = runCatching { Json.parseToJsonElement(modernTreesText) as? JsonArray }.getOrNull()
-                                if (arr == null) { onMessage("必须是有效的数组格式", true); return@launch }
-                                when (val w = container.scriptTreeRepository.replaceTrees(arr.map(RawJsonDocument::of), docRevision)) {
-                                    is DomainResult.Err -> onMessage(w.error.message, true)
-                                    is DomainResult.Ok -> when (val c = w.value) {
-                                        is VariableCommitResult.Committed -> {
-                                            docRevision = c.snapshot.revision
-                                            onMessage("脚本已保存（版本 $docRevision）", false)
-                                        }
-                                        is VariableCommitResult.Conflict -> onMessage("存在并发修改，请刷新后重试", true)
-                                        is VariableCommitResult.ExpiredEpoch -> onMessage("运行周期已过期", true)
-                                    }
+                                val next = treeEntries + entry
+                                if (persistEntries(next, "已新增脚本")) {
+                                    val idx = next.lastIndex
+                                    selectEntry(listOf(idx), entry)
                                 }
+                            }
+                        })
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryOutlineButton("导出JSON", onClick = {
+                            val exported = ScriptTreeRepository.encodeScriptJson(treeEntries)
+                            ioText = runCatching { extPrettyJson.encodeToString(JsonElement.serializer(), exported.root) }.getOrDefault(exported.root.toString())
+                            statusNote = "已导出 JSON（${treeEntries.sumOf { it.flattenLeaves().size }} 个脚本）"
+                        })
+                        SecondaryOutlineButton("导入JSON", onClick = {
+                            val parsed = runCatching { Json.parseToJsonElement(ioText) }.getOrNull()
+                            if (parsed == null) { onMessage("JSON 格式无效", true); return@SecondaryOutlineButton }
+                            val rawElements = ScriptTreeRepository.extractRawScriptElements(parsed)
+                            if (rawElements == null) { onMessage("需要脚本数组或含 scripts 数组的对象", true); return@SecondaryOutlineButton }
+                            val entries = ScriptTreeRepository.decodeScriptJson(parsed)
+                            scope.launch {
+                                if (persistEntries(entries, "已导入 ${entries.sumOf { it.flattenLeaves().size }} 个脚本")) selectedPath = null
                             }
                         })
                     }
                 }
 
-                EditorialCard(contentPadding = PaddingValues(14.dp), backgroundColor = palette.surfaceSunk) {
-                    Text("旧版兼容脚本（只读）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
-                    Spacer(Modifier.height(4.dp))
-                    Text(legacyReadOnly, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
-                }
-
-                if (characters.isNotEmpty()) {
-                    EditorialCard(contentPadding = PaddingValues(14.dp)) {
-                        Text("角色卡内置脚本", style = MaterialTheme.typography.titleSmall, color = palette.ink)
-                        Spacer(Modifier.height(6.dp))
-                        SunkenSegmentedBar(
-                            items = characters.map { it.name },
-                            selectedIndex = selectedCharIdx.coerceIn(0, characters.lastIndex),
-                            onSelect = { selectedCharIdx = it },
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SecondaryOutlineButton("读取角色脚本", onClick = {
-                                val ch = characters.getOrNull(selectedCharIdx) ?: return@SecondaryOutlineButton
+                EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                    Text("${dimension.labelZh}脚本列表（版本 $scopeRevision）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Spacer(Modifier.height(6.dp))
+                    if (flatRows.isEmpty()) {
+                        Text("（暂无脚本，点击新增或导入 JSON）", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    }
+                    flatRows.forEach { row ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f).clickable { selectEntry(row.path, row.entry) }) {
+                                Text(
+                                    "${row.entry.name.ifBlank { "（未命名）" }} · ${if (row.entry.enabled) "已启用" else "已停用"}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.ink,
+                                )
+                                Text(
+                                    "${row.entry.id.ifBlank { "无编号" }} · 快捷按钮 ${if (row.entry.button.enabled) row.entry.button.buttons.count { it.visible } else 0}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondary,
+                                )
+                            }
+                            SecondaryOutlineButton(if (row.entry.enabled) "禁用" else "启用", onClick = {
                                 scope.launch {
-                                    val detail = (container.characterFacade.getCharacter(ch.id) as? DomainResult.Ok)?.value ?: return@launch
-                                    val snap = container.scriptTreeRepository.readCard(detail.rawDocument)
-                                    val arr = JsonArray(snap.trees.map { it.root })
-                                    cardModernText = runCatching { extPrettyJson.encodeToString(JsonElement.serializer(), arr) }.getOrDefault(arr.toString())
-                                    onMessage("已读取 ${snap.trees.size} 个脚本 · ${snap.legacy.size} 个旧脚本", false)
-                                }
-                            })
-                            SecondaryOutlineButton("写回角色卡", onClick = {
-                                val ch = characters.getOrNull(selectedCharIdx) ?: return@SecondaryOutlineButton
-                                scope.launch {
-                                    val arr = runCatching { Json.parseToJsonElement(cardModernText) as? JsonArray }.getOrNull()
-                                    if (arr == null) { onMessage("必须是有效的数组格式", true); return@launch }
-                                    val detail = (container.characterFacade.getCharacter(ch.id) as? DomainResult.Ok)?.value ?: return@launch
-                                    val nextDoc = container.scriptTreeRepository.writeCard(detail.rawDocument, modernTrees = arr.map(RawJsonDocument::of))
-                                    val extPath = if ((detail.rawDocument.root as? JsonObject)?.containsKey("data") == true) {
-                                        listOf("data", "extensions", "tavern_helper")
-                                    } else listOf("extensions", "tavern_helper")
-                                    val nextTh = JsonPatchHelper.getAt(nextDoc, extPath)
-                                    val patch = JsonPatchHelper.buildPatch(detail.rawDocument, detail.summary.revision, listOf(extPath to nextTh))
-                                    if (patch != null) {
-                                        when (val r = container.characterFacade.patchCharacter(ch.id, patch)) {
-                                            is DomainResult.Ok -> onMessage("已写回角色卡脚本", false)
-                                            is DomainResult.Err -> onMessage(r.error.message, true)
-                                        }
-                                    } else onMessage("没有改动", false)
+                                    val updated = updateEntryAt(treeEntries, row.path) { it.copy(enabled = !it.enabled) }
+                                    persistEntries(updated, if (row.entry.enabled) "脚本已禁用" else "脚本已启用")
                                 }
                             })
                         }
+                    }
+                }
+
+                if (selectedPath != null) {
+                    EditorialCard(contentPadding = PaddingValues(14.dp), backgroundColor = palette.surfaceSunk) {
+                        Text("编辑脚本与快捷按钮", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                         Spacer(Modifier.height(6.dp))
-                        EditorialTextField(cardModernText, { cardModernText = it }, label = "脚本数据", singleLine = false, minLines = 4, maxLines = 10)
+                        EditorialTextField(editId, { editId = it }, label = "脚本编号")
+                        EditorialTextField(editName, { editName = it }, label = "脚本名称")
+                        EditorialTextField(editContent, { editContent = it }, label = "脚本内容", singleLine = false, minLines = 6, maxLines = 16)
+                        EditorialTextField(editInfo, { editInfo = it }, label = "备注信息")
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                "启用：${if (editEnabled) "是" else "否"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.clay,
+                                modifier = Modifier.clickable { editEnabled = !editEnabled },
+                            )
+                            Text(
+                                "快捷按钮栏：${if (editButtonEnabled) "开" else "关"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.clay,
+                                modifier = Modifier.clickable { editButtonEnabled = !editButtonEnabled },
+                            )
+                        }
+                        EditorialTextField(editButtonsText, { editButtonsText = it }, label = "快捷按钮（每行 名称|true/false）", singleLine = false, minLines = 2, maxLines = 6)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryCtaButton("应用编辑", onClick = {
+                                val path = selectedPath ?: return@PrimaryCtaButton
+                                val buttons = parseScriptButtonsText(editButtonsText)
+                                val updated = updateEntryAt(treeEntries, path) { current ->
+                                    current.copy(
+                                        id = editId.trim(),
+                                        name = editName,
+                                        content = editContent,
+                                        info = editInfo,
+                                        enabled = editEnabled,
+                                        button = ScriptButtonConfig(editButtonEnabled, buttons),
+                                    )
+                                }
+                                scope.launch {
+                                    if (persistEntries(updated, "脚本编辑已保存")) {
+                                        val target = if (path.size == 1) updated.getOrNull(path.first())
+                                            else flattenScriptEntries(updated).firstOrNull { it.path == path }?.entry
+                                        if (target != null) selectEntry(path, target)
+                                    }
+                                }
+                            })
+                            SecondaryOutlineButton("删除脚本", onClick = {
+                                val path = selectedPath ?: return@SecondaryOutlineButton
+                                scope.launch {
+                                    val updated = removeEntryAt(treeEntries, path)
+                                    if (persistEntries(updated, "脚本已删除")) selectedPath = null
+                                }
+                            })
+                            SecondaryOutlineButton("取消", onClick = { selectedPath = null })
+                        }
+                    }
+                }
+
+                EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                    Text("JSON 导入 / 导出", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                    Spacer(Modifier.height(6.dp))
+                    EditorialTextField(ioText, { ioText = it }, label = "脚本 JSON 数组", singleLine = false, minLines = 5, maxLines = 12)
+                }
+
+                if (dimension != ScriptDimension.GLOBAL && ownerId.isNotBlank()) {
+                    EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                        Text("资源内置脚本", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryOutlineButton("导入内置脚本", onClick = {
+                                scope.launch {
+                                    val result: DomainResult<VariableCommitResult> = when (dimension) {
+                                        ScriptDimension.CHARACTER -> {
+                                            val detail = (container.characterFacade.getCharacter(CharacterId(ownerId)) as? DomainResult.Ok)?.value
+                                            if (detail == null) DomainResult.Err(DomainError.NotFound("character", ownerId, "角色不存在"))
+                                            else container.scriptTreeRepository.importCharacterCardScripts(ownerId, detail.rawDocument, scopeRevision)
+                                        }
+                                        ScriptDimension.PRESET -> {
+                                            val detail = (container.resourceFacade.getPreset(PresetId(ownerId)) as? DomainResult.Ok)?.value
+                                            if (detail == null) DomainResult.Err(DomainError.NotFound("preset", ownerId, "预设不存在"))
+                                            else container.scriptTreeRepository.importEmbeddedScripts(currentScope, detail.rawDocument, scopeRevision)
+                                        }
+                                        ScriptDimension.WORLDBOOK -> {
+                                            val detail = (container.resourceFacade.getWorldbook(WorldbookId(ownerId)) as? DomainResult.Ok)?.value
+                                            if (detail == null) DomainResult.Err(DomainError.NotFound("worldbook", ownerId, "世界书不存在"))
+                                            else container.scriptTreeRepository.importEmbeddedScripts(currentScope, detail.rawDocument, scopeRevision)
+                                        }
+                                        ScriptDimension.GLOBAL -> DomainResult.Err(DomainError.Validation("invalid_scope", "全局维度没有内置脚本"))
+                                    }
+                                    when (result) {
+                                        is DomainResult.Err -> onMessage(result.error.message, true)
+                                        is DomainResult.Ok -> when (val c = result.value) {
+                                            is VariableCommitResult.Committed -> { scopeRevision = c.snapshot.revision; refreshScope(); onMessage("已导入内置脚本", false) }
+                                            is VariableCommitResult.Conflict -> onMessage("存在并发修改，请刷新后重试", true)
+                                            is VariableCommitResult.ExpiredEpoch -> onMessage("运行周期已过期", true)
+                                        }
+                                    }
+                                }
+                            })
+                            if (dimension == ScriptDimension.CHARACTER) {
+                                SecondaryOutlineButton("写回角色卡", onClick = {
+                                    scope.launch {
+                                        val detail = (container.characterFacade.getCharacter(CharacterId(ownerId)) as? DomainResult.Ok)?.value ?: return@launch
+                                        val nextDoc = container.scriptTreeRepository.writeCard(
+                                            detail.rawDocument,
+                                            modernTrees = treeEntries.map { RawJsonDocument.of(it.toJsonObject()) },
+                                        )
+                                        val extPath = if ((detail.rawDocument.root as? JsonObject)?.containsKey("data") == true) {
+                                            listOf("data", "extensions", "tavern_helper")
+                                        } else listOf("extensions", "tavern_helper")
+                                        val nextTh = JsonPatchHelper.getAt(nextDoc, extPath)
+                                        val patch = JsonPatchHelper.buildPatch(detail.rawDocument, detail.summary.revision, listOf(extPath to nextTh))
+                                        if (patch != null) {
+                                            when (val r = container.characterFacade.patchCharacter(CharacterId(ownerId), patch)) {
+                                                is DomainResult.Ok -> onMessage("已写回角色卡脚本", false)
+                                                is DomainResult.Err -> onMessage(r.error.message, true)
+                                            }
+                                        } else onMessage("没有改动", false)
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+
+                if (dimension == ScriptDimension.GLOBAL) {
+                    EditorialCard(contentPadding = PaddingValues(14.dp), backgroundColor = palette.surfaceSunk) {
+                        Text("旧版兼容脚本（只读）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text(legacyReadOnly, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
                     }
                 }
             }
@@ -267,4 +492,42 @@ internal fun ExtensionsCenterSection(
             }
         }
     }
+}
+
+private data class FlatScriptRow(val path: List<Int>, val entry: ScriptEntry)
+
+private fun flattenScriptEntries(entries: List<ScriptEntry>, prefix: List<Int> = emptyList()): List<FlatScriptRow> =
+    entries.flatMapIndexed { index, entry ->
+        val path = prefix + index
+        if (entry.isFolder) flattenScriptEntries(entry.children, path) else listOf(FlatScriptRow(path, entry))
+    }
+
+private fun updateEntryAt(entries: List<ScriptEntry>, path: List<Int>, transform: (ScriptEntry) -> ScriptEntry): List<ScriptEntry> {
+    if (path.isEmpty()) return entries
+    val index = path.first()
+    if (index !in entries.indices) return entries
+    val current = entries[index]
+    if (path.size == 1) return entries.toMutableList().also { it[index] = transform(current) }
+    val nextChildren = updateEntryAt(current.children, path.drop(1), transform)
+    return entries.toMutableList().also { it[index] = current.copy(children = nextChildren) }
+}
+
+private fun removeEntryAt(entries: List<ScriptEntry>, path: List<Int>): List<ScriptEntry> {
+    if (path.isEmpty()) return entries
+    val index = path.first()
+    if (index !in entries.indices) return entries
+    if (path.size == 1) return entries.filterIndexed { i, _ -> i != index }
+    val current = entries[index]
+    val nextChildren = removeEntryAt(current.children, path.drop(1))
+    return entries.toMutableList().also { it[index] = current.copy(children = nextChildren) }
+}
+
+private fun parseScriptButtonsText(text: String): List<ScriptButtonItem> = text.lines().mapNotNull { line ->
+    val trimmed = line.trim()
+    if (trimmed.isEmpty()) return@mapNotNull null
+    val parts = trimmed.split('|', limit = 2)
+    val name = parts[0].trim()
+    if (name.isEmpty()) return@mapNotNull null
+    val visible = parts.getOrNull(1)?.trim()?.lowercase()?.let { it != "false" && it != "0" && it != "隐藏" } ?: true
+    ScriptButtonItem(name = name, visible = visible)
 }
