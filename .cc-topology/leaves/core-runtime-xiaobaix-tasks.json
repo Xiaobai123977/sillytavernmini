@@ -1,0 +1,114 @@
+{
+  "parent": "core-runtime-xiaobaix",
+  "nodes": [
+    {
+      "id": "core-runtime-xiaobaix-scheduled-tasks",
+      "name": "XiaobaiX Scheduled Tasks",
+      "kind": "service",
+      "summary": "全局/角色/预设 3 作用域本地循环任务：CRUD、确定性合并求值、按 chatId 隔离执行、防重入、每轮上限与 JSON 导入导出",
+      "description": "XiaobaiScheduledTasksService 基于 ExtensionDocumentStore 持久化 xiaobaix_scheduled_tasks_global、xiaobaix_scheduled_tasks_character_<id>、xiaobaix_scheduled_tasks_preset_<id> 与 xiaobaix_scheduled_tasks_runtime 文档；支持任务 CRUD/启停/手动运行、全局→预设→角色顺序合并、AFTER_AI/AFTER_USER/ON_CHAT_CHANGED/ON_INIT/MANUAL 触发、interval 与 floorType 判定、skipFirstTurn、maxRuns、per-chat processed key 去重、Mutex.tryLock 防重入、每次触发最多 maxTasksPerTrigger 个任务，并兼容 LittleWhiteBox 字段（interval/commands/triggerTiming/disabled）导入导出与未知字段保留。",
+      "constraints": [
+        "仅本地持久化，不下载云端任务、不访问网络",
+        "GLOBAL/PRESET/CHARACTER 独立文档命名空间，非全局任务必须绑定非空 ownerId",
+        "执行顺序严格按 GLOBAL -> PRESET -> CHARACTER，再按 order 与列表索引排序",
+        "Mutex.tryLock 防重入且每次触发最多执行 maxTasksPerTrigger 个任务，任务/模板数量与命令长度有上限",
+        "每条任务执行计数与最近触发楼层回写任务文档，运行态按 chatId 隔离并限制 64 个会话/128 条事件/512 条任务标记"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/tasks/XiaobaiScheduledTasksService.kt",
+          "symbols": [
+            "XiaobaiScheduledTasksService",
+            "XiaobaiScheduledTask",
+            "XiaobaiScheduledTaskScope",
+            "XiaobaiScheduledTaskTrigger",
+            "XiaobaiScheduledTaskFloorType",
+            "XiaobaiTaskTriggerContext",
+            "XiaobaiTaskTriggerReport",
+            "XiaobaiScheduledTasksNamespaces"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-template-engine",
+      "name": "XiaobaiX Message Template Engine",
+      "kind": "service",
+      "summary": "结构化消息模板识别、xiaobaix_message_templates 持久化、占位符提取与渲染预览及只读消息摘要",
+      "description": "XiaobaiMessageTemplateEngine 识别消息/角色卡中的标签块、状态栏、卡片 HTML/template、fenced 代码块、标记模板与占位符模板，提取 [[field]] / {{field}} / <<field>> 占位符并执行变量替换预览；通过 ExtensionDocumentStore 持久化 xiaobaix_message_templates 文档，支持用户/角色模板 CRUD、JSON 导出导入、数量与内容长度上限，以及不修改已保存消息的纯文本消息预览。",
+      "constraints": [
+        "正则字面量严格转义非量词 { } 与散落 ] 以兼容 Android ART ICU4C",
+        "模板内容上限 20000 字符、模板总数上限 200、导出/导入可逆",
+        "角色模板必须绑定非空 ownerId",
+        "消息预览只读，不修改聊天持久化数据"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/tasks/XiaobaiMessageTemplateEngine.kt",
+          "symbols": [
+            "XiaobaiMessageTemplateEngine",
+            "XiaobaiMessageTemplate",
+            "DetectedMessageTemplate",
+            "XiaobaiMessageTemplateKind",
+            "XiaobaiMessageTemplateScope",
+            "MessagePreview"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-xiaobaix-reply-progress",
+      "name": "XiaobaiX Reply Progress Tracker",
+      "kind": "service",
+      "summary": "流式回复进度纯 JVM 状态追踪：阶段、耗时、字符/思考计数、token 估算、节流与严格重置",
+      "description": "XiaobaiReplyProgressTracker 以 StateFlow 暴露 XiaobaiReplyProgressSnapshot，跟踪 chatId/requestId/active/phase(PREPARING/THINKING/STREAMING/RENDERING/IDLE)、elapsedMs、charCount、thinkingCharCount、estimatedTokens 与中文状态占位文本；流式更新按 throttleMs 节流，忽略跨会话流事件，并在完成/取消/失败/切换会话时严格重置为空闲快照。",
+      "constraints": [
+        "不启动后台协程，由调用方按需 tick 刷新耗时",
+        "跨 chatId 的流式事件被忽略，聊天切换严格重置",
+        "完成/取消/失败后快照恢复为空闲默认值"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/xiaobaix/tasks/XiaobaiReplyProgressTracker.kt",
+          "symbols": [
+            "XiaobaiReplyProgressTracker",
+            "XiaobaiReplyProgressSnapshot",
+            "XiaobaiReplyProgressPhase"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-runtime-xiaobaix-scheduled-tasks",
+      "to": "core-runtime-extension",
+      "label": "ExtensionDocumentStore 持久化任务与运行态文档",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-xiaobaix-template-engine",
+      "to": "core-runtime-extension",
+      "label": "ExtensionDocumentStore 持久化消息模板文档",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-runtime-xiaobaix-scheduled-tasks",
+      "label": "会话事件触发循环任务、手动运行与 JSON 导入导出",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-runtime-xiaobaix-template-engine",
+      "label": "识别/保存/渲染消息模板与只读预览",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-viewmodel",
+      "to": "core-runtime-xiaobaix-reply-progress",
+      "label": "流式生成更新与完成/取消/切换会话重置进度",
+      "direction": "oneway"
+    }
+  ]
+}

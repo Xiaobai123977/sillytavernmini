@@ -127,6 +127,7 @@ class ChatFacadeImpl(
     val generationInterceptors: GenerationInterceptorRegistry = GenerationInterceptorRegistry(),
     private val eventSink: suspend (TavernEvent) -> Unit = {},
     private val swipeDeletionHook: suspend (SwipeDeletion) -> Unit = {},
+    private val scheduledTaskHook: (suspend (ChatId, String, Int) -> Unit)? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -196,6 +197,20 @@ class ChatFacadeImpl(
         }
     }
 
+    /** Best-effort async hook for local scheduled task triggers; never blocks or breaks chat flow. */
+    private fun notifyScheduledTaskHook(chatId: ChatId, event: String, floor: Int) {
+        val hook = scheduledTaskHook ?: return
+        scope.launch {
+            try {
+                hook(chatId, event, floor.coerceAtLeast(-1))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Scheduled task observers must never break generation or persistence.
+            }
+        }
+    }
+
     private suspend fun emitSwipeDeletion(deletion: SwipeDeletion) {
         try {
             swipeDeletionHook(deletion)
@@ -253,6 +268,7 @@ class ChatFacadeImpl(
             is DomainResult.Ok -> {
                 _activeSession.value = saved.value
                 emitTavernEvent(TavernEventType.CHAT_CHANGED, id, mapOf("reason" to "created", "characterId" to characterId.value))
+                notifyScheduledTaskHook(id, "character_init", saved.value.messages.lastIndex)
                 saved
             }
         }
@@ -273,6 +289,7 @@ class ChatFacadeImpl(
             is DomainResult.Ok -> {
                 _activeSession.value = saved.value
                 emitTavernEvent(TavernEventType.CHAT_CHANGED, id, mapOf("reason" to "created", "groupId" to groupId.value))
+                notifyScheduledTaskHook(id, "character_init", saved.value.messages.lastIndex)
                 saved
             }
         }
@@ -289,6 +306,7 @@ class ChatFacadeImpl(
                 result.value.summary.groupId?.value?.let { put("groupId", it) }
                 previous?.let { put("previousChatId", it) }
             })
+            if (previous != chatId.value) notifyScheduledTaskHook(chatId, "chat_changed", result.value.messages.lastIndex)
             result
         }
     }
@@ -392,6 +410,7 @@ class ChatFacadeImpl(
                 emitTavernEvent(TavernEventType.USER_MESSAGE_RENDERED, chatId, mapOf("messageId" to message.id.value))
                 launchGeneration(chatId, snapshot, null, reserved)
                 handedOff = true
+                notifyScheduledTaskHook(chatId, "after_user", snapshot.messages.lastIndex)
                 DomainResult.Ok(message.id)
             } finally {
                 if (!handedOff) {
@@ -420,6 +439,7 @@ class ChatFacadeImpl(
             emitTavernEvent(TavernEventType.USER_MESSAGE_RENDERED, chatId, mapOf("messageId" to message.id.value))
             launchGeneration(chatId, snapshot, null, reserved)
             handedOff = true
+            notifyScheduledTaskHook(chatId, "after_user", snapshot.messages.lastIndex)
             DomainResult.Ok(message.id)
         } finally {
             if (!handedOff) releaseReservation(chatId, reserved)
@@ -1323,6 +1343,7 @@ class ChatFacadeImpl(
                                 "messageId" to assistant.id.value,
                                 "textLength" to text.length.toString(),
                             ))
+                            notifyScheduledTaskHook(chatId, "after_ai", saved.value.messages.lastIndex)
                             memorySnapshot = saved.value
                         }
                     }

@@ -426,6 +426,9 @@ class ZipBackupService(
             key.startsWith("imagegen-") -> "imagegen/id_$encoded.json"
             key.startsWith("memory") -> "memory/id_$encoded.json"
             key.startsWith("variable-") || key.startsWith("extension-") -> "runtime/id_$encoded.json"
+            // runtime.state.extension-documents carries all XiaobaiX runtime documents
+            // (scheduled tasks / message templates / script trees) and must stay lossless.
+            key.startsWith("runtime.state.") -> "runtime/id_$encoded.json"
             else -> "data/id_$encoded.json"
         }
     }
