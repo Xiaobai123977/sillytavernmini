@@ -234,7 +234,7 @@ class ChatViewModel(
         }
     }
     fun removeAttachment(index: Int) { mutableState.value = mutableState.value.copy(pendingAttachments = mutableState.value.pendingAttachments.filterIndexed { i, _ -> i != index }) }
-    suspend fun toggleSpeech(chatId: ChatId, message: ChatMessage) = container.speechFacade.toggleMessage(chatId, message.id, message.text)
+    suspend fun toggleSpeech(chatId: ChatId, message: ChatMessage) = container.speechFacade.toggleMessage(chatId, message.id, message.text, message.speakerCharacterId?.value, message.speakerName)
     fun stopSpeech(chatId: ChatId) = container.speechFacade.stopChat(chatId)
     suspend fun onStream(event: GenerationStreamState) {
         val current = mutableState.value
@@ -598,7 +598,7 @@ class ChatViewModel(
 
     suspend fun toggleXiaobaiSpeech(chatId: ChatId, message: ChatMessage?): DomainResult<Unit> =
         if (message == null) container.speechFacade.preview("语音朗读测试")
-        else container.speechFacade.toggleMessage(chatId, message.id, message.text)
+        else container.speechFacade.toggleMessage(chatId, message.id, message.text, message.speakerCharacterId?.value, message.speakerName)
 
     fun stopXiaobaiSpeech(chatId: ChatId) {
         container.speechFacade.stopChat(chatId)

@@ -50,6 +50,7 @@ fun CharacterEditorScreen(
     var systemPrompt by remember { mutableStateOf("") }
     var postHistory by remember { mutableStateOf("") }
     var creatorNotes by remember { mutableStateOf("") }
+    var characterVoice by remember(characterId) { mutableStateOf(container.speechFacade.config.value.voiceMap[characterId.value].orEmpty()) }
     var tagsText by remember { mutableStateOf("") }
     val alternateGreetings = remember { mutableStateListOf<String>() }
     val boundWorldbookIds = remember { mutableStateListOf<WorldbookId>() }
@@ -169,6 +170,10 @@ fun CharacterEditorScreen(
                 }
             }
             if (ok) {
+                val existingVoice = container.speechFacade.config.value.voiceMap[characterId.value].orEmpty()
+                if (characterVoice.trim() != existingVoice) {
+                    container.speechFacade.setCharacterVoice(characterId.value, characterVoice.trim().ifBlank { null })
+                }
                 when (val b = container.resourceFacade.setCharacterWorldbookBindings(
                     characterId,
                     boundWorldbookIds.toList(),
@@ -323,6 +328,13 @@ fun CharacterEditorScreen(
             EditorialTextField(systemPrompt, { systemPrompt = it }, label = "系统提示", singleLine = false, minLines = 2, maxLines = 8)
             EditorialTextField(postHistory, { postHistory = it }, label = "后置指令", singleLine = false, minLines = 2, maxLines = 8)
             EditorialTextField(creatorNotes, { creatorNotes = it }, label = "作者备注", singleLine = false, minLines = 2, maxLines = 8)
+            EditorialTextField(
+                characterVoice,
+                { characterVoice = it },
+                label = "专属朗读声线（可选）",
+                placeholder = "如 zh-CN-YunxiNeural 或 ElevenLabs Voice ID",
+                supportingText = "设置后该角色消息朗读优先使用此音色；留空则使用全局默认声线",
+            )
 
             // Alternate greetings
             EditorialCard(verticalArrangementSafePadding = 14.dp) {

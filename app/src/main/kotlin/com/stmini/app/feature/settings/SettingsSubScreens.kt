@@ -83,19 +83,82 @@ fun SettingsSpeechScreen(
     val vm = rememberSettingsViewModel(container)
     val speechConfig by container.speechFacade.config.collectAsState()
 
-    var ttsEngine by remember(speechConfig.engine) { mutableStateOf(speechConfig.engine) }
-    var ttsAuto by remember(speechConfig.autoSpeak) { mutableStateOf(speechConfig.autoSpeak) }
-    var ttsUrl by remember(speechConfig.baseUrl) { mutableStateOf(speechConfig.baseUrl) }
-    var ttsModel by remember(speechConfig.model) { mutableStateOf(speechConfig.model) }
-    var ttsVoice by remember(speechConfig.voice) { mutableStateOf(speechConfig.voice) }
-    var ttsSpeed by remember(speechConfig.speed) { mutableStateOf(formatDecimal(speechConfig.speed)) }
+    var ttsEngine by remember { mutableStateOf(speechConfig.engine) }
+    var ttsAuto by remember { mutableStateOf(speechConfig.autoSpeak) }
+    var ttsUrl by remember { mutableStateOf(speechConfig.baseUrl) }
+    var ttsModel by remember { mutableStateOf(speechConfig.model) }
+    var ttsVoice by remember { mutableStateOf(speechConfig.voice) }
+    var ttsSpeed by remember { mutableStateOf(formatDecimal(speechConfig.speed)) }
     var ttsKey by remember { mutableStateOf("") }
+    var edgeVoice by remember { mutableStateOf(speechConfig.edgeVoice) }
+    var edgePitch by remember { mutableStateOf(speechConfig.edgePitch) }
+    var azureRegion by remember { mutableStateOf(speechConfig.azureRegion) }
+    var voiceMap by remember { mutableStateOf(speechConfig.voiceMap) }
+    var mapKeyInput by remember { mutableStateOf("") }
+    var mapVoiceInput by remember { mutableStateOf("") }
+
+    var sttEngine by remember { mutableStateOf(speechConfig.sttEngine) }
+    var sttBaseUrl by remember { mutableStateOf(speechConfig.sttBaseUrl) }
+    var sttPath by remember { mutableStateOf(speechConfig.sttPath) }
+    var sttModel by remember { mutableStateOf(speechConfig.sttModel) }
+    var sttLanguage by remember { mutableStateOf(speechConfig.sttLanguage) }
+    var sttKey by remember { mutableStateOf("") }
+    var sttKeyCleared by remember { mutableStateOf(false) }
+
+    var edgeVoices by remember { mutableStateOf(EdgeVoiceListHolder.voices) }
+    var fetchingVoices by remember { mutableStateOf(false) }
+    var characters by remember { mutableStateOf<List<CharacterSummary>>(emptyList()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        when (val r = container.characterFacade.listPage(PageRequest(limit = 200))) {
+            is DomainResult.Ok -> characters = r.value.items
+            is DomainResult.Err -> Unit
+        }
+        val listed = container.speechFacade.listVoices()
+        if (listed is DomainResult.Ok && listed.value.isNotEmpty()) edgeVoices = listed.value
+    }
+
+    fun buildConfig(): SpeechConfig? = try {
+        speechConfig.rebuild(
+            engine = ttsEngine, autoSpeak = ttsAuto, baseUrl = ttsUrl,
+            model = ttsModel, voice = ttsVoice, speed = ttsSpeed.toDoubleOrNull() ?: 1.0,
+            hasApiKey = ttsKey.isNotBlank() || speechConfig.hasApiKey,
+            edgeVoice = edgeVoice, edgePitch = edgePitch, azureRegion = azureRegion,
+            voiceMap = voiceMap,
+            sttEngine = sttEngine, sttBaseUrl = sttBaseUrl, sttPath = sttPath,
+            sttModel = sttModel, sttLanguage = sttLanguage,
+            hasSttApiKey = !sttKeyCleared && (sttKey.isNotBlank() || speechConfig.hasSttApiKey),
+        )
+    } catch (e: Exception) {
+        statusText = "语音配置无效：${e.message}"; statusError = true; null
+    }
+
+    suspend fun persistAll(showToast: Boolean = true): Boolean {
+        val next = buildConfig() ?: return false
+        when (val r = vm.saveSpeech(next, ttsKey)) {
+            is DomainResult.Err -> { statusText = r.error.message; statusError = true; return false }
+            is DomainResult.Ok -> Unit
+        }
+        val sttUpdate: SecretUpdate = when {
+            sttKeyCleared -> SecretUpdate.Clear
+            sttKey.isNotBlank() -> SecretUpdate.Set(SecretMaterial.of(sttKey))
+            else -> SecretUpdate.Keep
+        }
+        if (sttUpdate != SecretUpdate.Keep && container.speechConfigRepository is com.stmini.app.platform.PersistentSpeechConfigRepository) {
+            (container.speechConfigRepository as com.stmini.app.platform.PersistentSpeechConfigRepository).saveSttSecret(sttUpdate)
+        }
+        ttsKey = ""
+        sttKey = ""
+        sttKeyCleared = false
+        if (showToast) { statusText = "语音设置已保存"; statusError = false }
+        return true
+    }
+
     Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         EditorialHeader(
-            title = "语音朗读",
+            title = "语音朗读与输入",
             onBack = onBack,
             useDisplayStyle = false,
         )
@@ -105,57 +168,200 @@ fun SettingsSpeechScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
-                Text("朗读引擎", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
-                Spacer(Modifier.height(6.dp))
+                Text("语音合成来源", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Spacer(Modifier.height(8.dp))
                 SunkenSegmentedBar(TtsEngineKind.entries.map { it.labelZh() }, ttsEngine.ordinal, { ttsEngine = TtsEngineKind.entries[it] })
                 Spacer(Modifier.height(10.dp))
                 Text("自动朗读", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 Spacer(Modifier.height(6.dp))
                 SunkenSegmentedBar(AutoSpeakMode.entries.map { it.labelZh() }, ttsAuto.ordinal, { ttsAuto = AutoSpeakMode.entries[it] })
-                if (ttsEngine == TtsEngineKind.OPENAI_COMPATIBLE) {
-                    Spacer(Modifier.height(10.dp))
-                    EditorialTextField(ttsUrl, { ttsUrl = it }, label = "接口地址")
-                    Spacer(Modifier.height(6.dp))
-                    EditorialTextField(ttsModel, { ttsModel = it }, label = "语音模型")
-                    Spacer(Modifier.height(6.dp))
-                    EditorialTextField(ttsKey, { ttsKey = it }, label = "访问密钥（留空保持不变）")
+
+                when (ttsEngine) {
+                    TtsEngineKind.SYSTEM -> {
+                        Spacer(Modifier.height(10.dp))
+                        Text("使用 Android 系统自带朗读引擎，无需联网与密钥。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Spacer(Modifier.height(8.dp))
+                        EditorialTextField(ttsVoice, { ttsVoice = it }, label = "系统音色名（可选，留空跟随系统）")
+                    }
+                    TtsEngineKind.EDGE_TTS -> {
+                        Spacer(Modifier.height(10.dp))
+                        Text("微软 Edge 大声朗读接口 · 完全免费 · 无需 API 密钥", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Spacer(Modifier.height(8.dp))
+                        EditorialTextField(edgeVoice, { edgeVoice = it }, label = "Edge 声线 ShortName", placeholder = "zh-CN-XiaoxiaoNeural")
+                        Spacer(Modifier.height(6.dp))
+                        Text("常用音色快选：", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        Spacer(Modifier.height(4.dp))
+                        SunkenSegmentedBar(
+                            edgeVoices.take(16).map { it.displayName.substringBefore(" · ") },
+                            edgeVoices.indexOfFirst { it.id == edgeVoice }.coerceAtLeast(0).let { idx -> if (edgeVoices.getOrNull(idx)?.id == edgeVoice) idx else -1 },
+                            { edgeVoice = edgeVoices[it].id },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditorialTextField(edgePitch, { edgePitch = it }, label = "音调（如 +0Hz / +5Hz / -5Hz）", modifier = Modifier.weight(1f))
+                            EditorialTextField(ttsSpeed, { ttsSpeed = it }, label = "语速（0.25–4.0）", modifier = Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryOutlineButton(
+                            text = if (fetchingVoices) "正在拉取在线音色…" else "从微软拉取最新完整声线列表",
+                            enabled = !fetchingVoices,
+                            onClick = {
+                                scope.launch {
+                                    fetchingVoices = true
+                                    val remote = withContext(Dispatchers.IO) {
+                                        runCatching { com.stmini.core.llm.EdgeTtsClient().fetchLiveVoices() }.getOrNull()
+                                    }
+                                    fetchingVoices = false
+                                    if (remote is DomainResult.Ok && remote.value.isNotEmpty()) {
+                                        edgeVoices = remote.value
+                                        EdgeVoiceListHolder.voices = remote.value
+                                        statusText = "已拉取 ${remote.value.size} 个在线声线"; statusError = false
+                                    } else {
+                                        statusText = "在线声线拉取失败，已保留内置精选音色"; statusError = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    TtsEngineKind.OPENAI_COMPATIBLE -> {
+                        Spacer(Modifier.height(10.dp))
+                        EditorialTextField(ttsUrl, { ttsUrl = it }, label = "接口地址（支持 http:// 本地服务）", placeholder = "http://127.0.0.1:8080/v1")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsModel, { ttsModel = it }, label = "语音模型", placeholder = "tts-1")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsKey, { ttsKey = it }, label = "访问密钥（本地服务可留空）")
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditorialTextField(ttsVoice, { ttsVoice = it }, label = "音色", placeholder = "alloy", modifier = Modifier.weight(1f))
+                            EditorialTextField(ttsSpeed, { ttsSpeed = it }, label = "语速（0.25–4.0）", modifier = Modifier.weight(1f))
+                        }
+                    }
+                    TtsEngineKind.ELEVENLABS -> {
+                        Spacer(Modifier.height(10.dp))
+                        EditorialTextField(ttsUrl, { ttsUrl = it }, label = "接口地址（留空使用官方 https://api.elevenlabs.io）", placeholder = "https://api.elevenlabs.io")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsVoice, { ttsVoice = it }, label = "Voice ID", placeholder = "21m00Tcm4TlvDq8ikWAM")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsModel, { ttsModel = it }, label = "模型 ID", placeholder = "eleven_multilingual_v2")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsKey, { ttsKey = it }, label = "xi-api-key 密钥（留空保持不变）")
+                    }
+                    TtsEngineKind.AZURE_TTS -> {
+                        Spacer(Modifier.height(10.dp))
+                        EditorialTextField(azureRegion, { azureRegion = it }, label = "Azure 区域（如 eastasia / eastus）")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsVoice, { ttsVoice = it }, label = "Azure 音色 ShortName", placeholder = "zh-CN-XiaoxiaoNeural")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsKey, { ttsKey = it }, label = "Ocp-Apim-Subscription-Key（留空保持不变）")
+                        Spacer(Modifier.height(6.dp))
+                        EditorialTextField(ttsSpeed, { ttsSpeed = it }, label = "语速（0.25–4.0）")
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val isSystemTts = ttsEngine == TtsEngineKind.SYSTEM
-                    EditorialTextField(
-                        value = if (isSystemTts) "" else ttsVoice,
-                        onValueChange = { if (!isSystemTts) ttsVoice = it },
-                        label = "音色",
-                        placeholder = if (isSystemTts) "系统朗读跟随系统语音引擎" else "请输入音色名",
-                        enabled = !isSystemTts,
-                        modifier = Modifier.weight(1f),
+            }
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("角色声线映射（Voice Map）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Spacer(Modifier.height(4.dp))
+                Text("为特定角色或说话人指定专属音色 ID，优先级高于全局默认音色。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                Spacer(Modifier.height(8.dp))
+                if (voiceMap.isEmpty()) {
+                    Text("暂未设置专属声线", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+                } else {
+                    voiceMap.entries.toList().forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(k, style = MaterialTheme.typography.labelLarge, color = palette.ink)
+                                Text(v, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    container.speechFacade.setCharacterVoice(k, null)
+                                    voiceMap = voiceMap - k
+                                }
+                            }) { Text("移除", color = palette.danger) }
+                        }
+                        HairlineDivider()
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (characters.isNotEmpty()) {
+                    SunkenSegmentedBar(
+                        characters.take(8).map { it.name },
+                        characters.indexOfFirst { it.id.value == mapKeyInput || it.name == mapKeyInput },
+                        { val ch = characters[it]; mapKeyInput = ch.id.value },
                     )
-                    EditorialTextField(ttsSpeed, { ttsSpeed = it }, label = "语速（0.25–4.0）", modifier = Modifier.weight(1f))
+                    Spacer(Modifier.height(6.dp))
                 }
-                Spacer(Modifier.height(12.dp))
+                EditorialTextField(mapKeyInput, { mapKeyInput = it }, label = "角色 ID 或说话人名称", placeholder = "角色 ID / 角色名")
+                Spacer(Modifier.height(6.dp))
+                EditorialTextField(mapVoiceInput, { mapVoiceInput = it }, label = "专属音色 ID", placeholder = if (ttsEngine == TtsEngineKind.ELEVENLABS) "Voice ID" else "如 zh-CN-YunxiNeural")
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryCtaButton("保存语音设置", onClick = {
+                    SecondaryOutlineButton(text = "添加 / 更新映射", onClick = {
                         scope.launch {
-                            val next = runCatching {
-                                SpeechConfig.of(
-                                    engine = ttsEngine, autoSpeak = ttsAuto, baseUrl = ttsUrl,
-                                    model = ttsModel, voice = ttsVoice, speed = ttsSpeed.toDoubleOrNull() ?: 1.0,
-                                    hasApiKey = ttsKey.isNotBlank() || speechConfig.hasApiKey,
-                                )
-                            }.getOrElse { statusText = "语音配置无效：${it.message}"; statusError = true; return@launch }
-                            when (val r = vm.saveSpeech(next, ttsKey)) {
-                                is DomainResult.Ok -> { ttsKey = ""; statusText = "语音设置已保存"; statusError = false }
-                                is DomainResult.Err -> { statusText = r.error.message; statusError = true }
+                            val voiceValue = mapVoiceInput.trim()
+                            if (mapKeyInput.isBlank() || voiceValue.isEmpty()) {
+                                statusText = "请填写角色标识与音色 ID"; statusError = true
+                            } else if (container.speechFacade.setCharacterVoice(mapKeyInput, voiceValue) is DomainResult.Ok) {
+                                voiceMap = voiceMap + (mapKeyInput.trim() to voiceValue)
+                                mapKeyInput = ""; mapVoiceInput = ""
+                                statusText = "已保存专属声线映射"; statusError = false
                             }
                         }
                     })
-                    SecondaryOutlineButton("试听", onClick = { scope.launch { vm.previewSpeech() } })
                 }
             }
+
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("语音转文字（输入）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Spacer(Modifier.height(8.dp))
+                SunkenSegmentedBar(SttEngineKind.entries.map { it.labelZh() }, sttEngine.ordinal, { sttEngine = SttEngineKind.entries[it] })
+                Spacer(Modifier.height(8.dp))
+                if (sttEngine == SttEngineKind.SYSTEM) {
+                    Text("点击聊天输入框旁的麦克风按钮即可直接语音听写；需系统具备语音识别服务。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    Spacer(Modifier.height(6.dp))
+                    EditorialTextField(sttLanguage, { sttLanguage = it }, label = "识别语言", placeholder = "zh")
+                } else {
+                    Text("兼容 OpenAI Whisper / faster-whisper / whisper.cpp 接口，本地局域网服务可留空密钥。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    Spacer(Modifier.height(8.dp))
+                    EditorialTextField(sttBaseUrl, { sttBaseUrl = it }, label = "Whisper 接口地址（支持 http://）", placeholder = "http://192.168.1.100:8000/v1")
+                    Spacer(Modifier.height(6.dp))
+                    EditorialTextField(sttPath, { sttPath = it }, label = "转录路径", placeholder = "/audio/transcriptions")
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialTextField(sttModel, { sttModel = it }, label = "模型", placeholder = "whisper-1", modifier = Modifier.weight(1f))
+                        EditorialTextField(sttLanguage, { sttLanguage = it }, label = "语言", placeholder = "zh", modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    EditorialTextField(sttKey, { sttKey = it }, label = if (speechConfig.hasSttApiKey && !sttKeyCleared) "API 密钥（已保存，留空保持不变）" else "API 密钥（可留空）")
+                    if (speechConfig.hasSttApiKey || sttKeyCleared) {
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(onClick = { sttKeyCleared = !sttKeyCleared; if (sttKeyCleared) sttKey = "" }) {
+                            Text(if (sttKeyCleared) "撤销清除密钥" else "清除已保存的 STT 密钥", color = palette.secondary)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryCtaButton("保存语音设置", onClick = { scope.launch { persistAll(true) } })
+                SecondaryOutlineButton("试听", onClick = {
+                    scope.launch {
+                        persistAll(false)
+                        val r = vm.previewSpeech(if (ttsEngine == TtsEngineKind.EDGE_TTS) "你好，这是 Edge 语音朗读试听。" else "语音朗读测试")
+                        if (r is DomainResult.Err) { statusText = r.error.message; statusError = true }
+                    }
+                })
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+private object EdgeVoiceListHolder {
+    @Volatile var voices: List<VoiceInfo> = com.stmini.core.llm.EdgeTtsClient().curatedVoices()
 }
 
 @Composable

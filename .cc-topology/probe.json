@@ -183,6 +183,14 @@
     "app-feature-manage-tags-datamaid-dialogs": {
       "status": "probed",
       "note": "Batch 7B (P2-02): TagsAndDataMaidDialogs.kt (TagManagerDialog/BulkEditDialog/DataMaidDialog) wired into CharactersScreen, ResourcesScreen worldbooks and SettingsBackupScreen; verified via :app:compileDebugKotlin."
+    },
+    "core-llm-clients-edge-tts": {
+      "status": "probed",
+      "note": "Batch 7C (P2-08): Native Microsoft Edge TTS WebSocket client with Sec-MS-GEC SHA-256 token, speech.config + SSML frames, 16 MiB cap, cancellation cleanup, curated/live voices verified via Batch7EdgeTtsAndWhisperSttTest (MockWebServer WebSocket upgrade)."
+    },
+    "app-platform-speech-input": {
+      "status": "probed",
+      "note": "Batch 7C (P2-08): AndroidSpeechInput system SpeechRecognizer dictation + AudioRecord 60s PCM/WAV capture for Whisper API with safe RECORD_AUDIO/recognizer fallback and release lifecycle; wired in StminiAppContainer and released in close()."
     }
   },
   "checks": [
@@ -480,6 +488,26 @@
       "name": "batch7b-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 7B (P2-02) coordinator final verification: 760/760 unit tests passed (core-model 30, core-storage 115, core-llm 67, core-engine 325, core-runtime 103, app 120), :app:assembleDebug passed (20.61 MB, 0 new deps), topology coverage 256/256 (0 gaps)."
+    },
+    {
+      "name": "batch7c-core-model-and-core-llm-tests",
+      "status": "passed",
+      "note": "Ran .\\gradlew.bat :core-model:test :core-llm:test --no-daemon: BUILD SUCCESSFUL (core-model + core-llm incl. Batch7EdgeTtsAndWhisperSttTest covering Edge TTS MockWebServer WS exchange, Sec-MS-GEC, SSML escaping, cancellation, 16 MiB cap, ElevenLabs/Azure dispatch, Whisper STT multipart with empty/Bearer key). 0 new Gradle deps."
+    },
+    {
+      "name": "batch7c-core-engine-speech-and-icu-guard-tests",
+      "status": "passed",
+      "note": "Ran .\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.facade.*Speech*\" --tests \"com.stmini.core.engine.facade.Batch7*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon: BUILD SUCCESSFUL (SpeechFacadeTest, Batch7SpeechVoiceMapTest, Batch7TagFilterBulkEditTest and AndroidIcuRegexGuardTest all passed; no unfiltered core-engine run)."
+    },
+    {
+      "name": "batch7c-app-tests-and-compile",
+      "status": "passed",
+      "note": "Ran .\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon: BUILD SUCCESSFUL, all app unit tests (including Batch7SpeechConfigPersistenceTest roundtrip + legacy v1 compatibility) and compileDebugKotlin passed; RECORD_AUDIO manifest permission, speechInput container wiring and Chinese UI integrated."
+    },
+    {
+      "name": "batch7c-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 258, owned_files 258, unowned_files 0, gaps 0. Registered core-llm-clients-edge-tts (EdgeTtsClient.kt) and app-platform-speech-input (AndroidSpeechInput.kt) in 2-space UTF-8 leaf JSON."
     }
   ],
   "passes": {}

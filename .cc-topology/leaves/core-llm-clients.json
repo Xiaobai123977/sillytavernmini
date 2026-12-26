@@ -121,6 +121,34 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-llm-clients-edge-tts",
+      "name": "Native Microsoft Edge TTS Client",
+      "kind": "client",
+      "summary": "原生微软 Edge 大声朗读 WebSocket TTS 客户端，零 API 密钥与精选/在线音色目录。",
+      "description": "EdgeTtsClient 使用 OkHttp WebSocket 与 SHA-256 计算 Sec-MS-GEC，发送 speech.config 与 XML 转义后的 SSML（语速/音调 prosody），解析 2 字节大端头长的 Path:audio 二进制帧并在 Path:turn.end 结束，限制 16 MiB 音频并支持协程取消清理与精选/远程音色列表。",
+      "constraints": [
+        "总音频响应字节上限 16 MiB（MAX_BYTES）",
+        "连接与整体合成受超时保护（默认 45 秒 synthesisTimeoutMs）",
+        "完成、失败或协程取消时关闭/取消底层 WebSocket",
+        "纯 JVM OkHttp + MessageDigest，无新增 Gradle 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/EdgeTtsClient.kt",
+          "symbols": [
+            "EdgeTtsClient",
+            "EdgeTtsClient.synthesize",
+            "EdgeTtsClient.computeSecMsGec",
+            "EdgeTtsClient.buildSsml",
+            "EdgeTtsClient.curatedVoices",
+            "EdgeTtsClient.fetchLiveVoices",
+            "EdgeTtsClient.CURATED_VOICES",
+            "EdgeTtsClient.MAX_BYTES"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -200,6 +228,24 @@
       "from": "core-llm-clients-speech",
       "to": "external",
       "label": "TTS HTTP endpoint",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-edge-tts",
+      "to": "core-model-llm",
+      "label": "SpeechClient / SpeechConfig / SpeechAudioPayload / VoiceInfo",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-edge-tts",
+      "to": "external",
+      "label": "Microsoft Edge TTS WebSocket & voices HTTPS",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-speech",
+      "to": "core-llm-clients-edge-tts",
+      "label": "EDGE_TTS engine dispatch & listVoices",
       "direction": "oneway"
     }
   ]

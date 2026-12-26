@@ -991,6 +991,7 @@ fun ChatRoomScreen(
             }
 
             ChatBottomComposer(
+                container = container,
                 input = input,
                 quickReplies = quickReplies,
                 pendingAttachments = vmState.pendingAttachments,
@@ -2099,6 +2100,7 @@ private fun FloatingSessionScriptOverlay(
 
 @Composable
 private fun ChatBottomComposer(
+    container: StminiAppContainer,
     input: String,
     quickReplies: List<QuickReplyChipItem>,
     pendingAttachments: List<PendingUserAttachment>,
@@ -2116,6 +2118,52 @@ private fun ChatBottomComposer(
 ) {
     val palette = StminiThemeTokens.palette
     val hasDraft = input.isNotBlank() || pendingAttachments.isNotEmpty()
+
+    val sttContext = LocalContext.current
+    val sttScope = rememberCoroutineScope()
+    val speechConfig by container.speechFacade.config.collectAsState()
+    var isRecordingInput by remember { mutableStateOf(false) }
+    var sttBusy by remember { mutableStateOf(false) }
+    var micStatus by remember { mutableStateOf<String?>(null) }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) micStatus = "未获得录音权限，无法使用语音输入"
+    }
+    fun startStt() {
+        val speechInput = container.speechInput
+        if (speechInput == null) { micStatus = "当前环境不支持麦克风输入"; return }
+        val hasPerm = sttContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) { audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO); return }
+        sttScope.launch {
+            sttBusy = true
+            try {
+                if (speechConfig.sttEngine == SttEngineKind.WHISPER_API) {
+                    if (!isRecordingInput) {
+                        when (val r = speechInput.startWhisperRecording()) {
+                            is DomainResult.Ok -> { isRecordingInput = true; micStatus = "正在录音，再次点击麦克风结束并识别" }
+                            is DomainResult.Err -> { micStatus = r.error.message }
+                        }
+                    } else {
+                        isRecordingInput = false
+                        micStatus = "正在识别语音…"
+                        val stop = speechInput.stopWhisperRecording()
+                        if (stop is DomainResult.Err) { micStatus = stop.error.message }
+                        else if (stop is DomainResult.Ok) {
+                            when (val tr = container.speechFacade.transcribe(stop.value)) {
+                                is DomainResult.Ok -> { if (tr.value.text.isNotBlank()) onInputChange(if (input.isBlank()) tr.value.text else input.trimEnd() + " " + tr.value.text); micStatus = null }
+                                is DomainResult.Err -> { micStatus = tr.error.message }
+                            }
+                        }
+                    }
+                } else {
+                    micStatus = "请开始说话…"
+                    when (val r = speechInput.startSystemRecognition(speechConfig.sttLanguage)) {
+                        is DomainResult.Ok -> { onInputChange(if (input.isBlank()) r.value else input.trimEnd() + " " + r.value); micStatus = null }
+                        is DomainResult.Err -> { micStatus = r.error.message }
+                    }
+                }
+            } finally { sttBusy = false }
+        }
+    }
 
     Column(
         Modifier
@@ -2148,6 +2196,13 @@ private fun ChatBottomComposer(
                         Text(qr.label, style = MaterialTheme.typography.labelMedium, color = palette.secondary, maxLines = 1)
                     }
                 }
+            }
+        }
+
+        micStatus?.let { notice ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(notice, style = MaterialTheme.typography.labelSmall, color = if (isRecordingInput) palette.cta else palette.secondary, maxLines = 2, modifier = Modifier.weight(1f))
+                TextButton(onClick = { micStatus = null }) { Text("知道了", style = MaterialTheme.typography.labelSmall) }
             }
         }
 
@@ -2199,6 +2254,20 @@ private fun ChatBottomComposer(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(StminiIcons.Plus, contentDescription = "添加附件", tint = palette.ink, modifier = Modifier.size(18.dp))
+            }
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(if (isRecordingInput || sttBusy) palette.cta.copy(alpha = 0.16f) else palette.surfaceSunk)
+                    .clickable(enabled = !sttBusy || isRecordingInput) { startStt() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (isRecordingInput) "■" else "🎤",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isRecordingInput) palette.cta else palette.ink,
+                )
             }
             TextField(
                 value = input,

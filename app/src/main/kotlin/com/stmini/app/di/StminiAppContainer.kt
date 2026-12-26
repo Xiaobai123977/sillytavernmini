@@ -127,6 +127,7 @@ class StminiAppContainer(
     val speechConfigRepository: SpeechConfigRepository = speechConfigRepositoryOverride ?: PersistentSpeechConfigRepository(secretStore, AtomicJsonFile(File(filesDirectory, "speech-config.json")))
     val speechClient: SpeechClient = OkHttpSpeechClient(secretStore)
     val speechOutput: SpeechOutputAdapter = platformContext?.let(::AndroidSpeechOutput) ?: NoOpSpeechOutput
+    val speechInput: com.stmini.app.platform.AndroidSpeechInput? = platformContext?.let { com.stmini.app.platform.AndroidSpeechInput(it) }
     val speechFacade: SpeechFacade = SpeechFacadeImpl(speechConfigRepository, speechClient, speechOutput)
     init {
         catalogScope.launch { modelCatalogRegistry.restoreFromCache(); modelCatalogRegistry.refresh(force = false) }
@@ -667,7 +668,7 @@ class StminiAppContainer(
         catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_restore_failed", failure.message ?: "Backup restore failed")) }
     }
 
-    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); speechOutput.release() }
+    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); speechOutput.release(); speechInput?.release() }
 
     fun saveEmbeddingSelection(providerId: String?, modelId: String?) {
         val next = EmbeddingSelection(providerId?.trim().orEmpty(), modelId?.trim().orEmpty())
