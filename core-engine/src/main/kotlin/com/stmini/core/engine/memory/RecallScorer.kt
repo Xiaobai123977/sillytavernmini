@@ -1,5 +1,7 @@
 package com.stmini.core.engine.memory
 
+import com.stmini.core.model.RerankConfig
+import com.stmini.core.model.RerankScore
 import com.stmini.core.model.RecallAtom
 import kotlin.math.ln
 import kotlin.math.max
@@ -82,6 +84,48 @@ class RecallScorer(
             }
         }
         return selected
+    }
+
+    /**
+     * Blends lexical/RRF fused scores with cross-encoder rerank scores. `rerankScores` are indexed
+     * by atom id (already mapped from document positions). alwaysOn atoms keep their absolute
+     * priority and character-budget trimming semantics; atoms missing a rerank score fall back to
+     * their original fused score scaled by (1 - blendWeight).
+     */
+    fun blendWithRerank(
+        ranked: List<ScoredRecall>,
+        rerankScores: Map<String, Double>,
+        config: RerankConfig,
+        topK: Int = 8,
+        budgetChars: Int = 1000,
+    ): List<ScoredRecall> {
+        if (ranked.isEmpty() || !config.enabled || rerankScores.isEmpty() || config.blendWeight <= 0.0) return ranked
+        val weight = config.blendWeight.coerceIn(0.0, 1.0)
+        val selected = mutableListOf<ScoredRecall>()
+        var remaining = budgetChars
+        for (row in ranked) {
+            if (!row.atom.alwaysOn || selected.size >= topK) continue
+            selected += ScoredRecall(row.atom, row.lexicalScore, row.vectorScore, Double.POSITIVE_INFINITY)
+            remaining = (remaining - row.atom.text.length).coerceAtLeast(0)
+        }
+        val blended = ranked.filterNot { it.atom.alwaysOn }.map { row ->
+            val rerank = rerankScores[row.atom.id]
+            val fused = if (rerank == null) row.fusedScore * (1.0 - weight)
+            else row.fusedScore * (1.0 - weight) + normalize(rerank) * weight
+            ScoredRecall(row.atom, row.lexicalScore, row.vectorScore, fused)
+        }.sortedWith(compareByDescending<ScoredRecall> { it.fusedScore }.thenBy { it.atom.id })
+        for (row in blended) {
+            if (selected.size >= topK) break
+            if (row.atom.text.length > remaining) continue
+            selected += row
+            remaining -= row.atom.text.length
+        }
+        return selected
+    }
+
+    private fun normalize(score: Double): Double = when {
+        score !in 0.0..1.0 -> score.coerceIn(0.0, 10.0) / 10.0
+        else -> score
     }
 
     private fun terms(text: String): List<String> {

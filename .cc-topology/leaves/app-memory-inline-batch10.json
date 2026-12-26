@@ -1,0 +1,27 @@
+{
+  "parent": "app-feature-chat",
+  "nodes": [
+    {
+      "id": "app-feature-chat-floor-inline-summary",
+      "name": "Floor Inline Summary Bar (Batch 10)",
+      "kind": "ui",
+      "summary": "可折叠楼层内联记忆摘要条与实体徽章，中文编辑风",
+      "description": "FloorInlineSummaryBar.kt 提供 FloorInlineSummaryBar Compose 组件（默认折叠为单行“记忆摘要 · …”芯片，平滑展开显示摘要文本、最多 4 个实体徽章与“重摘本楼”操作）以及纯函数辅助 entityCategoryLabelZh 与 floorSummaryChipText 供 ViewModel/测试复用；MemoryCenterSection 新增结构化实体视图（时间/物品/场景/NPC 关系筛选芯片）、查询改写与 Rerank 设置卡片（预设选择、接口地址/模型/融合权重/TopN、内联摘要条开关）与批量补摘控制（强制重摘、LinearProgressIndicator 实时进度）。",
+      "constraints": [
+        "默认折叠，展开动画使用 AnimatedVisibility",
+        "实体徽章最多展示 4 个",
+        "纯函数辅助与 Compose 组件同文件，便于测试复用",
+        "批量补摘进度通过容器 memoryFacade 上报的 BatchBackfillProgress 驱动"
+      ],
+      "code_anchors": [
+        { "path": "app/src/main/kotlin/com/stmini/app/feature/chat/FloorInlineSummaryBar.kt", "symbols": ["FloorInlineSummaryBar", "entityCategoryLabelZh", "floorSummaryChipText"] },
+        { "path": "app/src/main/kotlin/com/stmini/app/feature/resources/MemoryCenterSection.kt", "symbols": ["MemoryCenterSection"] }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "app-feature-chat-floor-inline-summary", "to": "core-model-memory-advanced-batch10", "label": "消费 FloorInlineSummary/MemoryEntityCategory/MemoryStructuredEntity", "direction": "oneway" },
+    { "from": "app-feature-chat-floor-inline-summary", "to": "app-di", "label": "通过 StminiAppContainer 访问 memoryFacade", "direction": "oneway" },
+    { "from": "app-feature-chat-floor-inline-summary", "to": "app-shell", "label": "使用暖象牙主题令牌与通用组件", "direction": "oneway" }
+  ]
+}

@@ -38,7 +38,7 @@
     },
     "app-webview-bootstrap-builder": {
       "status": "probed",
-      "note": "Batch 10 (P3-01): WebViewBootstrapBuilder 在卡片 installApi 中暴露 globalThis.STBaiBaiImage（version/isAvailable/planFloor/planFocusedExcerpt/generateImage/listFloorImages/getAppearance），无宿主时干净 reject；经 Node --check 与 vm 沙箱运行时测试 StBaiBaiImageBootstrapTest 验证。"
+      "note": "Batch 1 (P0-11a+P1-02a): cardHtml & host bootstrap verified via :app:testDebugUnitTest (55/55) + Node v24 syntax/runtime checks."
     },
     "app-webview-host": {
       "status": "probed",
@@ -323,6 +323,22 @@
     "app-feature-chat-baibai-focused-dialogs": {
       "status": "probed",
       "note": "Batch 10 (P3-01): 新建解耦 BaiBaiImageFocusedDialogs.kt（FocusedExcerptImageDialog、MossComicEditorCard/PreviewGrid、BaiBaiImageHost 一键挂载）；经 :app:compileDebugKotlin 验证。"
+    },
+    "core-model-memory-advanced-batch10": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): MemoryAdvancedModels.kt pure-JVM (RerankProviderPreset/RerankConfig/RerankScore/RerankClient, QueryRewriteConfig/MemoryQueryRewriter, FloorInlineSummary/MemoryEntityCategory/MemoryStructuredEntity, BatchBackfill*) + MemoryConfig backward-compatible defaults in MemoryModels.kt; :core-model:test green."
+    },
+    "core-llm-clients-rerank": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): OkHttpRerankClient standard /rerank endpoint (OpenAI-compatible/Cohere/Jina/SiliconFlow), relevance_score+score fields, index bounds guard, 4 MiB cap, per-call timeout, cancellation-aware Call cancel; Batch10RerankClientTest 8/8 via :core-llm:test MockWebServer (97 tests total green)."
+    },
+    "core-engine-memory-advanced-batch10": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): HeuristicMemoryQueryRewriter (CJK bigram/Latin extraction, markdown/HTML/template strip, short-query context enrichment), RecallScorer.blendWithRerank (alwaysOn priority + budget preserved), RecallCoordinator/MemoryFacadeImpl optional default-null rerank/rewrite params with silent fallback, FloorSummaryMapper (sourceMessageId/floor/id-prefix), MemoryEntityExtractor (markers + JSON extra, dedup), BatchBackfillEngine (bounded batches, cancellation propagation, failure accounting), MemoryFacadeImpl.backfillSummaries/floorSummaries/structuredEntities; Batch10MemoryAdvancedTest 22/22 + AndroidIcuRegexGuardTest green (targeted :core-engine:test)."
+    },
+    "app-feature-chat-floor-inline-summary": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): FloorInlineSummaryBar.kt collapsible Chinese chip (AnimatedVisibility, entity badges, 重摘本楼 action) + MemoryCenterSection structured entity view (时间/物品/场景/NPC关系 filter chips), query rewrite & rerank settings card, batch backfill controls with LinearProgressIndicator; :app:testDebugUnitTest 141/141 + :app:compileDebugKotlin green."
     }
   },
   "checks": [
@@ -775,20 +791,17 @@
       "name": "batch10-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files=285 owned_files=285 unowned_files=0 gaps=[]"
+    },
+    {
+      "name": "batch10-p3-02-required-gradle-verification",
+      "status": "passed",
+      "note": "Commands: .\\gradlew.bat :core-model:test :core-llm:test --no-daemon (core-llm 97/97 incl. Batch10RerankClientTest 8/8 MockWebServer: OpenAI-compatible/Cohere/Jina/SiliconFlow parsing, timeout, HTTP error mapping, invalid index guard, unconfigured no-network); .\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.memory.*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon (Batch10MemoryAdvancedTest 22/22 + all memory suites + ICU guard green); .\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon (app 141/141). 0 new Gradle dependencies; forbidden shared files untouched; constructor signatures 100% source-compatible."
+    },
+    {
+      "name": "batch10-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 287, owned_files 287, unowned_files 0, gaps 0. Registered 4 new batch10 leaves (core-model-memory-batch10, core-llm-rerank-batch10, core-engine-memory-batch10, app-memory-inline-batch10) with 2-space UTF-8 JSON."
     }
   ],
-  "passes": {
-    "app/src/main/kotlin/com/stmini/app/ui/StminiLabels.kt": {
-      "kind": "unowned_file",
-      "note": "仅为新增的 ImageBackendKind.WEBUI 在表达式 when 中补 1 行穷尽分支（Kotlin 2.x 必须），否则 :app 无法编译；已同步写入 labelZh 标签 WebUI (A1111/Forge)。"
-    },
-    "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsScreen.kt": {
-      "kind": "unowned_file",
-      "note": "仅为新增的 ImageBackendKind.WEBUI 在 imageSummary 的表达式 when 中补 3 行穷尽分支，保证设置首页摘要展示 WebUI 地址并正常编译。"
-    },
-    "core-storage/src/main/kotlin/com/stmini/core/storage/image/JvmImageGenRepository.kt": {
-      "kind": "unowned_file",
-      "note": "ImageGenConfig.webUi / includeMemorySummaryInPrompt 与 FloorImageRecord.anchor* / missingMedia / comicLayout 均在 :core-storage 手动 JSON 编解码器中落盘，补充向后兼容字段编解码防止重启丢配置与锚点（数据无丢失不变量）。"
-    }
-  }
+  "passes": {}
 }

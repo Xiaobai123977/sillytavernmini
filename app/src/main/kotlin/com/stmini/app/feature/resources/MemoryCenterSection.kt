@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.feature.chat.entityCategoryLabelZh
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
@@ -25,6 +26,18 @@ private fun MemoryAccessPolicy.labelZh(): String = when (this) {
     MemoryAccessPolicy.GLOBAL_READ_ONLY -> "全局只读"
     MemoryAccessPolicy.GLOBAL_READ_WRITE -> "全局读写"
 }
+
+private fun rerankPresetLabelZh(preset: RerankProviderPreset): String = when (preset) {
+    RerankProviderPreset.OPENAI_COMPATIBLE -> "OpenAI 兼容"
+    RerankProviderPreset.COHERE -> "Cohere"
+    RerankProviderPreset.JINA -> "Jina"
+    RerankProviderPreset.SILICONFLOW -> "硅基流动"
+}
+
+private val entityCategories = listOf(
+    MemoryEntityCategory.TIME, MemoryEntityCategory.ITEM,
+    MemoryEntityCategory.SCENE, MemoryEntityCategory.NPC_RELATION,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,6 +61,22 @@ internal fun MemoryCenterSection(
     var editingAtom by remember { mutableStateOf<RecallAtom?>(null) }
     var creatingAtom by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<RecallAtom?>(null) }
+
+    // Batch 10: structured entities + advanced config + backfill states
+    var structuredEntities by remember { mutableStateOf<Map<MemoryEntityCategory, List<MemoryStructuredEntity>>>(emptyMap()) }
+    var entityFilter by remember { mutableStateOf<MemoryEntityCategory?>(null) }
+    var rewriteEnabled by remember { mutableStateOf(false) }
+    var rewriteUseLlm by remember { mutableStateOf(false) }
+    var rerankEnabled by remember { mutableStateOf(false) }
+    var rerankPreset by remember { mutableStateOf(RerankProviderPreset.OPENAI_COMPATIBLE) }
+    var rerankBaseUrl by remember { mutableStateOf("") }
+    var rerankModel by remember { mutableStateOf("") }
+    var rerankBlendText by remember { mutableStateOf("0.65") }
+    var rerankTopNText by remember { mutableStateOf("12") }
+    var showFloorInline by remember { mutableStateOf(true) }
+    var forceReDistill by remember { mutableStateOf(false) }
+    var backfillRunning by remember { mutableStateOf(false) }
+    var backfillProgress by remember { mutableStateOf<BatchBackfillProgress?>(null) }
 
     // Profile form states
     var accessPolicy by remember { mutableStateOf(MemoryAccessPolicy.PRIVATE) }
@@ -78,6 +107,10 @@ internal fun MemoryCenterSection(
         checkpoint = if (scopeKind == MemoryScopeKind.CHAT && activeSession != null) {
             (container.memoryFacade.getMemoryCheckpoint(activeSession!!.summary.id) as? DomainResult.Ok)?.value
         } else null
+        when (val e = container.memoryFacade.structuredEntities(scopeKind, scopeId)) {
+            is DomainResult.Ok -> structuredEntities = e.value
+            is DomainResult.Err -> Unit
+        }
     }
 
     LaunchedEffect(scopeKind, scopeId) { reload() }
@@ -282,6 +315,133 @@ internal fun MemoryCenterSection(
                     }
                 }
             })
+        }
+
+        // ===== Batch 10: Structured Entity View =====
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("结构化实体", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                entityCategories.forEach { category ->
+                    SunkenChip(
+                        text = entityCategoryLabelZh(category),
+                        selected = entityFilter == category,
+                        onClick = { entityFilter = if (entityFilter == category) null else category },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            val visibleEntities = structuredEntities.entries
+                .filter { entityFilter == null || it.key == entityFilter }
+                .flatMap { it.value }
+            if (visibleEntities.isEmpty()) {
+                Text("暂无结构化实体，蒸馏记忆后自动提取。", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
+            } else {
+                visibleEntities.take(24).forEach { entity ->
+                    Text(
+                        "• [${entityCategoryLabelZh(entity.category)}] ${entity.name}" + if (entity.detail.isNotBlank()) "：${entity.detail}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        // ===== Batch 10: Query Rewrite & Rerank settings =====
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("查询改写与重排序", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Spacer(Modifier.height(6.dp))
+            EditorialSwitchRow("启用查询改写", rewriteEnabled, { rewriteEnabled = it })
+            EditorialSwitchRow("使用大模型改写", rewriteUseLlm, { rewriteUseLlm = it })
+            EditorialSwitchRow("启用 Rerank 重排序", rerankEnabled, { rerankEnabled = it })
+            if (rerankEnabled) {
+                Spacer(Modifier.height(4.dp))
+                Text("服务商预设", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RerankProviderPreset.entries.forEach { preset ->
+                        SunkenChip(
+                            text = rerankPresetLabelZh(preset),
+                            selected = rerankPreset == preset,
+                            onClick = { rerankPreset = preset },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(rerankBaseUrl, { rerankBaseUrl = it }, label = "接口地址", modifier = Modifier.weight(1f))
+                    EditorialTextField(rerankModel, { rerankModel = it }, label = "模型", modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(rerankBlendText, { rerankBlendText = it }, label = "融合权重 0..1", modifier = Modifier.weight(1f))
+                    EditorialTextField(rerankTopNText, { rerankTopNText = it }, label = "Top N", modifier = Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            EditorialSwitchRow("楼层内联记忆摘要条", showFloorInline, { showFloorInline = it })
+        }
+
+        // ===== Batch 10: Batch backfill / re-distill controls =====
+        if (scopeKind == MemoryScopeKind.CHAT && activeSession != null) {
+            EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                Text("批量补摘楼层摘要", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                Spacer(Modifier.height(6.dp))
+                EditorialSwitchRow("强制重新蒸馏", forceReDistill, { forceReDistill = it })
+                if (backfillProgress != null) {
+                    val progressValue = backfillProgress!!
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = {
+                            if (progressValue.totalBatches <= 0) 1f
+                            else progressValue.completedBatches.toFloat() / progressValue.totalBatches
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "批次 ${progressValue.completedBatches}/${progressValue.totalBatches} · 新增 ${progressValue.atomsCreated} 条 · 跳过 ${progressValue.skippedMessages} 楼 · 失败 ${progressValue.failedBatches} 批",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondary,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                SecondaryOutlineButton(
+                    if (backfillRunning) "补摘中…" else "开始批量补摘",
+                    onClick = {
+                        if (backfillRunning) return@SecondaryOutlineButton
+                        backfillRunning = true
+                        scope.launch {
+                            try {
+                                val snapshot = container.chatFacade.openSession(activeSession!!.summary.id)
+                                if (snapshot is DomainResult.Ok) {
+                                    val result = container.memoryFacade.backfillSummaries(
+                                        chatId = snapshot.value.summary.id,
+                                        messages = snapshot.value.messages,
+                                        batchSize = 6,
+                                        forceReDistill = forceReDistill,
+                                        onProgress = { backfillProgress = it },
+                                    )
+                                    when (result) {
+                                        is DomainResult.Ok -> onMessage("补摘完成：${result.value.atomsCreated} 条新增", false)
+                                        is DomainResult.Err -> onMessage(result.error.message, true)
+                                    }
+                                    reload()
+                                }
+                            } finally {
+                                backfillRunning = false
+                            }
+                        }
+                    },
+                )
+            }
         }
     }
 

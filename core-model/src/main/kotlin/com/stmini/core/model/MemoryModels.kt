@@ -190,3 +190,13 @@ class DefaultMemoryDistillationCoordinator : MemoryDistillationCoordinator {
         indexAtom: suspend (RecallAtom) -> DomainResult<VectorIndexBatchResult>,
     ) = commitMemoryThenIndex(durableCommit, indexAtoms, indexAtom)
 }
+
+/**
+ * Memory center advanced configuration. Purely additive with safe defaults so that existing
+ * persisted JSON (which lacks these fields) stays backward-compatible.
+ */
+data class MemoryConfig(
+    val rerankConfig: RerankConfig = RerankConfig(),
+    val queryRewriteConfig: QueryRewriteConfig = QueryRewriteConfig(),
+    val showFloorInlineSummary: Boolean = true,
+)
