@@ -1,0 +1,54 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-facade-connection-profiles",
+      "name": "Connection Profile Service & Modern Default Preset Catalog",
+      "kind": "service",
+      "summary": "互斥锁保护的连接档案服务（保存/切换/删除/幂等持久化）与 4 个精选现代默认预设种子的幂等补种目录。",
+      "description": "ConnectionProfileService 以 Mutex 保护 StateFlow<ConnectionProfilesState>，提供 restore/listProfiles/activeProfile/findByIdOrName（精确 id → 大小写不敏感精确名 → 唯一前缀）/saveProfile（非空名称校验与跨 id 重名 Conflict）/deleteProfile（删除激活档案同时清除 activeProfileId）/captureCurrentAsProfile/applyProfile（回调成功后原子记录激活档案）/clearActiveProfile，经 ConnectionProfileStorePort 幂等持久化。ModernDefaultPresetCatalog 提供 4 个与 OpenAiPresetParser/ReasoningTemplateCatalog 100% 兼容的现代 Chat Completion 预设种子（modern_rp_balanced/claude_literary_narrative/reasoning_deepseek_gemini/clean_assistant_minimal），seedMissingPresets 仅导入名称不存在的种子、绝不覆盖同名用户预设；ConnectionProfileHost 为轻量宿主挂载点（共享服务实例与可选采集回调）。",
+      "constraints": [
+        "core-engine 仅依赖 core-model，纯 JVM",
+        "seedMissingPresets 幂等：同名预设存在时跳过且不调用 importPreset",
+        "applyProfile 回调失败时档案状态保持不变",
+        "每个种子 rawJson 必须能被 OpenAiPresetParser 干净解析（prompts/promptOrder 非空且无悬空 order 项）"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/ConnectionProfileService.kt",
+          "symbols": [
+            "ConnectionProfileService",
+            "ConnectionProfileService.restore",
+            "ConnectionProfileService.findByIdOrName",
+            "ConnectionProfileService.saveProfile",
+            "ConnectionProfileService.applyProfile"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/preset/ModernDefaultPresetCatalog.kt",
+          "symbols": [
+            "ModernDefaultPresetSeed",
+            "ModernDefaultPresetCatalog",
+            "ModernDefaultPresetCatalog.seeds",
+            "ModernDefaultPresetCatalog.seedMissingPresets",
+            "ModernDefaultPresetCatalog.verifyAllSeedsParse"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/ConnectionProfileHost.kt",
+          "symbols": [
+            "ConnectionProfileHost"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-facade-connection-profiles",
+      "to": "core-engine-prompt",
+      "label": "预设种子 JSON 由 OpenAiPresetParser 校验解析",
+      "direction": "oneway"
+    }
+  ]
+}

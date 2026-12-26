@@ -235,6 +235,18 @@
     "app-feature-chat-translate-caption": {
       "status": "probed",
       "note": "Batch 8C (P2-05): SettingsTranslateCaptionScreen + MessageTranslationWidgets + SettingsScreen optional onOpenTranslateCaption row verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-model-llm-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfile/ConnectionProfilesState/ConnectionProfileStorePort/InMemoryConnectionProfileStore/ConnectionProfileCodec verified via :core-model:test green (graceful fallback on malformed JSON, active-id dangling drop)."
+    },
+    "core-engine-facade-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfileService (mutex-guarded CRUD/persistence/applyProfile) + ModernDefaultPresetCatalog (4 seeds parse via OpenAiPresetParser, seedMissingPresets idempotent, never overwrites user presets) + ConnectionProfileHost verified via Batch9ConnectionProfileAndSeedsTest 7/7 + AndroidIcuRegexGuardTest green."
+    },
+    "app-feature-manage-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfileManagerDialog/ModernDefaultPresetsDialog/SettingsAiScreen profile card + /profile /profile-list /profile-get /profile-create /profile-update slash commands verified via Batch9ProfileSlashCommandTest 2/2 + :app:compileDebugKotlin + full :app:testDebugUnitTest green."
     }
   },
   "checks": [
@@ -612,6 +624,11 @@
       "name": "batch8-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 8 (P2-03 + P2-04 + P2-05) coordinator final verification after merging all 3 parallel workers, fixing MessageTranslateActionButton clickable, and wiring AppearanceAndThemeStore/MainActivity/StminiWebViewHost customCss/ChatBackgroundLayer/TranslateAndCaptionService/ChatFacadeImpl imageCaptionHook/StminiNavGraph: 830/830 unit tests passed (core-model 30, core-storage 117, core-llm 89, core-engine 356, core-runtime 103, app 135), :app:assembleDebug passed (19.83 MB, 0 new deps), topology coverage 269/269 (0 gaps)."
+    },
+    {
+      "name": "batch9b-connection-profiles-and-seeds",
+      "status": "passed",
+      "note": "Batch 9B (P2-07a): :core-model:test green; :core-engine:test Batch9 facade (7/7) + preset.* + AndroidIcuRegexGuardTest green; :app:testDebugUnitTest + :app:compileDebugKotlin green with Batch9ProfileSlashCommandTest (2/2) covering /profile, /profile-list, /profile-get, /profile-create, /profile-update and /profile None end-to-end through AppStscriptHostBridge. 4 modern default preset seeds parse cleanly with valid promptOrder & prompts; seedMissingPresets idempotent and never overwrites same-name user presets; forbidden parallel-worker files untouched."
     }
   ],
   "passes": {}
