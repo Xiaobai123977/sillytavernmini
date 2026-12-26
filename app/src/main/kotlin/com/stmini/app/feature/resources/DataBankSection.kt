@@ -89,7 +89,7 @@ internal fun DataBankSection(
         }
     }
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 PrimaryCtaButton("导入文档", onClick = { importLauncher.launch(arrayOf(IMPORT_MIME_TYPES, "*/*")) })
@@ -198,7 +198,7 @@ internal fun DataBankSection(
             shape = StminiShapes.Large,
             title = { Text("预览 · " + doc.title, style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(doc.scope.badge() + " · " + doc.chunkCount + " 块 · " + doc.charCount + " 字", style = MaterialTheme.typography.labelMedium, color = palette.tertiary)
                     if (chunks.isEmpty()) {
                         Text("（无文本块）", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
