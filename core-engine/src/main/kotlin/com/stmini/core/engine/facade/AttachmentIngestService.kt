@@ -2,9 +2,11 @@ package com.stmini.core.engine.facade
 
 import com.stmini.core.model.AttachmentKind
 import com.stmini.core.model.BoundedByteSource
+import com.stmini.core.model.CaptionConfig
 import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.DocumentExtractorPort
+import com.stmini.core.model.ImageCaptionClient
 import com.stmini.core.model.ImageSanitizerPort
 import com.stmini.core.model.PendingUserAttachment
 import kotlinx.coroutines.CancellationException
@@ -49,6 +51,37 @@ class AttachmentIngestService(
             throw failure
         } catch (failure: Exception) {
             DomainResult.Err(DomainError.Validation("attachment_prepare_failed", failure.message ?: "Could not prepare attachment"))
+        }
+    }
+
+    /**
+     * 纯 JVM 辅助：把图片附件反推为简洁的 [图片内容描述: ...] 回退文本块，供发送给不支持视觉的模型时使用。
+     * 不修改任何附件本身，仅生成新的 fallback 文本；反推失败或跳过的附件保留原 fallbackText。
+     */
+    suspend fun buildCaptionFallbackText(
+        attachments: List<PendingUserAttachment>,
+        modelSupportsVision: Boolean,
+        captioner: ImageCaptionClient,
+        captionConfig: CaptionConfig,
+    ): List<String> {
+        if (attachments.isEmpty()) return emptyList()
+        if (modelSupportsVision || !captionConfig.enabled || !captionConfig.autoCaptionWhenModelLacksVision) {
+            return attachments.map { it.fallbackText }
+        }
+        return attachments.map { attachment ->
+            val bytes = attachment.copyBytes()
+            if (attachment.kind != AttachmentKind.IMAGE || bytes == null || bytes.isEmpty()) {
+                attachment.fallbackText
+            } else {
+                when (val result = captioner.captionImage(bytes, attachment.mimeType, captionConfig)) {
+                    is DomainResult.Err -> attachment.fallbackText
+                    is DomainResult.Ok -> {
+                        val caption = result.value.caption.trim()
+                        if (caption.isEmpty()) attachment.fallbackText
+                        else captionConfig.normalizedInjectTemplate.replace("{{caption}}", caption)
+                    }
+                }
+            }
         }
     }
 

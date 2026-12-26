@@ -1,0 +1,45 @@
+{
+  "parent": "core-model-llm",
+  "nodes": [
+    {
+      "id": "core-model-llm-translate-caption",
+      "name": "Translation & Multimodal Caption Models",
+      "kind": "component",
+      "summary": "非破坏性消息翻译与多模态图片反推的纯 JVM 领域模型、端口与编解码器",
+      "description": "TranslateAndCaptionModels.kt 定义 TranslateProviderKind/TranslationConfig/MessageTranslationEntry、CaptionProviderKind/CaptionConfig/CaptionResult、TranslateCaptionSettings 组合设置、MessageTranslateClient/ImageCaptionClient 端口、TranslateStateStore 持久化边界与 InMemoryTranslateStateStore 默认实现，以及 TranslateCaptionCodec（设置/缓存 JSON 编解码、SHA-256 sourceHash、语言展示名、长度与体积上限常量、内置保留格式的翻译系统提示词）。",
+      "constraints": [
+        "纯 JVM：0 Android 依赖，0 java.io.File / java.nio.file.Path",
+        "翻译输入上限 MAX_TRANSLATE_INPUT_CHARS = 60000，切块粒度 TRANSLATE_CHUNK_CHARS = 3000",
+        "图片反推字节上限 MAX_CAPTION_BYTES = 10 MiB",
+        "译文独立存储：绝不改写 ChatMessage.text 或 swipes"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/TranslateAndCaptionModels.kt",
+          "symbols": [
+            "TranslateProviderKind",
+            "TranslationConfig",
+            "MessageTranslationEntry",
+            "CaptionProviderKind",
+            "CaptionConfig",
+            "CaptionResult",
+            "TranslateCaptionSettings",
+            "MessageTranslateClient",
+            "ImageCaptionClient",
+            "TranslateStateStore",
+            "InMemoryTranslateStateStore",
+            "TranslateCaptionCodec"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-llm-translate-caption",
+      "to": "core-model-contracts",
+      "label": "DomainResult / DomainError / LlmErrorCode",
+      "direction": "oneway"
+    }
+  ]
+}

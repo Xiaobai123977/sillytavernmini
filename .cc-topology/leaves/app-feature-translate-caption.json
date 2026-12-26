@@ -1,0 +1,42 @@
+{
+  "parent": "app-feature-chat",
+  "nodes": [
+    {
+      "id": "app-feature-chat-translate-caption",
+      "name": "Translation & Caption Settings & Message Widgets",
+      "kind": "screen",
+      "summary": "消息翻译与图片反推的暖象牙中文设置页与非破坏性消息译文组件",
+      "description": "SettingsTranslateCaptionScreen.kt 提供消息翻译设置（Google 免费/当前聊天模型/自定义 OpenAI 接口三选、五种目标语言芯片、自动翻译 AI 回复/我的消息、双语对照、自定义接口地址/Key/模型/提示词）与多模态图片反推设置（启用、模型不支持视觉时自动反推、反推来源、提示词模板与注入格式模板），经 TranslateAndCaptionHost 解析共享服务实例，协调者可在容器中一行挂载。MessageTranslationWidgets.kt 提供 MessageTranslateActionButton（翻译/译文中…/看原文/看译文 紧凑胶囊）与 MessageTranslationCard（译文 · 语言标注、重译、隐藏），只读展示缓存译文，绝不改动原文。SettingsScreen 新增可选 onOpenTranslateCaption 入口行（默认 null，现有调用者零改动）。",
+      "constraints": [
+        "译文卡片只读展示，非破坏性：不修改消息历史或 LLM 提示词",
+        "SettingsScreen 新参数默认 null，向后兼容",
+        "TranslateAndCaptionHost.resolve() 提供进程内默认实例，协调者可一行覆盖",
+        "使用暖象牙主题令牌与通用编辑风组件，中文编辑排版"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsTranslateCaptionScreen.kt",
+          "symbols": [
+            "SettingsTranslateCaptionScreen",
+            "TranslateAndCaptionHost"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/MessageTranslationWidgets.kt",
+          "symbols": [
+            "MessageTranslateActionButton",
+            "MessageTranslationCard"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-chat-translate-caption",
+      "to": "core-engine-facade-translate-caption",
+      "label": "TranslateAndCaptionService config & cache",
+      "direction": "oneway"
+    }
+  ]
+}

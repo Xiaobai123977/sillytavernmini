@@ -1,0 +1,52 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-facade-translate-caption",
+      "name": "Non-Destructive Translation & Caption Service",
+      "kind": "service",
+      "summary": "按 (chatId, messageId, swipeIndex, targetLanguage) 键控的非破坏性翻译缓存与图片反推协调服务",
+      "description": "TranslateAndCaptionService 通过 TranslateStateStore 持久化/恢复 TranslateCaptionSettings；维护 500 条 LRU 翻译缓存与 per-message 展示开关；translateMessage 以 sourceHash（SHA-256）校验原文，命中即返回缓存，编辑或 forceRefresh 时重译；autoTranslateIfEnabled 按方向开关静默跳过或吞错返回 null；clearChatTranslations 严格按 chatId 前缀清理缓存/开关/编辑标记；captionImageIfNeeded 在模型不支持视觉且反推开启时调用视觉客户端并按 injectTemplate 格式化 [图片内容描述: ...]；encodeCache/loadCache 支持备份恢复。AttachmentIngestService 新增纯 JVM buildCaptionFallbackText 辅助，将图片附件反推为回退描述块，原方法签名全部保持不变。",
+      "constraints": [
+        "译文绝不改写 ChatMessage.text 或 swipes；翻译结果独立键控存储",
+        "缓存上限 MAX_CACHE_ENTRIES = 500，超出逐出最旧条目",
+        "原文编辑后 sourceHash 不匹配 => 旧译文自动失效",
+        "clearChatTranslations 按 chatId 严格作用域清理",
+        "Mutex 保护的内存缓存与开关；纯 JVM，仅依赖 :core-model"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/TranslateAndCaptionService.kt",
+          "symbols": [
+            "TranslateAndCaptionService",
+            "TranslateAndCaptionService.translateMessage",
+            "TranslateAndCaptionService.autoTranslateIfEnabled",
+            "TranslateAndCaptionService.clearChatTranslations",
+            "TranslateAndCaptionService.captionImageIfNeeded",
+            "TranslateAndCaptionService.MAX_CACHE_ENTRIES"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/AttachmentIngestService.kt",
+          "symbols": [
+            "AttachmentIngestService.buildCaptionFallbackText"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-facade-translate-caption",
+      "to": "core-model-llm",
+      "label": "TranslateCaptionSettings / MessageTranslationEntry / TranslateStateStore",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-translate-caption",
+      "to": "core-llm-clients-translate-caption",
+      "label": "MessageTranslateClient / ImageCaptionClient implementations",
+      "direction": "oneway"
+    }
+  ]
+}

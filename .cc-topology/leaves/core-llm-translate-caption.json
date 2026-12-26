@@ -1,0 +1,46 @@
+{
+  "parent": "core-llm-clients",
+  "nodes": [
+    {
+      "id": "core-llm-clients-translate-caption",
+      "name": "OkHttp Translation & Multimodal Caption Client",
+      "kind": "client",
+      "summary": "Google 免费翻译 / OpenAI 兼容翻译 / 活跃 LLM 委托翻译与多模态图片反推客户端",
+      "description": "OkHttpTranslateAndCaptionClient 同时实现 MessageTranslateClient 与 ImageCaptionClient：GOOGLE_FREE 调用 translate_a/single gtx 接口并解析嵌套数组句段拼接，长文本按段落切块顺序翻译；OPENAI_COMPATIBLE 调用 /chat/completions（空密钥省略 Authorization 头）并保留 Markdown 格式的翻译系统提示词；LLM_ACTIVE 经可选 suspend 委托接入当前聊天模型。图片反推校验 10 MiB 上限，Base64 data URI 多模态 content 发送 OpenAI 视觉请求，或委托视觉模型池；超时 60 秒并优雅映射 HTTP/网络错误。",
+      "constraints": [
+        "翻译输入上限 60000 字符，超过即拒绝；长文本按 3000 字符段落切块",
+        "图片字节上限 10 MiB（MAX_CAPTION_BYTES），空图片拒绝",
+        "API Key 为空时不发送 Authorization 头（本地无密钥服务可用）",
+        "协程取消透传，HTTP 错误/IO 异常映射为 DomainError.LlmFailure",
+        "纯 JVM OkHttp + kotlinx.serialization，零新增 Gradle 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpTranslateAndCaptionClient.kt",
+          "symbols": [
+            "OkHttpTranslateAndCaptionClient",
+            "OkHttpTranslateAndCaptionClient.translate",
+            "OkHttpTranslateAndCaptionClient.captionImage",
+            "OkHttpTranslateAndCaptionClient.parseGoogleFreeResponse",
+            "OkHttpTranslateAndCaptionClient.extractAssistantContent",
+            "OkHttpTranslateAndCaptionClient.chunkText"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-llm-clients-translate-caption",
+      "to": "core-model-llm",
+      "label": "MessageTranslateClient / ImageCaptionClient / TranslateCaptionCodec",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-llm-clients-translate-caption",
+      "to": "external",
+      "label": "Google free translate & OpenAI-compatible chat/vision HTTP endpoints",
+      "direction": "oneway"
+    }
+  ]
+}

@@ -24,6 +24,7 @@ fun SettingsScreen(
     onOpenTavernHelper: (() -> Unit)? = null,
     onOpenXiaobaiX: (() -> Unit)? = null,
     onOpenAppearance: (() -> Unit)? = null,
+    onOpenTranslateCaption: (() -> Unit)? = null,
     onOpenBackup: (() -> Unit)? = null,
     onOpenDeveloper: (() -> Unit)? = null,
 ) {
@@ -78,6 +79,7 @@ fun SettingsScreen(
         "${characters.size} 张角色卡 · ${sessions.size} 段对话 · ${displayPrefs.importedFonts.size} 款字体"
     }
     val devSummary = if (extCfg.developerMode) "开发者模式已开启" else "提示词、日志与诊断工具"
+    val translateCaptionSummary = "消息翻译 · 图片反推"
 
     Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding()) {
         EditorialHeader(
@@ -104,9 +106,17 @@ fun SettingsScreen(
                     title = "对话与生成设置",
                     subtitle = chatGenSummary,
                     leadingIcon = StminiIcons.Edit,
-                    showDivider = false,
                     onClick = onOpenChatGen ?: {},
                 )
+                if (onOpenTranslateCaption != null) {
+                    SettingsGroupRow(
+                        title = "翻译与图片反推",
+                        subtitle = translateCaptionSummary,
+                        leadingIcon = StminiIcons.Resources,
+                        showDivider = false,
+                        onClick = onOpenTranslateCaption,
+                    )
+                }
             }
 
             SettingsGroupCard(title = "语音与绘图") {
