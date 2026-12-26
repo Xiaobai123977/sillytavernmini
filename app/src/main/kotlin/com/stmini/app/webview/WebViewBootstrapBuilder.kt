@@ -3,7 +3,60 @@ package com.stmini.app.webview
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Two separate programs. Card code never runs in the trusted shell. */
+private val STREAM_SCRIPT_TAG_REGEX = Regex("""(?i)<\s*/?\s*script\b""")
+private val STREAM_DOCUMENT_TAG_REGEX = Regex("""(?i)<\s*(?:!doctype|/?\s*(?:html|head|body))\b""")
+
+/** FNV-1a 64-bit content hash used for streaming HTML de-duplication. */
+internal fun stableHtmlHash64(value: String): Long {
+    var hash = -3750763034362895579L
+    for (ch in value) {
+        hash = hash xor ch.code.toLong()
+        hash *= 1099511628211L
+    }
+    return hash
+}
+
+/**
+ * Throttles streamed card DOM updates (default 300ms) and skips duplicate HTML payloads.
+ * Keeps the newest accepted content; rejected updates are retried when the caller sends again.
+ */
+internal class StreamingHtmlUpdateGate(
+    initialHash: Long? = null,
+    val minIntervalMs: Long = 300L,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private var lastAcceptedHash: Long? = initialHash
+    private var lastAcceptedAtMs: Long = Long.MIN_VALUE / 4
+    private var acceptedCount: Int = 0
+
+    fun shouldApply(html: String, force: Boolean = false): Boolean {
+        val hash = stableHtmlHash64(html)
+        if (!force && hash == lastAcceptedHash) return false
+        val now = nowMs()
+        if (!force && acceptedCount > 0 && now - lastAcceptedAtMs < minIntervalMs) return false
+        lastAcceptedHash = hash
+        lastAcceptedAtMs = now
+        acceptedCount++
+        return true
+    }
+
+    fun reset(initialHash: Long? = null) {
+        lastAcceptedHash = initialHash
+        lastAcceptedAtMs = Long.MIN_VALUE / 4
+        acceptedCount = 0
+    }
+}
+
 object WebViewBootstrapBuilder {
+    /** Pure HTML/CSS fragments (no script/document shell) can be updated in place via innerHTML. */
+    fun isPureStreamingFragment(html: String): Boolean {
+        val trimmed = html.trim()
+        if (trimmed.isEmpty() || !trimmed.contains('<') || !trimmed.contains('>')) return false
+        if (STREAM_SCRIPT_TAG_REGEX.containsMatchIn(trimmed)) return false
+        if (STREAM_DOCUMENT_TAG_REGEX.containsMatchIn(trimmed)) return false
+        return true
+    }
+
     fun build(): String = """
         (() => {
           'use strict';
@@ -151,6 +204,12 @@ object WebViewBootstrapBuilder {
                     }
                   }
                   break;
+                case 'stream-html':
+                case 'stmini:stream-html':
+                  if (entry && live(frameId, entry) && entry.documentId === message.documentId && entry.channel) {
+                    entry.channel.postMessage({kind:'stmini:stream-html', html:message.html});
+                  }
+                  break;
                 case 'response':
                   if (message.documentId == null) hosts.receive(message.response);
                   else if (entry && live(frameId, entry) && entry.documentId === message.documentId) entry.channel.postMessage(message.response);
@@ -280,6 +339,18 @@ object WebViewBootstrapBuilder {
               }
             }, 65);
           };
+          const MAX_STREAM_HTML_CHARS = 4 * 1024 * 1024;
+          const applyStreamHtml = html => {
+            if (typeof html !== 'string' || html.length > MAX_STREAM_HTML_CHARS || !document.body) return false;
+            const lower = html.toLowerCase();
+            if (lower.includes('<script') || lower.includes('</script')) return false;
+            // In-place fragment replacement reuses this iframe and the injected --SmartTheme* stylesheet.
+            document.body.innerHTML = html;
+            ++contentRevision;
+            report();
+            return true;
+          };
+          window.__STMINI_STREAM_UPDATE__ = applyStreamHtml;
           function acceptInit(event) {
             if (call(eventSource, event) !== parentWindow || call(eventOrigin, event) !== HOST_ORIGIN || !event.isTrusted) return;
             const data = call(eventData, event);
@@ -305,6 +376,8 @@ object WebViewBootstrapBuilder {
               } else if (message?.kind === 'theme') {
                 applySmartThemeUpdate(message.theme);
                 window.dispatchEvent(new CustomEvent('stmini:theme', {detail:message.theme}));
+              } else if (message?.kind === 'stmini:stream-html' || message?.kind === 'stream-html') {
+                if (binding) applyStreamHtml(message.html);
               } else if (binding) client.receive(message);
             });
             call(startPort, port);

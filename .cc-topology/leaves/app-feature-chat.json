@@ -94,8 +94,8 @@
       "id": "app-feature-chat-chat-markdown",
       "name": "ChatMarkdown",
       "kind": "ui",
-      "summary": "消息 Markdown/HTML 卡片解析与渲染：think 标签分离、HTML 块提取、代码块折叠与编辑风排版。",
-      "description": "ChatMarkdown.kt 提供 ParsedVoiceMessage、ExtractedHtmlContent、extractHtmlCardBlocks、containsCommunityHtmlCard、extractThinkingAndBody、CollapsibleThinkingBlock、MdBlock、parseMarkdownBlocks、EditorialMarkdownText 等，负责从聊天消息中提取 <think> 推理内容与 HTML 卡片块，并解析标题、列表、表格、代码块等 Markdown 结构进行 Compose 渲染。",
+      "summary": "消息 Markdown/HTML 卡片解析与渲染：think 标签分离、内联 HTML/CSS 与 details 原生解析、混排 HTML 块提取、流式待渲染状态、代码块折叠与编辑风排版。",
+      "description": "ChatMarkdown.kt 提供 ParsedVoiceMessage、ExtractedHtmlContent、extractHtmlCardBlocks、containsCommunityHtmlCard、extractThinkingAndBody、CollapsibleThinkingBlock、MdBlock、parseMarkdownBlocks、EditorialMarkdownText 等；ChatInlineHtmlParser.kt 提供线性 HTML 扫描、局部 style/div 等富 HTML 块混排拆分、details/summary/center/blockquote/hr 原生块解析、内联 HTML 标签与 CSS 样式（颜色/字重/斜体/下划线/删除线/注音/链接/图片）解析、以及 extractStreamingRenderState 流式未闭合 HTML 围栏/details/富容器占位与已完成片段提取。",
       "constraints": [
         "HTML 卡片块与可见 Markdown 分离输出",
         "代码块按折叠模式支持展开/折叠",
@@ -111,6 +111,19 @@
             "CollapsibleThinkingBlock",
             "parseMarkdownBlocks",
             "EditorialMarkdownText"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ChatInlineHtmlParser.kt",
+          "symbols": [
+            "extractMixedHtmlContent",
+            "splitProseRichHtml",
+            "extractStreamingRenderState",
+            "parseInlineRichSpans",
+            "findTopLevelNativeHtmlBlocks",
+            "splitDetailsContent",
+            "scanHtmlTagAt",
+            "parseCssColorArgb"
           ]
         }
       ]

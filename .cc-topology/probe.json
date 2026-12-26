@@ -145,6 +145,16 @@
       "name": "batch3-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 3 coordinator final verification after merging both workers + wiring ChatFacadeImpl preset regex / StreamRegex / multi-Reasoning bridge: 545/545 unit tests passed (core-model 22, core-storage 102, core-llm 60, core-engine 257, core-runtime 40, app 64), :app:assembleDebug passed (18.26 MB, 0 new deps), topology coverage 231/231 (0 gaps)."
+    },
+    {
+      "name": "batch4-p0-12-inline-html-details-and-streaming-tests",
+      "status": "passed",
+      "note": "Batch 4 Worker 3 (P0-12): new ChatInlineHtmlAndStreamingTest (11/11: details single/nested/open/summary variants, inline b/i/u/s/code/span CSS/font/mark/small/sub/sup/ruby/a/img/br/q, prose+local style/div ordered split, native center/blockquote/hr, streaming unclosed html fence/details/rich block placeholders, closed streaming fragments, malformed linear termination) + WebViewStreamingRenderTest (4/4: pure fragment eligibility, 300ms throttle + content hash dedupe gate, stmini:stream-html host/card channel assertions, Node v24 --check syntax validation) all passed. Full `gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon` passed 79/79 tests across 20 suites, 0 failures."
+    },
+    {
+      "name": "batch4-p0-12-topology-coverage-and-icu-regex-guard",
+      "status": "passed",
+      "note": "Topology coverage after registering ChatInlineHtmlParser.kt under app-feature-chat-chat-markdown: 232/232 owned_files, 0 unowned_files, 0 gaps. `:core-engine:test --tests com.stmini.core.engine.regex.AndroidIcuRegexGuardTest --no-daemon` passed. Card in-place updates are limited to pure HTML/CSS fragments (no script/document shell) with 300ms throttle + FNV hash dedupe; script-bearing cards defer to existing full card load. 0 new Gradle dependencies."
     }
   ],
   "passes": {}

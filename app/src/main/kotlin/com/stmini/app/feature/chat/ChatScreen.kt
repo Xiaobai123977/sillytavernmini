@@ -51,6 +51,7 @@ import com.stmini.app.ui.*
 import com.stmini.app.webview.HostLifecycleState
 import com.stmini.app.webview.SmartThemeCssTokens
 import com.stmini.app.webview.StminiWebViewHost
+import com.stmini.app.webview.WebViewBootstrapBuilder
 import com.stmini.app.webview.WebViewHostStatus
 import com.stmini.app.webview.WebViewLocalAssetRoutes
 import com.stmini.app.webview.WebViewRenderRequest
@@ -221,6 +222,11 @@ fun ChatRoomScreen(
     }
     val isStreaming = stream is GenerationStreamState.Streaming &&
         (stream as GenerationStreamState.Streaming).chatId == chatId
+    val streamingRenderState = remember(vmState.streamingDraftText, isStreaming) {
+        if (isStreaming && vmState.streamingDraftText.isNotBlank()) extractStreamingRenderState(vmState.streamingDraftText) else null
+    }
+    val streamingCardFloorId = remember(chatId, generation) { "streaming_${chatId.value}_$generation" }
+    var streamingCardActive by remember(chatId, generation) { mutableStateOf(false) }
 
     val activeGroup = remember(routeChat?.summary?.groupId, groups) {
         routeChat?.summary?.groupId?.let { gid -> groups.firstOrNull { it.id == gid } }
@@ -276,6 +282,75 @@ fun ChatRoomScreen(
         }
     }
     LaunchedEffect(stream, chatId) { vm.onStream(stream) }
+    LaunchedEffect(isStreaming, chatId) {
+        if (isStreaming) {
+            cardPanelExpanded = false
+            activeCardMessageId = null
+        }
+    }
+    LaunchedEffect(
+        isStreaming,
+        chatId,
+        generation,
+        renderersActive,
+        hostStatus.state,
+        streamingRenderState?.htmlFingerprint,
+    ) {
+        if (!isStreaming || !renderersActive) return@LaunchedEffect
+        val state = streamingRenderState ?: return@LaunchedEffect
+        val joinedHtml = state.htmlBlocks.joinToString("\n")
+        if (joinedHtml.isBlank()) return@LaunchedEffect
+        if (!WebViewBootstrapBuilder.isPureStreamingFragment(joinedHtml)) return@LaunchedEffect
+        if (hostStatus.state != HostLifecycleState.READY) return@LaunchedEffect
+        if (!streamingCardActive) {
+            streamingCardActive = true
+            val currentMessages = routeChat?.messages.orEmpty()
+            val streamingInitContext = buildJsonObject {
+                put("currentMessageId", -1)
+                put("lastMessageId", (currentMessages.size - 1).coerceAtLeast(-1))
+                put("chatId", chatId.value)
+                avatarOwner?.id?.let { put("characterId", it.value) }
+                put("characterName", activeCharacter?.name.orEmpty())
+                put("characterAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_CHAR_AVATAR_PATH)
+                put("userName", "You")
+                put("userAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_USER_AVATAR_PATH)
+                put("messages", JsonArray(currentMessages.mapIndexed { index, item ->
+                    buildJsonObject {
+                        put("message_id", index)
+                        put("id", item.id.value)
+                        put("role", item.role)
+                        put("name", item.speakerName)
+                        put("message", displayTexts[item.id] ?: item.text)
+                    }
+                }))
+                put("variables", buildJsonObject { put("scopes", buildJsonObject { }) })
+            }
+            vm.render(
+                WebViewRenderRequest(
+                    floorId = streamingCardFloorId,
+                    html = joinedHtml,
+                    summary = "流式生成中",
+                    chatId = chatId,
+                    scripts = emptyList(),
+                    initContext = streamingInitContext,
+                    themeTokens = cardThemeTokens,
+                ),
+            )
+        } else {
+            container.webViewHostCoordinator.updateCardHtml(
+                floorId = streamingCardFloorId,
+                html = joinedHtml,
+                scripts = emptyList(),
+                allowFullReload = false,
+            )
+        }
+    }
+    LaunchedEffect(isStreaming, chatId, generation) {
+        if (!isStreaming && streamingCardActive) {
+            streamingCardActive = false
+            container.webViewHostCoordinator.removeCard(streamingCardFloorId)
+        }
+    }
     LaunchedEffect(activeCharacter?.id) {
         val id = activeCharacter?.id ?: run { cardScripts = emptyList(); return@LaunchedEffect }
         cardScripts = when (val detail = container.characterFacade.getCharacter(id)) {
@@ -628,6 +703,9 @@ fun ChatRoomScreen(
                 streamingActive = vmState.activeChatId == chatId,
                 streamingDraftThinking = vmState.streamingDraftThinking,
                 streamingDraftText = vmState.streamingDraftText,
+                streamingRenderState = streamingRenderState,
+                streamingCardFloorId = streamingCardFloorId,
+                streamingCardActive = streamingCardActive,
                 showScrollToBottom = showScrollToBottom,
                 host = host,
                 hostGeneration = generation,
@@ -1172,6 +1250,9 @@ private fun ChatMessageList(
     onCancelImage: (String) -> Unit,
     onRetryImage: (String) -> Unit,
     onScrollToBottom: () -> Unit,
+    streamingRenderState: StreamingRenderState? = null,
+    streamingCardFloorId: String? = null,
+    streamingCardActive: Boolean = false,
 ) {
     val palette = StminiThemeTokens.palette
     Box(modifier) {
@@ -1207,6 +1288,25 @@ private fun ChatMessageList(
                     val joinedHtml = remember(extracted.htmlBlocks) { extracted.htmlBlocks.joinToString("\n") }
                     val hasInlineCard = renderersActive && cardPanelExpanded && activeCardMessageId == message.id && extracted.htmlBlocks.isNotEmpty()
                     val floorId = floorIdForMessage(message.id)
+                    val inlineCardSlot: @Composable () -> Unit = {
+                        ChatInlineCardBox(
+                            host = host,
+                            hostGeneration = hostGeneration,
+                            messageId = message.id,
+                            hostStatus = hostStatus,
+                            rawHtmlSource = joinedHtml,
+                            reportedHeightDp = cardHeightsDp[floorId],
+                            maxCardHeightDp = maxCardHeightDp,
+                            showSource = showCardSource && developerMode,
+                            developerMode = developerMode,
+                            onToggleSource = onToggleCardSource,
+                            onRefresh = { onRenderCard(message, joinedHtml) },
+                            onRebuild = onRebuildHost,
+                            onCollapse = onCollapseCard,
+                            fullScreen = fullScreenCard,
+                            onToggleFullScreen = onToggleFullScreen,
+                        )
+                    }
                     val speakerAvatar = remember(message.speakerCharacterId, sessionCharacter, characterById) {
                         message.speakerCharacterId?.let { characterById[it] } ?: sessionCharacter
                     }
@@ -1245,6 +1345,8 @@ private fun ChatMessageList(
                                 collapseAllCodeBlocks = collapseAllCodeBlocks,
                                 hasHtmlCard = extracted.htmlBlocks.isNotEmpty(),
                                 isCardMounted = hasInlineCard,
+                                contentSegments = extracted.segments,
+                                inlineCard = if (hasInlineCard) inlineCardSlot else null,
                                 imageConfig = imageConfig,
                                 floorImages = swipeImages,
                                 isSpeaking = speechState.messageId == message.id && (speechState.playing || speechState.loading),
@@ -1267,25 +1369,9 @@ private fun ChatMessageList(
                             )
                         }
 
-                        if (hasInlineCard) {
-                            ChatInlineCardBox(
-                                host = host,
-                                hostGeneration = hostGeneration,
-                                messageId = message.id,
-                                hostStatus = hostStatus,
-                                rawHtmlSource = joinedHtml,
-                                reportedHeightDp = cardHeightsDp[floorId],
-                                maxCardHeightDp = maxCardHeightDp,
-                                showSource = showCardSource && developerMode,
-                                developerMode = developerMode,
-                                onToggleSource = onToggleCardSource,
-                                onRefresh = { onRenderCard(message, joinedHtml) },
-                                onRebuild = onRebuildHost,
-                                onCollapse = onCollapseCard,
-                                fullScreen = fullScreenCard,
-                                onToggleFullScreen = onToggleFullScreen,
-                            )
-                        } else if (renderersActive && extracted.htmlBlocks.isNotEmpty()) {
+                        if (hasInlineCard && isUser) {
+                            inlineCardSlot()
+                        } else if (!hasInlineCard && renderersActive && extracted.htmlBlocks.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .clip(StminiShapes.Pill)
@@ -1306,21 +1392,77 @@ private fun ChatMessageList(
 
                 if (streamingActive && (streamingDraftThinking.isNotBlank() || streamingDraftText.isNotBlank())) {
                     item(key = "streaming_draft") {
-                        val draftExtracted = remember(streamingDraftText) { extractHtmlCardBlocks(streamingDraftText) }
+                        val draftState = streamingRenderState ?: remember(streamingDraftText) { extractStreamingRenderState(streamingDraftText) }
+                        val joinedDraftHtml = draftState.htmlBlocks.joinToString("\n")
+                        val previewFloorId = streamingCardFloorId
+                        val canPreview = streamingCardActive && previewFloorId != null && joinedDraftHtml.isNotBlank() &&
+                            WebViewBootstrapBuilder.isPureStreamingFragment(joinedDraftHtml) && hostStatus.state == HostLifecycleState.READY
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             CollapsibleThinkingBlock(streamingDraftThinking, defaultExpanded = !collapseThinkingByDefault)
-                            if (draftExtracted.visibleMarkdown.isNotBlank()) {
-                                EditorialMarkdownText(draftExtracted.visibleMarkdown, collapseAllCodeBlocks = collapseAllCodeBlocks)
+                            if (draftState.visibleMarkdown.isNotBlank()) {
+                                EditorialMarkdownText(draftState.visibleMarkdown, collapseAllCodeBlocks = collapseAllCodeBlocks)
                             }
-                            if (draftExtracted.htmlBlocks.isNotEmpty()) {
+                            if (canPreview && previewFloorId != null) {
+                                val reportedHeightDp = cardHeightsDp[previewFloorId]
+                                val targetCardHeight = (reportedHeightDp?.coerceIn(160, maxCardHeightDp) ?: 220).dp
+                                val cardHeight by animateDpAsState(
+                                    targetValue = targetCardHeight,
+                                    animationSpec = tween(durationMillis = 160),
+                                    label = "streaming_card_height",
+                                )
+                                EditorialCard(contentPadding = PaddingValues(0.dp)) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+                                            Text(
+                                                "交互卡片 · 实时渲染",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.secondary,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                                        key(hostGeneration, previewFloorId) {
+                                            AndroidView(
+                                                factory = {
+                                                    (host.view.parent as? ViewGroup)?.removeView(host.view)
+                                                    host.view
+                                                },
+                                                modifier = Modifier.fillMaxWidth().height(cardHeight),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (draftState.htmlBlocks.isNotEmpty() && !draftState.hasPendingHtml) {
                                 Box(
                                     Modifier
                                         .clip(StminiShapes.Pill)
                                         .background(palette.surfaceSunk)
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text("正在生成交互卡片…", style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                                    val label = if (WebViewBootstrapBuilder.isPureStreamingFragment(joinedDraftHtml)) {
+                                        "正在生成交互卡片…"
+                                    } else {
+                                        "交互卡片生成中，等待脚本装载…"
+                                    }
+                                    Text(label, style = MaterialTheme.typography.labelSmall, color = palette.secondary)
                                 }
+                            }
+                            if (draftState.hasPendingHtml) {
+                                StreamingPendingHtmlCard(
+                                    label = draftState.pendingLabel.ifBlank { STREAMING_HTML_PENDING_LABEL },
+                                    source = draftState.pendingSource.orEmpty(),
+                                    kindLabel = when (draftState.pendingKind) {
+                                        StreamingPendingKind.HTML_FENCE -> "HTML 卡片"
+                                        StreamingPendingKind.DETAILS -> "折叠面板"
+                                        StreamingPendingKind.RICH_HTML -> "富文本片段"
+                                        null -> ""
+                                    },
+                                )
                             }
                         }
                     }
@@ -1342,6 +1484,68 @@ private fun ChatMessageList(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(StminiIcons.ArrowDown, contentDescription = "回到最新", tint = palette.ink, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingPendingHtmlCard(
+    label: String,
+    source: String,
+    kindLabel: String,
+) {
+    val palette = StminiThemeTokens.palette
+    var expanded by remember(source) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(StminiShapes.Medium)
+            .background(palette.surfaceSunk.copy(alpha = 0.6f))
+            .border(1.dp, palette.hairline, StminiShapes.Medium),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = source.isNotBlank()) { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.secondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (kindLabel.isNotBlank()) {
+                Text(kindLabel, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            }
+            if (source.isNotBlank()) {
+                Text(
+                    if (expanded) "收起源码" else "查看源码",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tertiary,
+                )
+            }
+        }
+        if (expanded && source.isNotBlank()) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp)
+                    .background(palette.surface)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(10.dp),
+            ) {
+                Text(
+                    source,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = palette.ink,
+                )
             }
         }
     }
@@ -1877,6 +2081,8 @@ private fun AssistantVoiceBlock(
     onOpenLightbox: (FloorImageRecord) -> Unit,
     onCancelImage: (String) -> Unit,
     onRetryImage: (String) -> Unit,
+    contentSegments: List<MixedContentSegment> = emptyList(),
+    inlineCard: (@Composable () -> Unit)? = null,
 ) {
     val palette = StminiThemeTokens.palette
     var showMoreActions by remember(message.id) { mutableStateOf(false) }
@@ -1909,14 +2115,36 @@ private fun AssistantVoiceBlock(
             }
         }
         CollapsibleThinkingBlock(thinking, defaultExpanded = !collapseThinkingByDefault)
-        val bodyToShow = when {
-            visibleMarkdown.isNotBlank() -> visibleMarkdown
-            thinking.isBlank() && !hasHtmlCard -> "（空回复）"
-            else -> ""
+        val renderSegments = remember(contentSegments, visibleMarkdown) {
+            when {
+                contentSegments.isNotEmpty() -> contentSegments
+                visibleMarkdown.isNotBlank() -> listOf(MixedContentSegment.Markdown(visibleMarkdown))
+                else -> emptyList()
+            }
         }
-        if (bodyToShow.isNotEmpty()) {
+        val hasBodyMarkdown = renderSegments.any { it is MixedContentSegment.Markdown && it.markdown.isNotBlank() }
+        var cardRendered = false
+        if (!hasBodyMarkdown && renderSegments.none { it is MixedContentSegment.Html } && thinking.isBlank() && !hasHtmlCard) {
             Box(Modifier.fillMaxWidth().clickable(onClick = onToggleActions)) {
-                EditorialMarkdownText(bodyToShow, collapseAllCodeBlocks = collapseAllCodeBlocks)
+                EditorialMarkdownText("（空回复）", collapseAllCodeBlocks = collapseAllCodeBlocks)
+            }
+        } else {
+            renderSegments.forEach { segment ->
+                when (segment) {
+                    is MixedContentSegment.Markdown -> if (segment.markdown.isNotBlank()) {
+                        Box(Modifier.fillMaxWidth().clickable(onClick = onToggleActions)) {
+                            EditorialMarkdownText(segment.markdown, collapseAllCodeBlocks = collapseAllCodeBlocks)
+                        }
+                    }
+                    is MixedContentSegment.Html -> if (!cardRendered) {
+                        cardRendered = true
+                        if (inlineCard != null) inlineCard()
+                    }
+                }
+            }
+            if (hasHtmlCard && !cardRendered) {
+                cardRendered = true
+                if (inlineCard != null) inlineCard()
             }
         }
 
@@ -1935,7 +2163,7 @@ private fun AssistantVoiceBlock(
             }
         }
 
-        AnimatedVisibility(visible = showActions || (isCardMounted && hasHtmlCard && bodyToShow.isEmpty())) {
+        AnimatedVisibility(visible = showActions || (isCardMounted && hasHtmlCard && !hasBodyMarkdown)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()),
