@@ -1,7 +1,12 @@
 package com.stmini.core.engine.stscript
 
+import com.stmini.core.engine.ejs.EjsTemplateEngine
+import com.stmini.core.engine.prompt.PromptConverters
+import com.stmini.core.engine.prompt.PromptMessage
 import com.stmini.core.engine.regex.JsRegexTranslator
+import com.stmini.core.engine.tokenizer.TokenizerEngine
 import com.stmini.core.model.CapabilityUnsupportedError
+import com.stmini.core.model.PromptPostProcessingMode
 import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.RawJsonDocument
@@ -12,6 +17,8 @@ import com.stmini.core.model.ScriptExecutionResult
 import com.stmini.core.model.ScopedVariableRepository
 import com.stmini.core.model.VariableCommitResult
 import com.stmini.core.model.VariableScopeKind
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -26,6 +33,8 @@ class StscriptExecutor(
     private val hostBridge: StscriptHostBridge? = null,
     private val maxSteps: Int = 100_000,
     private val abortController: StscriptAbortController = StscriptAbortController(),
+    private val tokenizerEngine: TokenizerEngine = TokenizerEngine(),
+    private val ejsTemplateEngine: EjsTemplateEngine = EjsTemplateEngine(),
 ) : ScriptCommandExecutor {
     private var steps = 0
     private val parser = StscriptParser(StscriptCommandNames.upstream100 + StscriptCommandNames.internal)
@@ -93,18 +102,18 @@ class StscriptExecutor(
         val name = call.name.lowercase()
         val args = call.unnamedArguments.map { resolve(it, scope, context) }.toMutableList()
         val named = call.namedArguments.mapValues { resolve(it.value, scope, context) }
+        val closures = call.namedArguments.mapNotNull { (key, value) ->
+            (value as? StscriptValue.Closure)?.let { key to it.value }
+        }.toMap()
         when (name) {
-            "pass" -> return Outcome(args.lastOrNull() ?: input ?: "")
+            "pass" -> return Outcome(if (args.isEmpty()) input ?: "" else args.joinToString(" "))
             "let" -> { val key = named["key"] ?: args.firstOrNull() ?: throw IllegalArgumentException("/let requires a name"); val value = named["value"] ?: args.drop(1).joinToString(" "); scope.let(key, value); return Outcome(value) }
             "var" -> return Outcome(scope.varValue(args.firstOrNull() ?: throw IllegalArgumentException("/var requires a name")) ?: "")
             "return" -> return Outcome(args.lastOrNull() ?: input ?: "", stop = true, returned = true)
             "break" -> return Outcome(args.lastOrNull() ?: input, stop = true, broke = true)
             "abort" -> {
                 val bridge = hostBridge ?: return unsupportedResult(name)
-                return when (val result = bridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
-                    is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
-                    is DomainResult.Err -> throw StscriptDomainException(result.error)
-                }
+                return invokeHost(bridge, name, args, named, closures, context, input)
             }
             "if" -> {
                 val condition = args.firstOrNull()?.let(::truthy) ?: false
@@ -149,8 +158,8 @@ class StscriptExecutor(
             "flushglobalvar" -> return Outcome(flushVariable(true, args.firstOrNull(), context))
             "len" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).length.toString())
             "trim" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).trim())
-            "trimstart" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).trimStart())
-            "trimend" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).trimEnd())
+            "trimstart" -> return Outcome(trimStartSentence(args.joinToString(" ").ifBlank { input.orEmpty() }))
+            "trimend" -> return Outcome(trimEndSentence(args.joinToString(" ").ifBlank { input.orEmpty() }))
             "upper" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).uppercase())
             "lower" -> return Outcome((args.firstOrNull() ?: input.orEmpty()).lowercase())
             "substr" -> { val s = args.getOrElse(0) { input.orEmpty() }; val start = args.getOrNull(1)?.toIntOrNull() ?: 0; val end = args.getOrNull(2)?.toIntOrNull() ?: s.length; return Outcome(s.substring(start.coerceIn(0, s.length), end.coerceIn(start.coerceIn(0, s.length), s.length))) }
@@ -178,18 +187,202 @@ class StscriptExecutor(
                 return Outcome(compiled.containsMatchIn(args.firstOrNull().orEmpty()).toString())
             }
             "delay" -> { kotlinx.coroutines.delay((args.firstOrNull()?.toLongOrNull() ?: 0L).coerceIn(0, 60_000)); return Outcome(input ?: "") }
-            "fuzzy" -> return Outcome(args.firstOrNull() ?: input.orEmpty())
-            "trimtokens", "prompt-post-processing" -> return Outcome(args.firstOrNull() ?: input.orEmpty())
+            "fuzzy" -> return Outcome(fuzzyMatch(named, args.joinToString(" ").ifBlank { input.orEmpty() }))
+            "trimtokens" -> return Outcome(trimTokens(named, args.joinToString(" ").ifBlank { input.orEmpty() }))
+            "prompt-post-processing" -> return Outcome(applyPostProcessing(args, input))
+            "ejs" -> {
+                val template = args.joinToString(" ").ifBlank { input.orEmpty() }
+                val evaluated = ejsTemplateEngine.evalTemplateSafe(template)
+                if (!evaluated.success) {
+                    throw StscriptDomainException(DomainError.Validation("ejs_eval_failed", evaluated.error?.message ?: "EJS template evaluation failed"))
+                }
+                return Outcome(evaluated.output)
+            }
             "?" -> return Outcome(if (args.isEmpty()) StscriptCommandNames.upstream100.sorted().joinToString(" ") else if (args.first() in StscriptCommandNames.upstream100) "/${args.first()}" else "")
         }
         if (hostBridge != null) {
-            return when (val result = hostBridge.execute(name, ScriptCommandContext.of(name, args, input, context.scopeKey, context.variables, context.scopeEpoch))) {
-                is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
-                is DomainResult.Err -> throw StscriptDomainException(result.error)
-            }
+            return invokeHost(hostBridge, name, args, named, closures, context, input)
         }
         if (name in StscriptCommandNames.upstream100) return unsupportedResult(name)
         throw IllegalArgumentException("Unknown STscript command /$name")
+    }
+
+    private fun trimStartSentence(input: String): String {
+        if (input.isEmpty()) return ""
+        var first = input.indexOf('.').let { if (it < 0) Int.MAX_VALUE else it }
+        val exclamation = input.indexOf('!')
+        if (exclamation in 1 until first) first = exclamation
+        val question = input.indexOf('?')
+        if (question in 1 until first) first = question
+        var skipOne = false
+        val newline = input.indexOf('\n')
+        if (newline in 1 until first) {
+            first = newline
+            skipOne = true
+        }
+        if (first in 1 until Int.MAX_VALUE) {
+            val start = if (skipOne) first + 1 else first + 2
+            if (start <= input.length) return input.substring(start)
+        }
+        return input
+    }
+
+    private fun trimEndSentence(input: String): String {
+        if (input.isEmpty()) return ""
+        val punctuation = setOf('.', '!', '?', '*', '"', ')', '}', '`', ']', '$', '。', '！', '？', '”', '）', '】', '’', '」', '_')
+        var last = -1
+        var index = input.length - 1
+        while (index >= 0) {
+            if (input[index] in punctuation) {
+                last = index
+                break
+            }
+            index--
+        }
+        if (last == -1) return input.trimEnd()
+        return input.substring(0, last + 1).trimEnd()
+    }
+
+    private suspend fun invokeHost(
+        bridge: StscriptHostBridge,
+        name: String,
+        args: List<String>,
+        named: Map<String, String>,
+        closures: Map<String, StscriptClosure>,
+        context: ScriptCommandContext,
+        input: String?,
+    ): Outcome {
+        val callContext = ScriptCommandContext.of(
+            commandName = name,
+            arguments = args,
+            input = input,
+            scopeKey = context.scopeKey,
+            variables = context.variables,
+            scopeEpoch = context.scopeEpoch,
+            chatId = context.chatId,
+            messageId = context.messageId,
+            swipeIndex = context.swipeIndex,
+            extensionId = context.extensionId,
+        )
+        return when (val result = bridge.execute(name, callContext, named, closures, this)) {
+            is DomainResult.Ok -> Outcome(result.value.output ?: result.value.value?.root?.toString() ?: input)
+            is DomainResult.Err -> throw StscriptDomainException(result.error)
+        }
+    }
+
+    /** Evaluates an injection filter closure in a fresh scope; any failure rejects the injection. */
+    suspend fun evaluateFilter(
+        closure: StscriptClosure,
+        context: ScriptCommandContext = ScriptCommandContext.of("filter"),
+    ): Boolean = try {
+        val fresh = StscriptClosure(closure.program, closure.argumentNames, closure.argumentDefaults)
+        truthy(executeClosure(fresh, StscriptScope(), context).value)
+    } catch (_: StscriptAbortException) {
+        false
+    } catch (_: StscriptDomainException) {
+        false
+    } catch (_: StepLimitException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    private fun trimTokens(named: Map<String, String>, text: String): String {
+        if (text.isEmpty()) return ""
+        val limit = named["limit"]?.trim()?.toIntOrNull() ?: return text
+        if (limit <= 0) return ""
+        if (tokenizerEngine.countTokens(text) <= limit) return text
+        val fromStart = named["direction"]?.trim()?.equals("start", ignoreCase = true) == true
+        return tokenizerEngine.trimTextToTokens(text, limit, fromStart = fromStart)
+    }
+
+    private fun applyPostProcessing(args: List<String>, input: String?): String {
+        val first = args.firstOrNull()?.trim()
+        if (first.isNullOrEmpty()) {
+            if (input.isNullOrEmpty()) return "none"
+            return postProcessPromptText(input, PromptPostProcessingMode.NONE)
+        }
+        val mode = PromptPostProcessingMode.fromWire(first)
+        val text = args.drop(1).joinToString(" ").ifBlank { input.orEmpty() }
+        return postProcessPromptText(text, mode)
+    }
+
+    private fun postProcessPromptText(text: String, mode: PromptPostProcessingMode): String {
+        if (text.isEmpty() || mode == PromptPostProcessingMode.NONE) return text
+        val processed = PromptConverters.postProcessPrompt(listOf(PromptMessage("system", JsonPrimitive(text))), mode)
+        return processed.joinToString("\n") { message ->
+            when (val content = message.content) {
+                is JsonPrimitive -> content.content
+                else -> content.toString()
+            }
+        }
+    }
+
+    private fun fuzzyMatch(named: Map<String, String>, searchText: String): String {
+        if (searchText.isBlank()) return ""
+        val rawList = named["list"]?.trim().orEmpty()
+        if (rawList.isEmpty()) return ""
+        val list = try {
+            (Json.parseToJsonElement(rawList) as? JsonArray)?.mapNotNull { element ->
+                (element as? JsonPrimitive)?.content
+            }
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return ""
+        if (list.isEmpty()) return ""
+        val threshold = named["threshold"]?.trim()?.toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: 0.4
+        val bestMode = named["mode"]?.trim()?.equals("best", ignoreCase = true) == true
+        var bestItem: String? = null
+        var bestScore = Double.MAX_VALUE
+        for (item in list) {
+            val score = fuzzySimilarity(item, searchText)
+            if (!bestMode) {
+                if (score <= threshold) return item
+            } else if (score <= threshold && score < bestScore) {
+                bestScore = score
+                bestItem = item
+            }
+        }
+        return bestItem ?: ""
+    }
+
+    private fun fuzzySimilarity(item: String, text: String): Double {
+        val needle = item.trim().lowercase()
+        val haystack = text.trim().lowercase()
+        if (needle.isEmpty()) return 0.0
+        if (haystack.contains(needle)) return 0.0
+        if (haystack.isEmpty()) return 1.0
+        var best = levenshtein(needle, haystack).toDouble() / maxOf(needle.length, haystack.length, 1)
+        val minWindow = (needle.length - 2).coerceAtLeast(1)
+        val maxWindow = (needle.length + 2).coerceAtMost(haystack.length)
+        for (length in minWindow..maxWindow) {
+            for (start in 0..(haystack.length - length)) {
+                val window = haystack.substring(start, start + length)
+                val score = levenshtein(needle, window).toDouble() / maxOf(needle.length, window.length, 1)
+                if (score < best) best = score
+            }
+        }
+        return best
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(b.length + 1) { it }
+        var current = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            current[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                current[j] = minOf(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+            }
+            val swap = previous
+            previous = current
+            current = swap
+        }
+        return previous[b.length]
     }
 
     private suspend fun executeClosure(closure: StscriptClosure, parent: StscriptScope, context: ScriptCommandContext): Outcome {

@@ -8,6 +8,18 @@ import com.stmini.core.model.ScriptExecutionResult
 
 fun interface StscriptHostBridge {
     suspend fun execute(commandName: String, context: ScriptCommandContext): DomainResult<ScriptExecutionResult>
+
+    /**
+     * Rich host call carrying resolved named arguments, lazy filter closures and the calling executor.
+     * Existing single-method lambdas keep working via this default delegation.
+     */
+    suspend fun execute(
+        commandName: String,
+        context: ScriptCommandContext,
+        namedArguments: Map<String, String>,
+        closures: Map<String, StscriptClosure> = emptyMap(),
+        caller: StscriptExecutor? = null,
+    ): DomainResult<ScriptExecutionResult> = execute(commandName, context)
 }
 
 object StscriptCommandNames {
@@ -31,6 +43,7 @@ object StscriptCommandNames {
         "let", "var", "return", "break", "if", "times", "while", "setvar", "getvar", "addvar", "incvar", "decvar", "flushvar",
         "getglobalvar", "setglobalvar", "addglobalvar", "incglobalvar", "decglobalvar", "flushglobalvar", "len", "trim", "split", "join",
         "add", "sub", "mul", "div", "mod", "pow", "max", "min", "round", "abs", "rand", "not", "and", "or", "xor", "regex",
+        "ejs",
     )
 }
 

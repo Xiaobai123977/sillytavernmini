@@ -9,9 +9,12 @@ import com.stmini.core.model.AttachmentKind
 import com.stmini.core.model.LlmMessage
 import com.stmini.core.model.PromptPostProcessingMode
 import com.stmini.core.model.ProviderKind
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import java.util.IdentityHashMap
 
 fun interface TokenCounter { fun count(text: String): Int }
@@ -35,7 +38,17 @@ data class PromptInputs(
     val worldInfoEmAfter: List<String> = emptyList(),
     /** Structured three-layer Author's Note config; when set it overrides the scalar note fields above. */
     val authorNoteConfig: AuthorsNoteConfig? = null,
+    /** Script-driven in-memory injections consumed from STscript /inject. */
+    val promptInjections: List<PromptInjectionSpec> = emptyList(),
 )
+data class PromptInjectionSpec(
+    val id: String,
+    val content: String,
+    val position: String = "after",
+    val depth: Int = 4,
+    val role: String = "system",
+)
+data class PromptEntryState(val identifier: String, val name: String, val enabled: Boolean)
 data class PromptDepthInjection(val depth: Int, val role: String, val content: String)
 data class AssembledPrompt(
     val messages: List<PromptMessage>,
@@ -158,6 +171,16 @@ class PromptManager(
             sourceType = if (prompt.marker) "marker" else "preset_prompt",
         )
         fun sectionForInjection(injection: OpenAiPrompt): PromptSectionInput {
+            if (injection.identifier.startsWith("stscriptInject:")) {
+                return PromptSectionInput(
+                    id = injection.identifier,
+                    name = "Script Injection",
+                    category = PromptTokenCategory.OTHER,
+                    role = injection.role,
+                    content = injection.content,
+                    sourceType = "script_injection",
+                )
+            }
             val category = when {
                 injection.identifier == "authorsNote" -> PromptTokenCategory.AUTHORS_NOTE
                 injection.identifier.startsWith("worldInfoDepth") -> PromptTokenCategory.WORLD_INFO
@@ -179,11 +202,29 @@ class PromptManager(
             )
         }
 
+        fun injectionPosition(spec: PromptInjectionSpec): String = when (spec.position.trim().lowercase()) {
+            "before" -> "before"
+            "chat", "in_chat", "in-chat", "inchat" -> "chat"
+            "none", "hidden" -> "none"
+            else -> "after"
+        }
+        fun injectionSection(spec: PromptInjectionSpec): PromptSectionInput = PromptSectionInput(
+            id = "stscriptInject:${spec.id}",
+            name = "Script Injection",
+            category = PromptTokenCategory.OTHER,
+            role = spec.role,
+            content = spec.content,
+            sourceType = "script_injection",
+        )
+        val scriptInjections = inputs.promptInjections.filter { it.content.isNotEmpty() }
         inputs.worldInfoAnBefore.forEachIndexed { index, body ->
             addSystem(body, section = PromptSectionInput("worldInfoAnBefore:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
         }
         inputs.worldInfoEmBefore.forEachIndexed { index, body ->
             addSystem(body, section = PromptSectionInput("worldInfoEmBefore:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
+        }
+        scriptInjections.filter { injectionPosition(it) == "before" }.forEach { spec ->
+            addSystem(spec.content, section = injectionSection(spec))
         }
         for (prompt in ordered) {
             if (prompt.injectionPosition == 1) {
@@ -225,11 +266,34 @@ class PromptManager(
             if (authorNotePosition == 0) addPositionNote(0)
             else if (authorNotePosition == 2) addLeadingNote()
         }
+        scriptInjections.filter { injectionPosition(it) == "after" }.forEach { spec ->
+            val message = PromptMessage("system", JsonPrimitive(spec.content))
+            sectionByMessage[message] = injectionSection(spec)
+            beforeSystem += message
+        }
         if (authorNoteText.isNotEmpty() && authorNotePosition == 1) {
             injections += OpenAiPrompt("authorsNote", "Author's Note", authorNoteRole, authorNoteText, true, false, 1, authorNoteDepth, 100, false, true, JsonObject(emptyMap()))
         }
         inputs.worldInfoDepth.forEachIndexed { index, injection ->
             injections += OpenAiPrompt("worldInfoDepth:$index", "World Info", injection.role, injection.content, true, false, 1, injection.depth, 100, false, true, JsonObject(emptyMap()))
+        }
+        scriptInjections.forEachIndexed { index, spec ->
+            if (injectionPosition(spec) == "chat") {
+                injections += OpenAiPrompt(
+                    identifier = "stscriptInject:${spec.id}",
+                    name = "Script Injection",
+                    role = spec.role,
+                    content = spec.content,
+                    systemPrompt = false,
+                    marker = false,
+                    injectionPosition = 1,
+                    injectionDepth = spec.depth.coerceAtLeast(0),
+                    injectionOrder = 200 + index,
+                    forbidOverrides = false,
+                    enabled = true,
+                    raw = JsonObject(emptyMap()),
+                )
+            }
         }
         injections.sortWith(compareBy<OpenAiPrompt> { it.injectionDepth }.thenBy { it.injectionOrder })
         val history = inputs.chatHistory.toMutableList()
@@ -316,5 +380,127 @@ class PromptManager(
             breakdown = breakdown,
             postProcessingMode = postProcessingMode,
         )
+    }
+
+    /** Current enabled state of every preset prompt entry for the parsed prompt order. */
+    fun promptEntryStates(preset: OpenAiPreset): List<PromptEntryState> {
+        val order = preset.promptOrder.associateBy { it.identifier }
+        return preset.prompts.map { prompt ->
+            PromptEntryState(
+                identifier = prompt.identifier,
+                name = prompt.name,
+                enabled = order[prompt.identifier]?.enabled ?: prompt.enabled,
+            )
+        }
+    }
+
+    /** Resolves requested identifiers/names to their enabled states, preserving prompt order. */
+    fun resolvePromptEntryStates(
+        preset: OpenAiPreset,
+        identifiers: List<String>,
+        names: List<String>,
+    ): LinkedHashMap<String, Boolean> {
+        val states = promptEntryStates(preset)
+        val byId = states.associateBy { it.identifier }
+        val byName = states.groupBy { it.name }
+        val result = LinkedHashMap<String, Boolean>()
+        for (identifier in identifiers) {
+            byId[identifier]?.let { result[it.identifier] = it.enabled }
+        }
+        for (name in names) {
+            byName[name].orEmpty().forEach { result[it.identifier] = it.enabled }
+        }
+        return result
+    }
+
+    /**
+     * Applies STscript /setpromptentry semantics to a preset root JSON document.
+     * Returns the updated root JSON, or null when nothing changed / no target matched.
+     */
+    fun updatePromptOrderDocument(
+        root: JsonObject,
+        characterId: String?,
+        identifiers: List<String>,
+        names: List<String>,
+        targetState: String,
+    ): JsonObject? {
+        val prompts = (root["prompts"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val promptIds = prompts.mapNotNull { (it["identifier"] as? JsonPrimitive)?.contentOrNull }.toSet()
+        val targets = LinkedHashSet<String>()
+        for (identifier in identifiers) if (identifier in promptIds) targets += identifier
+        for (name in names) {
+            prompts.forEach { prompt ->
+                val id = (prompt["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                val promptName = (prompt["name"] as? JsonPrimitive)?.contentOrNull ?: id
+                if (promptName == name) targets += id
+            }
+        }
+        if (targets.isEmpty()) return null
+
+        val oldOrderArray = root["prompt_order"] as? JsonArray
+        val oldOrders = oldOrderArray.orEmpty().mapNotNull { it as? JsonObject }
+        var chosenIndex = if (characterId != null) {
+            oldOrders.indexOfFirst { (it["character_id"] as? JsonPrimitive)?.contentOrNull == characterId }
+        } else -1
+        if (chosenIndex < 0) {
+            chosenIndex = oldOrders.indexOfFirst {
+                (it["character_id"] as? JsonPrimitive)?.contentOrNull in setOf("100001", "100000")
+            }
+        }
+        if (chosenIndex < 0 && oldOrders.isNotEmpty()) chosenIndex = 0
+        val chosen = oldOrders.getOrNull(chosenIndex)
+        val chosenCharacterId = (chosen?.get("character_id") as? JsonPrimitive)?.contentOrNull ?: (characterId ?: "100001")
+        val orders = ((chosen?.get("order") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }).toMutableList()
+        if (orders.isEmpty()) {
+            prompts.forEach { prompt ->
+                val id = (prompt["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                val enabled = (prompt["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+                orders += buildJsonObject {
+                    put("identifier", JsonPrimitive(id))
+                    put("enabled", JsonPrimitive(enabled))
+                }
+            }
+        }
+        val normalizedTarget = targetState.trim().lowercase()
+        val promptEnabled = prompts.associate {
+            val id = (it["identifier"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            id to ((it["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true)
+        }
+        var changed = false
+        for (id in targets) {
+            val index = orders.indexOfFirst { (it["identifier"] as? JsonPrimitive)?.contentOrNull == id }
+            val current = if (index >= 0) {
+                (orders[index]["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+            } else {
+                promptEnabled[id] ?: true
+            }
+            val next = when (normalizedTarget) {
+                "", "toggle", "t" -> !current
+                "on", "true", "1", "yes" -> true
+                "off", "false", "0", "no" -> false
+                else -> current
+            }
+            if (index >= 0) {
+                if (next != current) {
+                    orders[index] = JsonObject(orders[index].toMutableMap().also { it["enabled"] = JsonPrimitive(next) })
+                    changed = true
+                }
+            } else if (next != current || normalizedTarget in setOf("on", "true", "1", "yes")) {
+                orders += buildJsonObject {
+                    put("identifier", JsonPrimitive(id))
+                    put("enabled", JsonPrimitive(next))
+                }
+                changed = true
+            }
+        }
+        if (!changed) return null
+        val updatedEntry = buildJsonObject {
+            chosen?.forEach { (key, value) -> if (key != "order") put(key, value) }
+            put("character_id", JsonPrimitive(chosenCharacterId))
+            put("order", JsonArray(orders))
+        }
+        val updatedOrders = oldOrders.toMutableList()
+        if (chosenIndex >= 0) updatedOrders[chosenIndex] = updatedEntry else updatedOrders += updatedEntry
+        return JsonObject(root.toMutableMap().also { it["prompt_order"] = JsonArray(updatedOrders) })
     }
 }

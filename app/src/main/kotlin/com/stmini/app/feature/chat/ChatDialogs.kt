@@ -12,13 +12,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
+import com.stmini.core.engine.stscript.StscriptButtonsRequest
+import com.stmini.core.engine.stscript.StscriptInputRequest
+import com.stmini.core.engine.stscript.StscriptPopupRequest
+import com.stmini.core.engine.stscript.StscriptPopupResult
 import com.stmini.core.model.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -555,6 +561,155 @@ internal fun AuthorsNoteDialog(
                     TextButton(onClick = onClearOverride) { Text("恢复默认", color = palette.secondary) }
                 }
                 TextButton(onClick = onDismiss) { Text("取消", color = palette.secondary) }
+            }
+        },
+    )
+}
+
+/**
+ * Hosts native STscript interaction prompts (/input, /popup, /buttons) and
+ * lightweight /echo toasts for a ChatViewModel. Safe to place in any chat screen Root Box.
+ */
+@Composable
+internal fun StscriptInteractionHost(viewModel: ChatViewModel) {
+    val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+    LaunchedEffect(state.scriptNotice) {
+        val notice = state.scriptNotice ?: return@LaunchedEffect
+        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+        viewModel.dismissScriptNotice()
+    }
+    val prompt = state.scriptPrompt
+    if (prompt != null) {
+        when (prompt) {
+            is StscriptUiPrompt.Input -> StscriptInputDialog(prompt.request) { viewModel.answerScriptInput(it) }
+            is StscriptUiPrompt.Popup -> StscriptPopupDialog(prompt.request) { viewModel.answerScriptPopup(it) }
+            is StscriptUiPrompt.Buttons -> StscriptButtonsDialog(prompt.request) { viewModel.answerScriptButtons(it) }
+        }
+    }
+}
+
+@Composable
+private fun StscriptInputDialog(request: StscriptInputRequest, onAnswer: (String?) -> Unit) {
+    val palette = StminiThemeTokens.palette
+    var text by remember(request) { mutableStateOf(request.defaultValue) }
+    AlertDialog(
+        onDismissRequest = { onAnswer(null) },
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text(request.prompt.ifBlank { "输入" }, style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                EditorialTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = request.placeholder ?: "输入内容",
+                    singleLine = request.rows <= 1,
+                    minLines = request.rows.coerceIn(1, 8),
+                    maxLines = request.rows.coerceIn(1, 12),
+                )
+                request.tooltip?.let { tooltip ->
+                    Text(tooltip, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(text) }) {
+                Text(request.okButton.ifBlank { "OK" }, color = palette.ink, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(null) }) { Text("取消", color = palette.secondary) }
+        },
+    )
+}
+
+@Composable
+private fun StscriptPopupDialog(request: StscriptPopupRequest, onAnswer: (StscriptPopupResult) -> Unit) {
+    val palette = StminiThemeTokens.palette
+    AlertDialog(
+        onDismissRequest = { onAnswer(StscriptPopupResult.CANCELLED) },
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = {
+            Text(request.header?.takeIf { it.isNotBlank() } ?: "提示", style = MaterialTheme.typography.headlineSmall, color = palette.ink)
+        },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(request.message, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                request.tooltip?.let { tooltip ->
+                    Text(tooltip, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(StscriptPopupResult.CONFIRMED) }) {
+                Text(request.okButton.ifBlank { "OK" }, color = palette.ink, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(StscriptPopupResult.CANCELLED) }) {
+                Text(request.cancelButton?.takeIf { it.isNotBlank() } ?: "取消", color = palette.secondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun StscriptButtonsDialog(request: StscriptButtonsRequest, onAnswer: (List<String>?) -> Unit) {
+    val palette = StminiThemeTokens.palette
+    val selected = remember(request) { mutableStateListOf<String>() }
+    AlertDialog(
+        onDismissRequest = { onAnswer(if (request.multiple) selected.toList() else null) },
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("请选择", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (request.message.isNotBlank()) {
+                    Text(request.message, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                }
+                request.labels.forEach { label ->
+                    val isSelected = label.text in selected
+                    TextButton(
+                        onClick = {
+                            if (request.multiple) {
+                                if (isSelected) selected.remove(label.text) else selected.add(label.text)
+                            } else {
+                                onAnswer(listOf(label.text))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            (if (request.multiple && isSelected) "✓ " else "") + label.text +
+                                (label.tooltip?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                            color = if (isSelected) palette.ink else palette.secondary,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (request.multiple) {
+                TextButton(onClick = { onAnswer(selected.toList()) }) {
+                    Text("确定", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(if (request.multiple) emptyList() else null) }) {
+                Text("取消", color = palette.secondary)
             }
         },
     )

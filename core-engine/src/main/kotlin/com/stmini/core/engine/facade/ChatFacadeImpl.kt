@@ -31,6 +31,7 @@ import com.stmini.core.engine.macro.MacroMessage
 import com.stmini.core.engine.memory.ChatMemoryHook
 import com.stmini.core.engine.prompt.AssembledPrompt
 import com.stmini.core.engine.prompt.OpenAiPreset
+import com.stmini.core.engine.prompt.PromptInjectionSpec
 import com.stmini.core.engine.prompt.OpenAiPresetParser
 import com.stmini.core.engine.prompt.OpenAiPrompt
 import com.stmini.core.engine.prompt.OpenAiPromptOrderEntry
@@ -51,6 +52,10 @@ import com.stmini.core.engine.regex.RegexScript
 import com.stmini.core.engine.regex.RegexScriptParser
 import com.stmini.core.engine.regex.RegexEngine
 import com.stmini.core.engine.regex.StreamRegexSession
+import com.stmini.core.engine.stscript.StscriptClosure
+import com.stmini.core.engine.stscript.StscriptExecutor
+import com.stmini.core.engine.stscript.StscriptPromptInjection
+import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.engine.worldinfo.WorldInfoActivationRequest
 import com.stmini.core.engine.worldinfo.WorldInfoEngine
 import com.stmini.core.engine.worldinfo.WorldInfoEntry
@@ -82,6 +87,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -116,6 +122,8 @@ class ChatFacadeImpl(
     private val ejsEngine: EjsTemplateEngine = EjsTemplateEngine(),
     private val tokenizerEngine: TokenizerEngine = TokenizerEngine(),
     private val globalAuthorsNoteProvider: (() -> AuthorsNoteConfig?)? = null,
+    private val injectionStore: StscriptPromptInjectionStore = StscriptPromptInjectionStore.shared,
+    private val injectionFilterEvaluator: suspend (StscriptClosure) -> Boolean = { closure -> StscriptExecutor().evaluateFilter(closure) },
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -227,6 +235,7 @@ class ChatFacadeImpl(
         }
         if (result is DomainResult.Ok) {
             if (!hasActiveGeneration(chatId)) chatMutexes.remove(chatId)
+            injectionStore.flush(chatId.value)
             cleanupUnreferencedAttachments(attachmentIds)
             runCatching { imageHook?.onChatDeleted(chatId) }
         }
@@ -541,6 +550,487 @@ class ChatFacadeImpl(
         }
     }
 
+    data class CurrentModelTarget(
+        val modelId: String,
+        val providerId: String?,
+        val providerKind: ProviderKind?,
+        val baseUrl: String,
+    )
+
+    private suspend fun activePromptInjections(chatId: String): List<StscriptPromptInjection> {
+        val raw = injectionStore.list(chatId)
+        if (raw.isEmpty()) return emptyList()
+        val result = ArrayList<StscriptPromptInjection>(raw.size)
+        for (injection in raw) {
+            val filter = injection.filter
+            if (filter != null) {
+                val allowed = try {
+                    injectionFilterEvaluator(filter)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!allowed) continue
+            }
+            result += injection
+        }
+        return result
+    }
+
+    private fun messageTextOf(message: PromptMessage): String = when (val content = message.content) {
+        is JsonPrimitive -> content.content
+        else -> content.toString()
+    }
+
+    private fun formatAssembledPrompt(assembled: AssembledPrompt): String =
+        assembled.messages.joinToString("\n\n") { message -> "[${message.role}] ${messageTextOf(message)}" }
+
+    private fun trimToLastSentence(text: String): String {
+        val last = Regex("[.!?。！？…]").findAll(text).lastOrNull() ?: return text
+        return text.substring(0, last.range.last + 1).trim()
+    }
+
+    private suspend fun resolvePlanFor(sessionKey: String): DomainResult<GenerationPlan> {
+        val prefs = preferencesProvider()
+        val presetSampling = extractPresetSampling(activePreset())
+        val globalDefaultSampling = SamplingConfig.of(
+            temperature = prefs.defaultTemperature,
+            topP = prefs.defaultTopP,
+            topK = prefs.defaultTopK,
+            maxOutputTokens = prefs.defaultMaxResponseTokens,
+            presencePenalty = prefs.defaultPresencePenalty,
+            frequencyPenalty = prefs.defaultFrequencyPenalty,
+        )
+        return resolver.resolvePlan(
+            PlanResolveRequest(
+                sessionKey = sessionKey,
+                presetSamplingOverride = presetSampling,
+                globalDefaultSampling = globalDefaultSampling,
+            ),
+        )
+    }
+
+    private suspend fun collectGeneratedText(
+        plan: GenerationPlan,
+        messages: List<LlmMessage>,
+        sessionKey: String?,
+        responseLength: Int?,
+    ): DomainResult<String> {
+        if (plan.status != PlanStatus.READY || plan.targets.isEmpty()) {
+            return DomainResult.Err(
+                DomainError.AuthOrConfig(
+                    plan.status.name.lowercase(),
+                    plan.diagnosticMessage ?: "No AI configuration is ready for generation (${plan.status.name.lowercase()})",
+                ),
+            )
+        }
+        val sampling = SamplingConfig.of(maxOutputTokens = responseLength?.takeIf { it > 0 })
+        val output = StringBuilder()
+        var failure: DomainError? = null
+        try {
+            llm.stream(plan, LlmRequest.of(sessionKey, messages, sampling, false)).collect { event ->
+                when (event) {
+                    is LlmStreamEvent.TextDelta -> output.append(event.text)
+                    is LlmStreamEvent.Failed -> failure = event.error
+                    else -> Unit
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failureThrowable: Throwable) {
+            return DomainResult.Err(
+                DomainError.LlmFailure(
+                    llmCode = LlmErrorCode.PROVIDER_ERROR,
+                    message = failureThrowable.message ?: "Generation request failed",
+                    retryable = false,
+                    allowCredentialFailover = false,
+                ),
+            )
+        }
+        failure?.let { return DomainResult.Err(it) }
+        return DomainResult.Ok(output.toString())
+    }
+
+    /** Quiet chat-aware generation used by /gen and /impersonate. Does not persist a chat message. */
+    suspend fun generateQuiet(
+        chatId: ChatId,
+        prompt: String,
+        speakerName: String? = null,
+        responseLength: Int? = null,
+        trimToSentence: Boolean = false,
+    ): DomainResult<String> {
+        val snapshot = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        val speakerId = speakerName?.takeIf { it.isNotBlank() }?.let { name ->
+            characters.characters.value.firstOrNull { it.name.equals(name, true) || it.id.value == name }?.id
+        } ?: snapshot.summary.characterId
+        try {
+            val built = when (val result = buildPrompt(snapshot, prompt.ifBlank { null }, speakerId)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            val plan = when (val result = built.planResult) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            val generated = collectGeneratedText(plan, built.assembled.toLlmMessages(), snapshot.summary.id.value, responseLength)
+            return when (generated) {
+                is DomainResult.Err -> generated
+                is DomainResult.Ok -> DomainResult.Ok(if (trimToSentence) trimToLastSentence(generated.value) else generated.value)
+            }
+        } finally {
+            injectionStore.removeEphemeral(chatId.value)
+        }
+    }
+
+    /** Raw prompt generation for /genraw without chat history or character card. */
+    suspend fun generateRaw(
+        chatId: ChatId?,
+        prompt: String,
+        systemPrompt: String? = null,
+        prefill: String? = null,
+        responseLength: Int? = null,
+        trimToSentence: Boolean = false,
+    ): DomainResult<String> {
+        val messages = buildList {
+            if (!systemPrompt.isNullOrBlank()) add(LlmMessage("system", systemPrompt))
+            if (prompt.isNotBlank()) add(LlmMessage("user", prompt))
+            if (!prefill.isNullOrBlank()) add(LlmMessage("assistant", prefill))
+        }
+        if (messages.isEmpty()) return DomainResult.Err(DomainError.Validation("empty_prompt", "/genraw requires a prompt"))
+        try {
+            val plan = when (val result = resolvePlanFor(chatId?.value ?: "stscript-genraw")) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            val generated = collectGeneratedText(plan, messages, chatId?.value, responseLength)
+            return when (generated) {
+                is DomainResult.Err -> generated
+                is DomainResult.Ok -> DomainResult.Ok(if (trimToSentence) trimToLastSentence(generated.value) else generated.value)
+            }
+        } finally {
+            chatId?.let { injectionStore.removeEphemeral(it.value) }
+        }
+    }
+
+    /** Generates a user impersonation message for /impersonate. */
+    suspend fun impersonateUser(chatId: ChatId, prompt: String? = null): DomainResult<String> {
+        val snapshot = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        try {
+            val built = when (val result = buildPrompt(snapshot, prompt?.trim()?.takeIf { it.isNotBlank() }, snapshot.summary.characterId)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            val plan = when (val result = built.planResult) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            return collectGeneratedText(plan, built.assembled.toLlmMessages(), snapshot.summary.id.value, null)
+        } finally {
+            injectionStore.removeEphemeral(chatId.value)
+        }
+    }
+
+    /** Quietly asks another character card a prompt without mutating the active chat. */
+    suspend fun askCharacterProfile(
+        characterId: CharacterId,
+        chatId: ChatId?,
+        prompt: String,
+    ): DomainResult<String> {
+        val snapshot = when {
+            chatId != null -> when (val result = chats.get(chatId)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            else -> _activeSession.value ?: return DomainResult.Err(DomainError.Validation("chat_unavailable", "No active chat is available for /ask"))
+        }
+        val targetSnapshot = ChatSessionSnapshot.of(
+            snapshot.summary.copy(characterId = characterId),
+            snapshot.messages,
+            snapshot.activePersonaId,
+            snapshot.boundWorldbookIds,
+            snapshot.integritySlug,
+            snapshot.chatMetadata,
+        )
+        try {
+            val built = when (val result = buildPrompt(targetSnapshot, prompt.trim().ifBlank { null }, characterId)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            val plan = when (val result = built.planResult) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+            return collectGeneratedText(plan, built.assembled.toLlmMessages(), snapshot.summary.id.value, null)
+        } finally {
+            injectionStore.removeEphemeral(snapshot.summary.id.value)
+        }
+    }
+
+    /** Generates a narrator/system message and saves it to the chat (used by /sysgen). */
+    suspend fun generateSystemTurn(chatId: ChatId, prompt: String, trimToSentence: Boolean = false): DomainResult<String> {
+        val generated = generateQuiet(chatId, prompt, trimToSentence = trimToSentence)
+        if (generated is DomainResult.Err) return generated
+        val text = (generated as DomainResult.Ok).value
+        if (text.isBlank()) return generated
+        val appended = appendChatMessage(chatId, "system", "System", text)
+        return when (appended) {
+            is DomainResult.Err -> appended
+            is DomainResult.Ok -> generated
+        }
+    }
+
+    /** Renders the assembled prompt as readable text (used by /pm-render). */
+    suspend fun renderPromptText(chatId: ChatId, draftInput: String? = null): DomainResult<String> {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        return when (val built = buildPrompt(current, draftInput, current.summary.characterId)) {
+            is DomainResult.Err -> built
+            is DomainResult.Ok -> DomainResult.Ok(formatAssembledPrompt(built.value.assembled))
+        }
+    }
+
+    /** Model-aware token count backed by TokenizerEngine (used by /tokens). */
+    suspend fun countTokensForChat(chatId: ChatId?, text: String): Int {
+        val target = (resolveCurrentModelTarget(chatId) as? DomainResult.Ok)?.value
+        return if (target != null) {
+            tokenizerEngine.countTokens(text, target.modelId.takeIf { it.isNotBlank() }, target.providerKind)
+        } else {
+            tokenizerEngine.countTokens(text)
+        }
+    }
+
+    suspend fun resolveCurrentModelTarget(chatId: ChatId?): DomainResult<CurrentModelTarget> {
+        val plan = when (val result = resolvePlanFor(chatId?.value ?: "stscript")) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        if (plan.status != PlanStatus.READY || plan.targets.isEmpty()) {
+            return DomainResult.Err(DomainError.AuthOrConfig(plan.status.name.lowercase(), plan.diagnosticMessage ?: "No AI configuration is ready"))
+        }
+        val target = plan.targets.first()
+        return DomainResult.Ok(CurrentModelTarget(target.modelId, target.providerId.value, target.providerKind, target.baseUrl))
+    }
+
+    suspend fun appendChatMessage(
+        chatId: ChatId,
+        role: String,
+        speakerName: String,
+        text: String,
+        isSystem: Boolean = false,
+        insertAt: Int? = null,
+    ): DomainResult<MessageId> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val message = ChatMessage.of(
+            MessageId(ids.nextId("message")), role, speakerName, null, text, listOf(text), 0, isSystem,
+            clock.nowEpochMs(), RawJsonDocument.empty(),
+        )
+        val messages = current.messages.toMutableList()
+        val index = insertAt?.let { normalizeInsertIndex(it, messages.size) } ?: messages.size
+        messages.add(index.coerceIn(0, messages.size), message)
+        when (val saved = saveSnapshot(current, messages)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> {
+                updateActiveSession(chatId, saved.value)
+                DomainResult.Ok(message.id)
+            }
+        }
+    }
+
+    private fun normalizeInsertIndex(index: Int, size: Int): Int =
+        if (index < 0) (size + index).coerceIn(0, size) else index.coerceIn(0, size)
+
+    suspend fun renameSession(chatId: ChatId, title: String): DomainResult<ChatSessionSnapshot> {
+        val nextTitle = title.trim().take(200)
+        if (nextTitle.isEmpty()) return DomainResult.Err(DomainError.Validation("empty_title", "Chat title cannot be blank"))
+        return chatMutex(chatId).withLock {
+            val current = when (val result = chats.get(chatId)) {
+                is DomainResult.Err -> return@withLock result
+                is DomainResult.Ok -> result.value
+            }
+            val updated = ChatSessionSnapshot.of(
+                current.summary.copy(title = nextTitle), current.messages, current.activePersonaId,
+                current.boundWorldbookIds, current.integritySlug, current.chatMetadata,
+            )
+            when (val saved = chats.save(updated, current.summary.revision)) {
+                is DomainResult.Err -> saved
+                is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); saved }
+            }
+        }
+    }
+
+    suspend fun createTemporaryChat(title: String? = null): DomainResult<ChatId> {
+        val active = _activeSession.value
+        val titleText = title?.takeIf(String::isNotBlank) ?: "临时聊天"
+        val activeGroupId = active?.summary?.groupId
+        val activeCharacterId = active?.summary?.characterId
+        val created = when {
+            activeGroupId != null -> createGroupSession(activeGroupId, titleText)
+            activeCharacterId != null -> createSession(activeCharacterId, titleText)
+            else -> characters.characters.value.firstOrNull()?.let { createSession(it.id, titleText) }
+                ?: return DomainResult.Err(DomainError.Validation("stscript.character_required", "No character or group is available for /tempchat"))
+        }
+        val snapshot = when (created) {
+            is DomainResult.Err -> return created
+            is DomainResult.Ok -> created.value
+        }
+        val metadata = updateMetadataValue(snapshot.chatMetadata, TEMPORARY_CHAT_KEY, JsonPrimitive(true))
+        val updated = ChatSessionSnapshot.of(
+            snapshot.summary, snapshot.messages, snapshot.activePersonaId,
+            snapshot.boundWorldbookIds, snapshot.integritySlug, metadata,
+        )
+        return when (val saved = chats.save(updated, snapshot.summary.revision)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> {
+                _activeSession.value = saved.value
+                DomainResult.Ok(saved.value.summary.id)
+            }
+        }
+    }
+
+    suspend fun updateMessages(chatId: ChatId, transform: (ChatMessage) -> ChatMessage): DomainResult<Int> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        var changed = 0
+        val updated = current.messages.map { message ->
+            val next = transform(message)
+            if (next !== message) changed += 1
+            next
+        }
+        if (changed == 0) return@withLock DomainResult.Ok(0)
+        when (val saved = saveSnapshot(current, updated)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(changed) }
+        }
+    }
+
+    suspend fun setMessagesHidden(chatId: ChatId, messageIds: Set<MessageId>, hidden: Boolean): DomainResult<Int> =
+        updateMessages(chatId) { message ->
+            if (message.id in messageIds && message.isHidden != hidden) {
+                ChatMessage.of(
+                    message.id, message.role, message.speakerName, message.speakerCharacterId, message.text,
+                    message.swipes, message.activeSwipeIndex, message.isSystem, message.createdAtEpochMs,
+                    message.extra, message.swipesData, message.swipesInfo, hidden,
+                )
+            } else message
+        }
+
+    suspend fun updateMessageRole(chatId: ChatId, messageId: MessageId, role: String?): DomainResult<String> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val index = current.messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+        val existing = current.messages[index]
+        if (role.isNullOrBlank()) return@withLock DomainResult.Ok(existing.role)
+        val normalized = role.trim().lowercase()
+        if (normalized !in setOf("user", "assistant", "system")) {
+            return@withLock DomainResult.Err(DomainError.Validation("invalid_role", "Role must be user, assistant or system"))
+        }
+        val updated = ChatMessage.of(
+            existing.id, normalized, existing.speakerName, existing.speakerCharacterId, existing.text,
+            existing.swipes, existing.activeSwipeIndex, existing.isSystem, existing.createdAtEpochMs,
+            existing.extra, existing.swipesData, existing.swipesInfo, existing.isHidden,
+        )
+        val messages = current.messages.toMutableList().also { it[index] = updated }
+        when (val saved = saveSnapshot(current, messages)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(normalized) }
+        }
+    }
+
+    suspend fun updateMessageName(chatId: ChatId, messageId: MessageId, name: String?): DomainResult<String> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val index = current.messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+        val existing = current.messages[index]
+        if (name.isNullOrBlank()) return@withLock DomainResult.Ok(existing.speakerName)
+        val updated = ChatMessage.of(
+            existing.id, existing.role, name.trim().take(120), existing.speakerCharacterId, existing.text,
+            existing.swipes, existing.activeSwipeIndex, existing.isSystem, existing.createdAtEpochMs,
+            existing.extra, existing.swipesData, existing.swipesInfo, existing.isHidden,
+        )
+        val messages = current.messages.toMutableList().also { it[index] = updated }
+        when (val saved = saveSnapshot(current, messages)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(updated.speakerName) }
+        }
+    }
+
+    suspend fun deleteMessagesBySpeakerName(chatId: ChatId, speakerName: String): DomainResult<Int> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val remaining = current.messages.filterNot { it.speakerName.equals(speakerName, ignoreCase = true) }
+        val removed = current.messages.size - remaining.size
+        if (removed == 0) return@withLock DomainResult.Ok(0)
+        when (val saved = saveSnapshot(current, remaining)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(removed) }
+        }
+    }
+
+    suspend fun addSwipe(chatId: ChatId, text: String, switchToNew: Boolean): DomainResult<Int> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val last = current.messages.lastOrNull() ?: return@withLock DomainResult.Err(DomainError.Validation("empty_chat", "Chat has no messages"))
+        if (text.isBlank()) return@withLock DomainResult.Err(DomainError.Validation("empty_swipe", "Swipe text cannot be blank"))
+        val swipes = last.swipes + text
+        val newIndex = swipes.lastIndex
+        val activeIndex = if (switchToNew) newIndex else last.activeSwipeIndex
+        val updated = ChatMessage.of(
+            last.id, last.role, last.speakerName, last.speakerCharacterId, swipes[activeIndex], swipes, activeIndex,
+            last.isSystem, last.createdAtEpochMs, last.extra,
+            last.swipesData + RawJsonDocument.empty(), last.swipesInfo + RawJsonDocument.empty(), last.isHidden,
+        )
+        val messages = current.messages.toMutableList().also { it[it.lastIndex] = updated }
+        when (val saved = saveSnapshot(current, messages)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(newIndex) }
+        }
+    }
+
+    suspend fun getNarratorName(chatId: ChatId): DomainResult<String> {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        return DomainResult.Ok((readMetadataValue(current, NARRATOR_NAME_KEY) as? JsonPrimitive)?.contentOrNull.orEmpty())
+    }
+
+    suspend fun setNarratorName(chatId: ChatId, name: String?): DomainResult<String> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return@withLock result
+            is DomainResult.Ok -> result.value
+        }
+        val value = name?.trim()?.takeIf { it.isNotBlank() }
+        val metadata = updateMetadataValue(current.chatMetadata, NARRATOR_NAME_KEY, value?.let(::JsonPrimitive))
+        when (val saved = saveSnapshot(current, current.messages, metadata)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); DomainResult.Ok(value.orEmpty()) }
+        }
+    }
+
     override suspend fun getEffectiveAuthorsNote(chatId: ChatId): DomainResult<AuthorsNoteConfig> {
         val snapshot = when (val result = chats.get(chatId)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         val character = snapshot.summary.characterId?.let { id -> when (val result = characters.get(id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
@@ -700,6 +1190,7 @@ class ChatFacadeImpl(
             finishFailure(generation, chatId, DomainError.IntegrityFailed("generation_failed", failure.message ?: "Generation failed"))
         } finally {
             activeMutex.withLock { if (active[chatId] === generation) active.remove(chatId) }
+            injectionStore.removeEphemeral(chatId.value)
         }
     }
 
@@ -718,6 +1209,7 @@ class ChatFacadeImpl(
 
     private suspend fun buildPrompt(snapshot: ChatSessionSnapshot, draftInput: String?, speakerId: CharacterId?): DomainResult<PromptBuild> {
         val characterId = speakerId ?: snapshot.summary.characterId
+        val scriptInjections = activePromptInjections(snapshot.summary.id.value)
         val character = characterId?.let { when (val result = characters.get(it)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
         val speaker = speakerId?.let { when (val result = characters.get(it)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
         val resolvedPersonaId = snapshot.activePersonaId ?: personas.personas.value.firstOrNull { it.isDefault }?.id
@@ -793,7 +1285,8 @@ class ChatFacadeImpl(
             applyRegex(visible, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true)
         }
         val scannedDraft = if (draft.isNotEmpty()) applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true) else ""
-        val scanChat = (if (scannedDraft.isNotEmpty()) chatForScan + scannedDraft else chatForScan).reversed()
+        val scannedInjections = scriptInjections.filter { it.scan }.map { applyRegex(renderContent(it.value), character, RegexPlacement.WORLD_INFO, macro, isPrompt = true) }
+        val scanChat = ((if (scannedDraft.isNotEmpty()) chatForScan + scannedDraft else chatForScan) + scannedInjections).reversed()
         val specialById = worldInfo.entries.associateWith { EjsFeatures.parseDecorators(it).isSpecialEntry(it) }
         val scanEntries = worldInfo.entries.filterNot { specialById[it] == true }.map { entry ->
             val evaluated = if (entry.content.indexOf("<%") >= 0) {
@@ -862,6 +1355,9 @@ class ChatFacadeImpl(
             worldInfoDepth = wi.buckets.atDepth.flatMap { bucket -> bucket.contents.map { PromptDepthInjection(bucket.depth, bucket.role, macro(it)) } },
             worldInfoAnBefore = wi.buckets.beforeAn.map(macro), worldInfoAnAfter = wi.buckets.afterAn.map(macro),
             worldInfoEmBefore = wi.buckets.beforeEm.map(macro), worldInfoEmAfter = wi.buckets.afterEm.map(macro),
+            promptInjections = scriptInjections.map { injection ->
+                PromptInjectionSpec(injection.id, renderContent(injection.value), injection.position.wire, injection.depth, injection.role)
+            },
         )
         val names = PromptNames(charName = speaker?.summary?.name ?: character?.summary?.name.orEmpty(), userName = "You", groupNames = emptyList())
         val baseAssembled = promptManager.assemble(
@@ -1345,6 +1841,8 @@ class ChatFacadeImpl(
     private fun generationConflict(chatId: ChatId, fields: Set<String> = setOf("active")): DomainResult.Err = DomainResult.Err(DomainError.Conflict.of("generation", chatId.value, fields, "Generation or revision conflict"))
     companion object {
         private const val ATTACHMENT_EXTRA_KEY = "stmini_attachments"
+        private const val TEMPORARY_CHAT_KEY = "stmini_temporary"
+        private const val NARRATOR_NAME_KEY = "stmini_narrator_name"
         private const val MAX_ATTACHMENT_BYTES = 64L * 1024L * 1024L
     }
 }

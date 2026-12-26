@@ -193,7 +193,42 @@
       "name": "batch4-worker2-modern-llm-protocols",
       "status": "passed",
       "note": "ModernLlmProtocolsTest 6/6 MockWebServer tests passed: OpenAI Chat Completions tools/tool_choice/logit_bias/logprobs/top_logprobs/reasoning_effort + fragmented streaming tool_calls + prompt_tokens_details.cached_tokens; Anthropic prompt-caching beta header + cache_control system/tools/history breakpoints (<=4, ttl 1h) + tool_use/input_json_delta + cache_creation/read_input_tokens; Gemini 5-category safetySettings + functionDeclarations/toolConfig + functionCall/functionResponse/thoughtSignature round-trip + cachedContentTokenCount; disabled-caching legacy shape."
+    },
+    {
+      "name": "batch4-p0-04-compile",
+      "status": "passed",
+      "note": "Batch 4 Worker 1: :core-engine:compileKotlin :app:compileDebugKotlin --no-daemon BUILD SUCCESSFUL; 0 new Gradle dependencies and no forbidden file touched."
+    },
+    {
+      "name": "batch4-p0-04-core-stscript-suite",
+      "status": "passed",
+      "note": "Batch 4 Worker 1: :core-engine:test --tests com.stmini.core.engine.stscript.* passed 26/26 after adding Batch4StscriptCoreTest (StscriptPromptInjectionStoreTest 2, StscriptUiBrokerTest 3, StscriptExecutorBatch4Test 6, PromptManagerBatch4Test 2 plus 14 existing parser/executor/scanner/variable tests): injection store isolation/bounds/ephemeral removal, UI broker fallback/timeout/fake host, rich named/closure host bridge, trimtokens/fuzzy/ejs/trimstart/trimend/prompt-post-processing, PromptManager before/after/in-chat/none injection placement and prompt entry JSON toggling."
+    },
+    {
+      "name": "batch4-p0-04-app-stscript-host-bridge-suite",
+      "status": "passed",
+      "note": "Batch 4 Worker 1: Batch4StscriptHostBridgeTest 11/11 passed (inject+scan WI/ephemeral/filter/list/flush, getpromptentry/setpromptentry/pm-render persisted prompt_order, tokens/trimtokens/ejs, gen/genraw/impersonate/ask/sysgen incl unconfigured AuthOrConfig error, run label and set.label + 16-depth recursion guard, input/popup/buttons/setinput/echo/bg/beep/clipboard/is-mobile/chat-jump/chat-reload + headless fallback, tempchat/renamechat/chat-manager/go, message/chat/facade commands, ChatViewModel CompletableDeferred UI host). Full :app:testDebugUnitTest passed."
+    },
+    {
+      "name": "batch4-p0-04-required-targeted-core-and-app-tests",
+      "status": "passed",
+      "note": "Batch 4 Worker 1: targeted :core-engine:test (stscript.* + prompt.OpenAiPresetParserTest + prompt.UpstreamPromptConvertersTest + pipeline.*) passed 76/76 and :app:testDebugUnitTest passed fully. Full :core-engine:test also ran 270 tests with only the 3 pre-existing fixture-path failures (PromptManagerTest real Default preset + WorldInfoEngineTest community fixtures) caused by the isolated temp checkout lacking sibling D:/STmini fixture dirs; documented under passes."
+    },
+    {
+      "name": "batch4-p0-04-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: 233/233 owned_files, 0 unowned_files, 0 gaps after registering StscriptPromptInjectionStore.kt and StscriptUiBridge.kt in .cc-topology/leaves/core-engine-stscript.json."
     }
   ],
-  "passes": {}
+  "passes": {
+    "core-engine/src/test/kotlin/com/stmini/core/engine/prompt/OpenAiPresetParserTest.kt": {
+      "note": "Known isolated-checkout fixture dependency: PromptManagerTest#real Default preset keeps jailbreak prompt after the chat history marker throws IllegalStateException at OpenAiPresetParserTest.kt:42 because sibling D:/STmini fixture folders are unavailable next to the temp checkout. Not caused by Batch 4 changes; OpenAiPresetParserTest and UpstreamPromptConvertersTest pass."
+    },
+    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt": {
+      "note": "Pre-existing fixture-path dependency in isolated checkout: parsesAllThreeCommunityFixturesWithoutDroppingEntries and mvuExtensionsOverridePositionAndNumericRoleUsesPromptRoleNames throw NoSuchElementException (WorldInfoEngineTest.kt:295/301) because docs_archive fixtures live under sibling D:/STmini. All other WorldInfo tests pass."
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/chat/ChatScreen.kt": {
+      "note": "Owned by parallel Batch 4 Worker 3 and intentionally untouched per strict file boundary. StscriptInteractionHost(viewModel) is implemented in ChatDialogs.kt and ChatViewModel installs itself as StscriptUiHost into StscriptUiBroker.shared; ChatScreen only needs the reserved one-line call StscriptInteractionHost(vm) in its dialogs tree to display the native prompts."
+    }
+  }
 }
