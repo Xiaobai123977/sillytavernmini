@@ -130,6 +130,7 @@ class PromptPreviewSnapshot private constructor(
     val conversationMessages: List<LlmMessage>,
     val activeWorldbookIds: List<WorldbookId>,
     val estimatedTokens: Int,
+    val itemized: PromptItemizedSummary? = null,
 ) {
     companion object {
         fun of(
@@ -138,9 +139,10 @@ class PromptPreviewSnapshot private constructor(
             conversationMessages: List<LlmMessage>,
             activeWorldbookIds: List<WorldbookId>,
             estimatedTokens: Int,
+            itemized: PromptItemizedSummary? = null,
         ) = PromptPreviewSnapshot(
             chatId, freezeList(systemMessages), freezeList(conversationMessages),
-            freezeList(activeWorldbookIds), estimatedTokens,
+            freezeList(activeWorldbookIds), estimatedTokens, itemized,
         )
     }
 }
@@ -170,6 +172,12 @@ interface ChatFacade {
     suspend fun bindSessionResources(chatId: ChatId, baseRevision: Long, personaId: OptionalField<PersonaId?> = OptionalField.Unset, worldbookIds: OptionalField<List<WorldbookId>> = OptionalField.Unset): DomainResult<ChatSessionSnapshot>
     suspend fun cancelGeneration(chatId: ChatId): DomainResult<Unit>
     suspend fun previewPrompt(chatId: ChatId, draftInput: String? = null): DomainResult<PromptPreviewSnapshot>
+    /** Resolves the effective Author's Note (chat override > card depth_prompt > global default). */
+    suspend fun getEffectiveAuthorsNote(chatId: ChatId): DomainResult<AuthorsNoteConfig> =
+        DomainResult.Err(DomainError.Validation("unsupported", "Author's Note resolution is not supported"))
+    /** Saves or clears (config == null) the per-chat Author's Note override with optimistic revision checking. */
+    suspend fun updateAuthorsNote(chatId: ChatId, baseRevision: Long, config: AuthorsNoteConfig?): DomainResult<ChatSessionSnapshot> =
+        DomainResult.Err(DomainError.Validation("unsupported", "Author's Note update is not supported"))
     /** Applies SillyTavern's markdown/display regex pipeline without mutating persisted chat text. */
     suspend fun renderMessagesForDisplay(chatId: ChatId): DomainResult<Map<MessageId, String>>
 }

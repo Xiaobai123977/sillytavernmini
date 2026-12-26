@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
     val pendingAttachments: List<PendingUserAttachment> = emptyList(),
     val error: String? = null,
     val promptPreview: PromptPreviewSnapshot? = null,
+    val authorsNote: AuthorsNoteConfig? = null,
+    val authorsNoteLoading: Boolean = false,
 )
 sealed interface ChatEffect { data class Message(val text: String): ChatEffect }
 
@@ -24,7 +26,7 @@ class ChatViewModel(private val container: StminiAppContainer) {
     private val mutableEffects = MutableSharedFlow<ChatEffect>(extraBufferCapacity = 16)
     val effects = mutableEffects.asSharedFlow()
 
-    fun selectChat(chatId: ChatId?) { val previous = mutableState.value.activeChatId; if (previous != null && previous != chatId) container.speechFacade.stopChat(previous); mutableState.value = mutableState.value.copy(activeChatId = chatId, streamingDraftText = "", streamingDraftThinking = "", error = null) }
+    fun selectChat(chatId: ChatId?) { val previous = mutableState.value.activeChatId; if (previous != null && previous != chatId) container.speechFacade.stopChat(previous); mutableState.value = mutableState.value.copy(activeChatId = chatId, streamingDraftText = "", streamingDraftThinking = "", error = null, authorsNote = null) }
     suspend fun prepareAttachment(source: com.stmini.app.platform.SafByteSource, name: String, mime: String?) {
         when (val result = container.attachmentIngestService.prepareAttachment(source, name, mime)) {
             is DomainResult.Ok -> mutableState.value = mutableState.value.copy(pendingAttachments = mutableState.value.pendingAttachments + result.value)
@@ -73,6 +75,32 @@ class ChatViewModel(private val container: StminiAppContainer) {
     suspend fun preview(chatId: ChatId, input: String): DomainResult<PromptPreviewSnapshot> {
         val result = container.chatFacade.previewPrompt(chatId, input)
         if (result is DomainResult.Ok) mutableState.value = mutableState.value.copy(promptPreview = result.value)
+        return result
+    }
+    suspend fun loadAuthorsNote(chatId: ChatId): DomainResult<AuthorsNoteConfig> {
+        mutableState.value = mutableState.value.copy(authorsNoteLoading = true)
+        val result = container.chatFacade.getEffectiveAuthorsNote(chatId)
+        mutableState.value = when (result) {
+            is DomainResult.Ok -> mutableState.value.copy(authorsNote = result.value, authorsNoteLoading = false)
+            is DomainResult.Err -> mutableState.value.copy(authorsNoteLoading = false, error = result.error.message)
+        }
+        return result
+    }
+    suspend fun saveAuthorsNote(chatId: ChatId, baseRevision: Long, config: AuthorsNoteConfig?): DomainResult<ChatSessionSnapshot> {
+        val result = container.chatFacade.updateAuthorsNote(chatId, baseRevision, config)
+        when (result) {
+            is DomainResult.Ok -> {
+                container.chatFacade.openSession(chatId)
+                when (val effective = container.chatFacade.getEffectiveAuthorsNote(chatId)) {
+                    is DomainResult.Ok -> mutableState.value = mutableState.value.copy(authorsNote = effective.value, error = null)
+                    is DomainResult.Err -> mutableState.value = mutableState.value.copy(authorsNote = config, error = null)
+                }
+            }
+            is DomainResult.Err -> {
+                mutableState.value = mutableState.value.copy(error = result.error.message)
+                if (result.error is DomainError.Conflict) container.chatFacade.openSession(chatId)
+            }
+        }
         return result
     }
     suspend fun cancel(chatId: ChatId) = container.chatFacade.cancelGeneration(chatId)

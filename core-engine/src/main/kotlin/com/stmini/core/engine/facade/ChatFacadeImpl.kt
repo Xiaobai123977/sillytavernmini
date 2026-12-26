@@ -1,5 +1,24 @@
 package com.stmini.core.engine.facade
 
+import com.stmini.core.engine.ejs.EjsChatMessage
+import com.stmini.core.engine.ejs.EjsCharacterInfo
+import com.stmini.core.engine.ejs.EjsEvaluationContext
+import com.stmini.core.engine.ejs.EjsFeatures
+import com.stmini.core.engine.ejs.EjsInitialVariablesResult
+import com.stmini.core.engine.ejs.EjsInjectionSession
+import com.stmini.core.engine.ejs.EjsMacroExpander
+import com.stmini.core.engine.ejs.EjsPresetPrompt
+import com.stmini.core.engine.ejs.EjsPromptMessage
+import com.stmini.core.engine.ejs.EjsRegexPlacement
+import com.stmini.core.engine.ejs.EjsRegexRunner
+import com.stmini.core.engine.ejs.EjsTempRegexManager
+import com.stmini.core.engine.ejs.EjsTemplateEngine
+import com.stmini.core.engine.ejs.EjsValue
+import com.stmini.core.engine.ejs.EjsValues
+import com.stmini.core.engine.ejs.EjsVariableSnapshot
+import com.stmini.core.engine.ejs.EjsVariableStore
+import com.stmini.core.engine.ejs.InMemoryEjsWorldInfoProvider
+import com.stmini.core.engine.ejs.SimpleEjsHostDataProvider
 import com.stmini.core.engine.group.GroupChatActivator
 import com.stmini.core.engine.group.GroupMember
 import com.stmini.core.engine.group.GroupMessage
@@ -20,9 +39,14 @@ import com.stmini.core.engine.prompt.PromptManager
 import com.stmini.core.engine.prompt.PromptDepthInjection
 import com.stmini.core.engine.prompt.PromptMessage
 import com.stmini.core.engine.prompt.PromptConverters
+import com.stmini.core.engine.prompt.PromptNames
+import com.stmini.core.engine.tokenizer.ItemizedPromptBreakdown
+import com.stmini.core.engine.tokenizer.PromptTokenCategory
+import com.stmini.core.engine.tokenizer.TokenizerEngine
 import com.stmini.core.engine.reasoning.ReasoningParser
 import com.stmini.core.engine.regex.RegexApplyOptions
 import com.stmini.core.engine.regex.RegexPlacement
+import com.stmini.core.engine.regex.RegexScript
 import com.stmini.core.engine.regex.RegexScriptParser
 import com.stmini.core.engine.regex.RegexEngine
 import com.stmini.core.engine.worldinfo.WorldInfoActivationRequest
@@ -30,6 +54,7 @@ import com.stmini.core.engine.worldinfo.WorldInfoEngine
 import com.stmini.core.engine.worldinfo.WorldInfoEntry
 import com.stmini.core.engine.worldinfo.WorldInfoParser
 import com.stmini.core.engine.worldinfo.WorldInfoSettings
+import com.stmini.core.engine.worldinfo.WorldInfoTimedState
 import com.stmini.core.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +103,7 @@ class ChatFacadeImpl(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val promptManager: PromptManager = PromptManager(),
     private val macroEngine: MacroEngine = MacroEngine(),
-    private val worldInfoEngine: WorldInfoEngine = WorldInfoEngine(random = kotlin.random.Random.Default::nextDouble),
+    private val worldInfoEngine: WorldInfoEngine? = null,
     private val groupActivator: GroupChatActivator = GroupChatActivator(kotlin.random.Random.Default),
     private val memoryHook: ChatMemoryHook? = null,
     private val chatMemoryCoordinator: ChatMemoryAtomicCoordinator? = null,
@@ -86,6 +111,9 @@ class ChatFacadeImpl(
     private val imageHook: ChatImageHook? = null,
     private val preferencesProvider: () -> ChatGenPreferences = { ChatGenPreferences() },
     private val forceRecommendedWorldbookProvider: () -> Boolean = { false },
+    private val ejsEngine: EjsTemplateEngine = EjsTemplateEngine(),
+    private val tokenizerEngine: TokenizerEngine = TokenizerEngine(),
+    private val globalAuthorsNoteProvider: (() -> AuthorsNoteConfig?)? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -109,6 +137,24 @@ class ChatFacadeImpl(
         val squashSystemMessages: Boolean,
         val presetSampling: SamplingConfig,
         val preferences: ChatGenPreferences,
+        val planResult: DomainResult<GenerationPlan>,
+        val updatedChatMetadata: RawJsonDocument,
+    )
+
+    private data class ActiveWorldInfo(
+        val activeIds: List<WorldbookId>,
+        val entries: List<WorldInfoEntry>,
+        val entriesByBook: Map<String, List<WorldInfoEntry>>,
+        val scanDepthOpt: Int?,
+        val tokenBudgetOpt: Int?,
+        val recursiveOpt: Boolean?,
+        val caseSensitiveOpt: Boolean?,
+        val matchWholeWordsOpt: Boolean?,
+    )
+
+    private data class EjsContextHolder(
+        val context: EjsEvaluationContext,
+        val initialVariables: EjsInitialVariablesResult,
     )
 
     private fun chatMutex(chatId: ChatId): Mutex = chatMutexes.computeIfAbsent(chatId) { Mutex() }
@@ -302,7 +348,10 @@ class ChatFacadeImpl(
             val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
             val target = messageId?.let { id -> current.messages.firstOrNull { it.id == id } } ?: current.messages.lastOrNull { it.role.equals("assistant", true) }
                 ?: return@withLock DomainResult.Err(DomainError.NotFound("message", messageId?.value ?: "last", "Assistant message not found"))
-            val snapshotResult = saveSnapshot(current, current.messages.take(current.messages.indexOf(target)))
+            val remaining = current.messages.take(current.messages.indexOf(target))
+            val remainingTurn = remaining.count { it.role.equals("user", true) }
+            val rolledMetadata = withTimedState(current.chatMetadata, readTimedState(current.chatMetadata).rollbackForRegenerate(remainingTurn))
+            val snapshotResult = saveSnapshot(current, remaining, rolledMetadata)
             if (snapshotResult is DomainResult.Err) return@withLock snapshotResult
             val snapshot = (snapshotResult as DomainResult.Ok).value
             updateActiveSession(chatId, snapshot)
@@ -322,7 +371,9 @@ class ChatFacadeImpl(
         if (swipeIndex !in message.swipes.indices) return@withLock DomainResult.Err(DomainError.Validation("invalid_swipe", "Swipe index is out of range"))
         val updated = ChatMessage.of(message.id, message.role, message.speakerName, message.speakerCharacterId, message.swipes[swipeIndex], message.swipes, swipeIndex, message.isSystem, message.createdAtEpochMs, message.extra)
         val messages = current.messages.toMutableList().also { it[index] = updated }
-        saveSnapshot(current, messages).mapUnit { updateActiveSession(chatId, it) }
+        val turn = current.messages.count { it.role.equals("user", true) }
+        val rolledMetadata = withTimedState(current.chatMetadata, readTimedState(current.chatMetadata).rollbackForRegenerate(turn))
+        saveSnapshot(current, messages, rolledMetadata).mapUnit { updateActiveSession(chatId, it) }
     }
 
     override suspend fun deleteSwipe(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -351,8 +402,15 @@ class ChatFacadeImpl(
     override suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit> = chatMutex(chatId).withLock {
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
         if (current.messages.none { it.id == messageId }) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
-        val removedIds = current.messages.first { it.id == messageId }.attachmentRefs().map(ChatAttachmentRef::attachmentId).toSet()
-        when (val saved = saveSnapshot(current, current.messages.filterNot { it.id == messageId })) {
+        val removedMessage = current.messages.first { it.id == messageId }
+        val removedIds = removedMessage.attachmentRefs().map(ChatAttachmentRef::attachmentId).toSet()
+        val remaining = current.messages.filterNot { it.id == messageId }
+        val remainingTurn = remaining.count { it.role.equals("user", true) }
+        val rolledMetadata = withTimedState(
+            current.chatMetadata,
+            readTimedState(current.chatMetadata).rollbackToTurn(remainingTurn, inclusive = !removedMessage.role.equals("user", true)),
+        )
+        when (val saved = saveSnapshot(current, remaining, rolledMetadata)) {
             is DomainResult.Err -> saved
             is DomainResult.Ok -> {
                 updateActiveSession(chatId, saved.value)
@@ -432,7 +490,8 @@ class ChatFacadeImpl(
             when (val result = characters.get(id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         }
         val cardData = character?.cardData() ?: JsonObject(emptyMap())
-        val persona = snapshot.activePersonaId?.let { (personas.get(it) as? DomainResult.Ok)?.value }
+        val resolvedPersonaId = snapshot.activePersonaId ?: personas.personas.value.firstOrNull { it.isDefault }?.id
+        val persona = resolvedPersonaId?.let { (personas.get(it) as? DomainResult.Ok)?.value }
         val macroContext = MacroContext(
             char = character?.summary?.name.orEmpty(), user = "You", original = "",
             description = cardData.string("description"), personality = cardData.string("personality"),
@@ -441,12 +500,23 @@ class ChatFacadeImpl(
             chatSeed = snapshot.summary.id.value,
         )
         val macro: (String) -> String = { value -> macroEngine.evaluate(value, macroContext).text }
+        val worldInfo = when (val loaded = loadActiveWorldInfo(snapshot, snapshot.summary.characterId, character, persona)) {
+            is DomainResult.Err -> return loaded
+            is DomainResult.Ok -> loaded.value
+        }
+        val regexScripts = loadRegexScripts(character)
+        val ejsContext = createEjsContext(snapshot, character, character, persona, worldInfo, activePreset(), "", macro, regexScripts).context
         val rendered = linkedMapOf<MessageId, String>()
         snapshot.messages.forEachIndexed { index, message ->
             val depth = snapshot.messages.size - index - 1
-            rendered[message.id] = applyRegex(
-                macro(visibleTextWithoutReasoning(message.text)), character, RegexPlacement.AI_OUTPUT, macro,
-                isMarkdown = true, depth = depth,
+            val displayed = evalEjsText(visibleTextWithoutReasoning(message.text), ejsContext, ejsEngine)
+            rendered[message.id] = applyRegexSync(
+                regexScripts,
+                macro(displayed),
+                RegexPlacement.AI_OUTPUT,
+                macro,
+                isMarkdown = true,
+                depth = depth,
             )
         }
         return DomainResult.Ok(rendered)
@@ -456,7 +526,34 @@ class ChatFacadeImpl(
         val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
         return when (val built = buildPrompt(current, draftInput, current.summary.characterId)) {
             is DomainResult.Err -> DomainResult.Err(built.error)
-            is DomainResult.Ok -> DomainResult.Ok(PromptPreviewSnapshot.of(chatId, built.value.assembled.messages.filter { it.role == "system" }.map { it.toLlmMessage() }, built.value.assembled.toLlmMessages().filter { it.role != "system" }, built.value.worldbookIds, built.value.assembled.tokenCount))
+            is DomainResult.Ok -> DomainResult.Ok(
+                PromptPreviewSnapshot.of(
+                    chatId,
+                    built.value.assembled.messages.filter { it.role == "system" }.map { it.toLlmMessage() },
+                    built.value.assembled.toLlmMessages().filter { it.role != "system" },
+                    built.value.worldbookIds,
+                    built.value.assembled.tokenCount,
+                    built.value.assembled.breakdown?.toPromptItemizedSummary(),
+                ),
+            )
+        }
+    }
+
+    override suspend fun getEffectiveAuthorsNote(chatId: ChatId): DomainResult<AuthorsNoteConfig> {
+        val snapshot = when (val result = chats.get(chatId)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value }
+        val character = snapshot.summary.characterId?.let { id -> when (val result = characters.get(id)) { is DomainResult.Err -> return result; is DomainResult.Ok -> result.value } }
+        val resolved = resolveAuthorsNote(snapshot, character) ?: AuthorsNoteConfig(enabled = false)
+        return DomainResult.Ok(resolved)
+    }
+
+    override suspend fun updateAuthorsNote(chatId: ChatId, baseRevision: Long, config: AuthorsNoteConfig?): DomainResult<ChatSessionSnapshot> = chatMutex(chatId).withLock {
+        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+        if (current.summary.revision != baseRevision) return@withLock generationConflict(chatId, setOf("revision"))
+        val metadata = updateMetadataValue(current.chatMetadata, ChatMetadataKeys.AUTHORS_NOTE, config?.toJson())
+        val next = ChatSessionSnapshot.of(current.summary.copy(messageCount = current.messages.size), current.messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, metadata)
+        when (val saved = chats.save(next, baseRevision)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> { updateActiveSession(chatId, saved.value); saved }
         }
     }
 
@@ -490,21 +587,7 @@ class ChatFacadeImpl(
                     System.err.println("Memory recall failed for ${chatId.value}: ${failure.message ?: failure::class.simpleName}")
                 }
             }
-            val globalDefaultSampling = SamplingConfig.of(
-                temperature = built.preferences.defaultTemperature,
-                topP = built.preferences.defaultTopP,
-                topK = built.preferences.defaultTopK,
-                maxOutputTokens = built.preferences.defaultMaxResponseTokens,
-                presencePenalty = built.preferences.defaultPresencePenalty,
-                frequencyPenalty = built.preferences.defaultFrequencyPenalty,
-            )
-            val plan = when (val result = resolver.resolvePlan(
-                PlanResolveRequest(
-                    sessionKey = chatId.value,
-                    presetSamplingOverride = built.presetSampling,
-                    globalDefaultSampling = globalDefaultSampling,
-                ),
-            )) {
+            val plan = when (val result = built.planResult) {
                 is DomainResult.Err -> { finishFailure(generation, chatId, result.error); return }
                 is DomainResult.Ok -> result.value
             }
@@ -550,7 +633,7 @@ class ChatFacadeImpl(
             var memorySnapshot: ChatSessionSnapshot? = null
             chatMutex(chatId).withLock {
                 if (generation.terminal.get() != TerminalState.CANCELLED) {
-                    when (val saved = saveSnapshot(snapshot, snapshot.messages + assistant)) {
+                    when (val saved = saveSnapshot(snapshot, snapshot.messages + assistant, built.updatedChatMetadata)) {
                         is DomainResult.Err -> finishFailure(generation, chatId, saved.error)
                         is DomainResult.Ok -> if (generation.terminal.compareAndSet(null, TerminalState.COMPLETED)) {
                             updateActiveSession(chatId, saved.value)
@@ -613,55 +696,58 @@ class ChatFacadeImpl(
         val resolvedPersonaId = snapshot.activePersonaId ?: personas.personas.value.firstOrNull { it.isDefault }?.id
         val persona = resolvedPersonaId?.let { (personas.get(it) as? DomainResult.Ok)?.value }
         val cardData = character?.cardData() ?: JsonObject(emptyMap())
+        val prefs = preferencesProvider()
         val macroContext = MacroContext(
             char = speaker?.summary?.name ?: character?.summary?.name.orEmpty(), user = "You", original = draftInput.orEmpty(),
             description = cardData.string("description"), personality = cardData.string("personality"), scenario = cardData.string("scenario"),
             persona = persona?.description.orEmpty(), messages = snapshot.messages.map { MacroMessage(it.text, it.role.equals("user", true), it.isSystem) }, chatSeed = snapshot.summary.id.value,
         )
         val macro: (String) -> String = { value -> macroEngine.evaluate(value, macroContext).text }
-        val draft = applyRegex(macro(draftInput.orEmpty()), character, RegexPlacement.USER_INPUT, macro)
-        val activeIds = linkedSetOf<WorldbookId>()
-        activeIds += settings.activeWorldbookState.value.globalEnabledIds
-        characterId?.let { activeIds += settings.activeWorldbookState.value.characterBindings[it].orEmpty() }
-        activeIds += snapshot.boundWorldbookIds
-        val personaWorldbookId = (persona?.rawDocument?.root as? JsonObject)?.get("worldbookId")
-            ?.let { it as? JsonPrimitive }?.contentOrNull?.takeIf(String::isNotBlank)?.let(::WorldbookId)
-        if (personaWorldbookId != null && worldbooks.worldbooks.value.any { it.id == personaWorldbookId }) {
-            activeIds += personaWorldbookId
+        val rawPreset = activePreset()
+        val presetSampling = extractPresetSampling(rawPreset)
+        val effectiveMaxResponse = (presetSampling.maxOutputTokens ?: prefs.defaultMaxResponseTokens ?: 0).coerceAtLeast(0)
+        val globalDefaultSampling = SamplingConfig.of(
+            temperature = prefs.defaultTemperature,
+            topP = prefs.defaultTopP,
+            topK = prefs.defaultTopK,
+            maxOutputTokens = prefs.defaultMaxResponseTokens,
+            presencePenalty = prefs.defaultPresencePenalty,
+            frequencyPenalty = prefs.defaultFrequencyPenalty,
+        )
+        val planResult = resolver.resolvePlan(
+            PlanResolveRequest(
+                sessionKey = snapshot.summary.id.value,
+                presetSamplingOverride = presetSampling,
+                globalDefaultSampling = globalDefaultSampling,
+            ),
+        )
+        val target = (planResult as? DomainResult.Ok)?.value?.targets?.firstOrNull()
+        val modelId = target?.modelId.orEmpty()
+        val providerKind = target?.providerKind
+        val worldInfo = when (val loaded = loadActiveWorldInfo(snapshot, characterId, character, persona)) {
+            is DomainResult.Err -> return loaded
+            is DomainResult.Ok -> loaded.value
         }
-        val entries = mutableListOf<WorldInfoEntry>()
-        character?.let { entries += WorldInfoParser.parse(it.rawDocument, "character:${it.summary.id.value}") }
-        val prefs = preferencesProvider()
-        var scanDepthOpt: Int? = null
-        var tokenBudgetOpt: Int? = null
-        var recursiveOpt: Boolean? = null
-        var caseSensitiveOpt: Boolean? = null
-        var matchWholeWordsOpt: Boolean? = null
-        for (id in activeIds) {
-            when (val result = worldbooks.get(id)) {
-                is DomainResult.Err -> return result
-                is DomainResult.Ok -> {
-                    val doc = result.value.rawDocument
-                    entries += WorldInfoParser.parse(doc, "worldbook:${id.value}")
-                    val wbRoot = doc.root as? JsonObject
-                    if (wbRoot != null) {
-                        val sd = (wbRoot["scan_depth"] ?: wbRoot["scanDepth"])?.let { it as? JsonPrimitive }?.intOrNull
-                        if (sd != null && sd >= 0) scanDepthOpt = if (scanDepthOpt == null) sd else maxOf(scanDepthOpt, sd)
-                        val tb = (wbRoot["token_budget"] ?: wbRoot["tokenBudget"])?.let { it as? JsonPrimitive }?.intOrNull
-                        if (tb != null && tb > 0) tokenBudgetOpt = if (tokenBudgetOpt == null) tb else minOf(tokenBudgetOpt, tb)
-                        val rec = (wbRoot["recursive_scanning"] ?: wbRoot["recursiveScanning"])?.let { it as? JsonPrimitive }?.booleanOrNull
-                        if (rec != null) recursiveOpt = if (recursiveOpt == true) true else rec
-                        val cs = (wbRoot["case_sensitive"] ?: wbRoot["caseSensitive"])?.let { it as? JsonPrimitive }?.booleanOrNull
-                        if (cs != null) caseSensitiveOpt = if (caseSensitiveOpt == true) true else cs
-                        val mww = (wbRoot["match_whole_words"] ?: wbRoot["matchWholeWords"])?.let { it as? JsonPrimitive }?.booleanOrNull
-                        if (mww != null) matchWholeWordsOpt = if (matchWholeWordsOpt == true) true else mww
-                    }
-                }
+        val regexScripts = loadRegexScripts(character)
+        val ejsContext = createEjsContext(snapshot, character, speaker, persona, worldInfo, rawPreset, modelId, macro, regexScripts).context
+        var ejsEvaluatedAny = false
+        fun renderContent(text: String): String {
+            var current = text
+            if (current.indexOf("<%") >= 0) {
+                ejsEvaluatedAny = true
+                current = evalEjsText(current, ejsContext, ejsEngine)
             }
+            val expanded = macro(current)
+            if (expanded.indexOf("<%") >= 0 && expanded != current) {
+                ejsEvaluatedAny = true
+                return macro(evalEjsText(expanded, ejsContext, ejsEngine))
+            }
+            return expanded
         }
+        val draft = applyRegex(renderContent(draftInput.orEmpty()), character, RegexPlacement.USER_INPUT, macro)
         val forceRecommended = forceRecommendedWorldbookProvider()
-        var effectiveRecursive = recursiveOpt ?: prefs.worldInfoRecursive
-        var effectiveScanDepth = scanDepthOpt ?: prefs.worldInfoScanDepth.coerceAtLeast(0)
+        var effectiveRecursive = worldInfo.recursiveOpt ?: prefs.worldInfoRecursive
+        var effectiveScanDepth = worldInfo.scanDepthOpt ?: prefs.worldInfoScanDepth.coerceAtLeast(0)
         var effectiveMaxRecursionSteps = prefs.worldInfoMaxRecursionSteps.coerceAtLeast(0)
         if (forceRecommended) {
             effectiveRecursive = true
@@ -671,9 +757,9 @@ class ChatFacadeImpl(
         val wiSettings = WorldInfoSettings(
             recursive = effectiveRecursive,
             maxRecursionSteps = effectiveMaxRecursionSteps,
-            budget = tokenBudgetOpt ?: prefs.worldInfoTokenBudget.coerceAtLeast(1),
-            caseSensitive = caseSensitiveOpt ?: prefs.worldInfoCaseSensitive,
-            matchWholeWords = matchWholeWordsOpt ?: prefs.worldInfoMatchWholeWords,
+            budget = worldInfo.tokenBudgetOpt ?: prefs.worldInfoTokenBudget.coerceAtLeast(1),
+            caseSensitive = worldInfo.caseSensitiveOpt ?: prefs.worldInfoCaseSensitive,
+            matchWholeWords = worldInfo.matchWholeWordsOpt ?: prefs.worldInfoMatchWholeWords,
         )
         val chatForScan = snapshot.messages.map { message ->
             val visible = visibleTextWithoutReasoning(message.text)
@@ -681,26 +767,61 @@ class ChatFacadeImpl(
         }
         val scannedDraft = if (draft.isNotEmpty()) applyRegex(draft, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true) else ""
         val scanChat = (if (scannedDraft.isNotEmpty()) chatForScan + scannedDraft else chatForScan).reversed()
-        val scanEntries = entries.map { entry -> entry.copy(content = applyRegex(entry.content, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true)) }
-        val wi = worldInfoEngine.activate(WorldInfoActivationRequest(
-            entries = scanEntries, chat = scanChat, turn = snapshot.messages.count { it.role.equals("user", true) },
-            settings = wiSettings, scanDepth = effectiveScanDepth,
+        val specialById = worldInfo.entries.associateWith { EjsFeatures.parseDecorators(it).isSpecialEntry(it) }
+        val scanEntries = worldInfo.entries.filterNot { specialById[it] == true }.map { entry ->
+            val evaluated = if (entry.content.indexOf("<%") >= 0) {
+                ejsEvaluatedAny = true
+                evalEjsText(entry.content, ejsContext, ejsEngine)
+            } else entry.content
+            entry.copy(content = applyRegex(evaluated, character, RegexPlacement.WORLD_INFO, macro, isPrompt = true))
+        }
+        val effectiveAN = resolveAuthorsNote(snapshot, character)
+        val userTurn = snapshot.messages.count { it.role.equals("user", true) }
+        val userCountForNote = userTurn + if (draft.isNotBlank()) 1 else 0
+        val activeNote = effectiveAN?.takeIf { it.isActiveAt(userCountForNote) }?.let { config ->
+            config.copy(prompt = renderContent(config.prompt))
+        }?.takeIf { it.prompt.isNotBlank() }
+        val wiEngine = worldInfoEngine ?: WorldInfoEngine(
+            random = kotlin.random.Random.Default::nextDouble,
+            tokenCounter = tokenizerEngine.asWorldInfoTokenCounter(modelId.takeIf { it.isNotBlank() }, providerKind),
+        )
+        val wi = wiEngine.activate(WorldInfoActivationRequest(
+            entries = scanEntries, chat = scanChat, turn = userTurn,
+            settings = wiSettings, timedState = readTimedState(snapshot.chatMetadata), scanDepth = effectiveScanDepth,
             personaDescription = persona?.description.orEmpty(), characterDescription = character?.description.orEmpty(), characterPersonality = character?.personality.orEmpty(),
             scenario = character?.scenario.orEmpty(), creatorNotes = character?.creatorNotes.orEmpty(),
+            characterDepthPrompt = parseCardDepthPrompt(character)?.prompt.orEmpty(),
+            authorsNote = activeNote?.prompt.orEmpty(),
         ))
-        val rawPreset = activePreset()
-        val presetSampling = extractPresetSampling(rawPreset)
-        val effectiveMaxResponse = (presetSampling.maxOutputTokens ?: prefs.defaultMaxResponseTokens ?: 0).coerceAtLeast(0)
-        val preset = presetWithMacros(rawPreset, macro)
-        val values = linkedMapOf(
-            "system" to macro("You are {{char}}."),
-            "charName" to (speaker?.summary?.name ?: character?.summary?.name.orEmpty()), "userName" to "You", "description" to macro(character?.description.orEmpty()),
-            "personality" to macro(character?.personality.orEmpty()), "scenario" to macro(character?.scenario.orEmpty()), "persona" to macro(persona?.description.orEmpty()),
-            "char" to (speaker?.summary?.name ?: character?.summary?.name.orEmpty()), "user" to "You",
-        )
+        val charNameValue = speaker?.summary?.name ?: character?.summary?.name.orEmpty()
+        var cachedDescription: String? = null
+        var cachedPersonality: String? = null
+        var cachedScenario: String? = null
+        var cachedPersona: String? = null
+        fun descriptionValue(): String = cachedDescription ?: renderContent(character?.description.orEmpty()).also { cachedDescription = it }
+        fun personalityValue(): String = cachedPersonality ?: renderContent(character?.personality.orEmpty()).also { cachedPersonality = it }
+        fun scenarioValue(): String = cachedScenario ?: renderContent(character?.scenario.orEmpty()).also { cachedScenario = it }
+        fun personaValue(): String = cachedPersona ?: renderContent(persona?.description.orEmpty()).also { cachedPersona = it }
+        val identifiers = rawPreset.prompts.map { it.identifier }.toSet()
+        val values = linkedMapOf<String, String>()
+        if ("system" in identifiers) values["system"] = renderContent("You are {{char}}.")
+        if ("charName" in identifiers) values["charName"] = charNameValue
+        if ("userName" in identifiers) values["userName"] = "You"
+        if ("description" in identifiers) values["description"] = descriptionValue()
+        if ("charDescription" in identifiers) values["charDescription"] = descriptionValue()
+        if ("personality" in identifiers) values["personality"] = personalityValue()
+        if ("charPersonality" in identifiers) values["charPersonality"] = personalityValue()
+        if ("scenario" in identifiers) values["scenario"] = scenarioValue()
+        if ("persona" in identifiers) values["persona"] = personaValue()
+        if ("personaDescription" in identifiers) values["personaDescription"] = personaValue()
+        if ("char" in identifiers) values["char"] = charNameValue
+        if ("user" in identifiers) values["user"] = "You"
+        val presetRendered = rawPreset.copy(prompts = rawPreset.prompts.map { prompt ->
+            if (prompt.identifier in values) prompt.copy(content = values[prompt.identifier] ?: prompt.content) else prompt.copy(content = renderContent(prompt.content))
+        })
         val history = snapshot.messages.mapIndexed { index, message ->
             val depth = snapshot.messages.size - index - 1
-            val body = applyRegex(macro(visibleTextWithoutReasoning(message.text)), character,
+            val body = applyRegex(renderContent(visibleTextWithoutReasoning(message.text)), character,
                 if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
                 macro, isPrompt = true, depth = depth)
             PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = message.attachmentRefs().map { ref ->
@@ -710,12 +831,34 @@ class ChatFacadeImpl(
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(
             values, history, wi.buckets.beforeChar.map(macro), wi.buckets.afterChar.map(macro), authorNote = "",
+            authorNoteConfig = activeNote,
             worldInfoDepth = wi.buckets.atDepth.flatMap { bucket -> bucket.contents.map { PromptDepthInjection(bucket.depth, bucket.role, macro(it)) } },
             worldInfoAnBefore = wi.buckets.beforeAn.map(macro), worldInfoAnAfter = wi.buckets.afterAn.map(macro),
             worldInfoEmBefore = wi.buckets.beforeEm.map(macro), worldInfoEmAfter = wi.buckets.afterEm.map(macro),
         )
-        val assembled = promptManager.assemble(preset, inputs, maxContext = prefs.maxContextTokens.coerceAtLeast(1), maxResponse = effectiveMaxResponse)
-        return DomainResult.Ok(PromptBuild(assembled, activeIds.toList(), character, speaker, preset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true, presetSampling, prefs))
+        val names = PromptNames(charName = speaker?.summary?.name ?: character?.summary?.name.orEmpty(), userName = "You", groupNames = emptyList())
+        val baseAssembled = promptManager.assemble(
+            presetRendered, inputs,
+            maxContext = prefs.maxContextTokens.coerceAtLeast(1),
+            maxResponse = effectiveMaxResponse,
+            modelId = modelId,
+            providerKind = providerKind,
+            postProcessingMode = PromptPostProcessingMode.NONE,
+            promptNames = names,
+        )
+        val (injectedMessages, injectedEvaluated) = applyEjsInject(baseAssembled.messages, ejsContext, worldInfo.entries)
+        if (injectedEvaluated) ejsEvaluatedAny = true
+        val postMode = PromptPostProcessingMode.fromWire(rawPreset.raw["custom_prompt_post_processing"]?.jsonPrimitive?.contentOrNull)
+        val finalMessages = if (postMode == PromptPostProcessingMode.NONE) injectedMessages else PromptConverters.postProcessPrompt(injectedMessages, postMode, names)
+        val assembled = baseAssembled.copy(messages = finalMessages, postProcessingMode = postMode)
+        var updatedMetadata = withTimedState(snapshot.chatMetadata, wi.timedState)
+        val existingEjsState = readMetadataValue(snapshot, ChatMetadataKeys.EJS_VARIABLES) != null
+        if (ejsEvaluatedAny || existingEjsState) updatedMetadata = withEjsVariables(updatedMetadata, ejsContext.variables.snapshot())
+        return DomainResult.Ok(PromptBuild(
+            assembled, worldInfo.activeIds, character, speaker,
+            rawPreset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true,
+            presetSampling, prefs, planResult, updatedMetadata,
+        ))
     }
 
     private fun extractPresetSampling(preset: OpenAiPreset): SamplingConfig {
@@ -842,10 +985,314 @@ class ChatFacadeImpl(
         }
     } catch (_: Exception) { emptyList() }
 
-    private suspend fun saveSnapshot(current: ChatSessionSnapshot, messages: List<ChatMessage>): DomainResult<ChatSessionSnapshot> {
-        val next = ChatSessionSnapshot.of(current.summary.copy(messageCount = messages.size), messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata)
+    private suspend fun saveSnapshot(current: ChatSessionSnapshot, messages: List<ChatMessage>, chatMetadata: RawJsonDocument = current.chatMetadata): DomainResult<ChatSessionSnapshot> {
+        val next = ChatSessionSnapshot.of(current.summary.copy(messageCount = messages.size), messages, current.activePersonaId, current.boundWorldbookIds, current.integritySlug, chatMetadata)
         return chats.save(next, current.summary.revision)
     }
+
+    private fun metadataRead(raw: RawJsonDocument, key: String): JsonElement? {
+        val root = raw.root as? JsonObject ?: return null
+        val inner = root["chat_metadata"] as? JsonObject
+        return inner?.get(key) ?: root[key]
+    }
+
+    private fun readMetadataValue(snapshot: ChatSessionSnapshot, key: String): JsonElement? = metadataRead(snapshot.chatMetadata, key)
+
+    private fun updateMetadataValue(raw: RawJsonDocument, key: String, value: JsonElement?): RawJsonDocument {
+        val root = raw.root as? JsonObject ?: JsonObject(emptyMap())
+        val wrapper = root["chat_metadata"] as? JsonObject
+        val nextRoot = LinkedHashMap<String, JsonElement>()
+        if (wrapper != null) {
+            val meta = LinkedHashMap<String, JsonElement>(wrapper)
+            if (value == null) meta.remove(key) else meta[key] = value
+            nextRoot.putAll(root)
+            nextRoot["chat_metadata"] = JsonObject(meta)
+        } else {
+            nextRoot.putAll(root)
+            if (value == null) nextRoot.remove(key) else nextRoot[key] = value
+        }
+        return RawJsonDocument.fromJsonObject(JsonObject(nextRoot))
+    }
+
+    private fun hasTimedEffects(state: WorldInfoTimedState): Boolean =
+        state.stickyUntil.isNotEmpty() || state.cooldownUntil.isNotEmpty() || state.delayUntil.isNotEmpty() ||
+            state.activatedAt.isNotEmpty() || state.stickyRecords.isNotEmpty() || state.cooldownRecords.isNotEmpty()
+
+    private fun readTimedState(raw: RawJsonDocument): WorldInfoTimedState {
+        val obj = metadataRead(raw, ChatMetadataKeys.WORLD_INFO_TIMED_STATE) as? JsonObject ?: return WorldInfoTimedState()
+        return runCatching { WorldInfoTimedState.fromJson(obj) }.getOrDefault(WorldInfoTimedState())
+    }
+
+    private fun withTimedState(raw: RawJsonDocument, state: WorldInfoTimedState): RawJsonDocument {
+        val existing = metadataRead(raw, ChatMetadataKeys.WORLD_INFO_TIMED_STATE) != null
+        if (!hasTimedEffects(state) && !existing) return raw
+        return updateMetadataValue(raw, ChatMetadataKeys.WORLD_INFO_TIMED_STATE, state.toJson())
+    }
+
+    private fun readEjsVariables(raw: RawJsonDocument): Pair<EjsValue.Obj, EjsValue.Obj> {
+        val obj = metadataRead(raw, ChatMetadataKeys.EJS_VARIABLES) as? JsonObject ?: return EjsValue.Obj() to EjsValue.Obj()
+        fun parse(key: String): EjsValue.Obj = obj[key]?.let { EjsValues.fromJsonElement(it) as? EjsValue.Obj } ?: EjsValue.Obj()
+        return parse("global") to parse("local")
+    }
+
+    private fun withEjsVariables(raw: RawJsonDocument, snapshot: EjsVariableSnapshot): RawJsonDocument {
+        val payload = buildJsonObject {
+            put("global", EjsValues.toJsonElement(snapshot.global))
+            put("local", EjsValues.toJsonElement(snapshot.local))
+        }
+        return updateMetadataValue(raw, ChatMetadataKeys.EJS_VARIABLES, payload)
+    }
+
+    private fun parseCardDepthPrompt(character: CharacterDetail?): AuthorsNoteConfig? {
+        if (character == null) return null
+        val root = character.rawDocument.root as? JsonObject ?: return null
+        val data = root["data"] as? JsonObject ?: root
+        val extensions = (data["extensions"] as? JsonObject) ?: (root["extensions"] as? JsonObject)
+        val obj = (extensions?.get("depth_prompt") as? JsonObject) ?: (data["depth_prompt"] as? JsonObject) ?: return null
+        return AuthorsNoteConfig.fromJson(obj)?.takeIf { it.prompt.isNotBlank() }
+    }
+
+    private fun globalAuthorsNote(): AuthorsNoteConfig? {
+        globalAuthorsNoteProvider?.let { return it.invoke() }
+        val raw = settings.settings.value.rawDocument.root as? JsonObject ?: return null
+        val obj = (raw[ChatMetadataKeys.GLOBAL_AUTHORS_NOTE] as? JsonObject) ?: (raw["authors_note"] as? JsonObject) ?: return null
+        return AuthorsNoteConfig.fromJson(obj)?.takeIf { it.prompt.isNotBlank() }
+    }
+
+    private fun resolveAuthorsNote(snapshot: ChatSessionSnapshot, character: CharacterDetail?): AuthorsNoteConfig? {
+        val chatOverride = (readMetadataValue(snapshot, ChatMetadataKeys.AUTHORS_NOTE) as? JsonObject)?.let { AuthorsNoteConfig.fromJson(it) }
+        if (chatOverride != null) return chatOverride
+        return parseCardDepthPrompt(character) ?: globalAuthorsNote()
+    }
+
+    private suspend fun loadRegexScripts(character: CharacterDetail?): List<RegexScript> {
+        val global = regex.globalScripts.value.mapNotNull { (regex.get(it.id) as? DomainResult.Ok)?.value }.flatMap { RegexScriptParser.parseGlobal(it.rawDocument) }
+        val card = character?.let { RegexScriptParser.parseCard(it.rawDocument) }.orEmpty()
+        return global + card
+    }
+
+    private fun applyRegexSync(
+        scripts: List<RegexScript>,
+        text: String,
+        placement: RegexPlacement,
+        macro: (String) -> String = { it },
+        isMarkdown: Boolean = false,
+        isPrompt: Boolean = false,
+        isEdit: Boolean = false,
+        depth: Int? = null,
+    ): String = RegexEngine.apply(scripts, text, RegexApplyOptions(placement, isMarkdown, isPrompt, isEdit, depth), macro)
+
+    private fun ejsRegexRunner(scripts: List<RegexScript>, macro: (String) -> String): EjsRegexRunner = EjsRegexRunner { text, placement, depth, isPrompt ->
+        val mapped = when (placement) {
+            EjsRegexPlacement.USER_INPUT -> RegexPlacement.USER_INPUT
+            EjsRegexPlacement.AI_OUTPUT -> RegexPlacement.AI_OUTPUT
+            EjsRegexPlacement.SLASH_COMMAND -> RegexPlacement.SLASH_COMMAND
+            EjsRegexPlacement.WORLD_INFO -> RegexPlacement.WORLD_INFO
+            EjsRegexPlacement.REASONING -> RegexPlacement.REASONING
+        }
+        applyRegexSync(scripts, text, mapped, macro, isPrompt = isPrompt, depth = depth)
+    }
+
+    private fun ejsFeatureEntries(entries: List<WorldInfoEntry>): List<WorldInfoEntry> = entries.map { entry ->
+        val decorators = EjsFeatures.parseDecorators(entry)
+        if (decorators.isSpecialEntry(entry) && entry.disabled) entry.copy(disabled = false) else entry
+    }
+
+    private fun evalEjsText(text: String, context: EjsEvaluationContext, engine: EjsTemplateEngine): String {
+        if (text.indexOf("<%") < 0) return text
+        return try {
+            val result = engine.evalTemplateSafe(text, context)
+            if (result.success) result.output else text
+        } catch (_: Exception) { text }
+    }
+
+    private suspend fun loadActiveWorldInfo(
+        snapshot: ChatSessionSnapshot,
+        characterId: CharacterId?,
+        character: CharacterDetail?,
+        persona: PersonaDetail?,
+    ): DomainResult<ActiveWorldInfo> {
+        val activeIds = linkedSetOf<WorldbookId>()
+        activeIds += settings.activeWorldbookState.value.globalEnabledIds
+        characterId?.let { activeIds += settings.activeWorldbookState.value.characterBindings[it].orEmpty() }
+        activeIds += snapshot.boundWorldbookIds
+        val personaWorldbookId = (persona?.rawDocument?.root as? JsonObject)?.get("worldbookId")
+            ?.let { it as? JsonPrimitive }?.contentOrNull?.takeIf(String::isNotBlank)?.let(::WorldbookId)
+        if (personaWorldbookId != null && worldbooks.worldbooks.value.any { it.id == personaWorldbookId }) activeIds += personaWorldbookId
+        val entries = mutableListOf<WorldInfoEntry>()
+        val entriesByBook = LinkedHashMap<String, List<WorldInfoEntry>>()
+        character?.let { detail ->
+            val parsed = WorldInfoParser.parse(detail.rawDocument, "character:${detail.summary.id.value}")
+            entries += parsed
+            if (parsed.isNotEmpty()) entriesByBook[detail.summary.name.ifBlank { detail.summary.id.value }] = parsed
+        }
+        var scanDepthOpt: Int? = null
+        var tokenBudgetOpt: Int? = null
+        var recursiveOpt: Boolean? = null
+        var caseSensitiveOpt: Boolean? = null
+        var matchWholeWordsOpt: Boolean? = null
+        for (id in activeIds) {
+            when (val result = worldbooks.get(id)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> {
+                    val doc = result.value.rawDocument
+                    val parsed = WorldInfoParser.parse(doc, "worldbook:${id.value}")
+                    entries += parsed
+                    entriesByBook[result.value.summary.name.ifBlank { id.value }] = parsed
+                    val wbRoot = doc.root as? JsonObject
+                    if (wbRoot != null) {
+                        val sd = (wbRoot["scan_depth"] ?: wbRoot["scanDepth"])?.let { it as? JsonPrimitive }?.intOrNull
+                        if (sd != null && sd >= 0) scanDepthOpt = if (scanDepthOpt == null) sd else maxOf(scanDepthOpt, sd)
+                        val tb = (wbRoot["token_budget"] ?: wbRoot["tokenBudget"])?.let { it as? JsonPrimitive }?.intOrNull
+                        if (tb != null && tb > 0) tokenBudgetOpt = if (tokenBudgetOpt == null) tb else minOf(tokenBudgetOpt, tb)
+                        val rec = (wbRoot["recursive_scanning"] ?: wbRoot["recursiveScanning"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (rec != null) recursiveOpt = if (recursiveOpt == true) true else rec
+                        val cs = (wbRoot["case_sensitive"] ?: wbRoot["caseSensitive"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (cs != null) caseSensitiveOpt = if (caseSensitiveOpt == true) true else cs
+                        val mww = (wbRoot["match_whole_words"] ?: wbRoot["matchWholeWords"])?.let { it as? JsonPrimitive }?.booleanOrNull
+                        if (mww != null) matchWholeWordsOpt = if (matchWholeWordsOpt == true) true else mww
+                    }
+                }
+            }
+        }
+        return DomainResult.Ok(ActiveWorldInfo(activeIds.toList(), entries, entriesByBook, scanDepthOpt, tokenBudgetOpt, recursiveOpt, caseSensitiveOpt, matchWholeWordsOpt))
+    }
+
+    private suspend fun createEjsContext(
+        snapshot: ChatSessionSnapshot,
+        character: CharacterDetail?,
+        speaker: CharacterDetail?,
+        persona: PersonaDetail?,
+        worldInfo: ActiveWorldInfo,
+        preset: OpenAiPreset?,
+        modelId: String,
+        macro: (String) -> String,
+        regexScripts: List<RegexScript>,
+    ): EjsContextHolder {
+        val (globalVars, localVars) = readEjsVariables(snapshot.chatMetadata)
+        fun characterInfo(detail: CharacterDetail): EjsCharacterInfo {
+            val data = detail.cardData()
+            return EjsCharacterInfo(
+                name = detail.summary.name,
+                description = detail.description,
+                personality = detail.personality,
+                scenario = detail.scenario,
+                firstMessage = detail.firstMessage,
+                messageExample = data.string("mes_example"),
+                creatorNotes = detail.creatorNotes,
+                creatorComment = data.string("creator_comment"),
+                systemPrompt = detail.systemPrompt,
+                postHistoryInstructions = detail.postHistoryInstructions,
+                alternateGreetings = detail.alternateGreetings,
+                depthPrompt = parseCardDepthPrompt(detail)?.prompt.orEmpty(),
+                creator = data.string("creator"),
+                worldName = detail.linkedWorldbookName.orEmpty(),
+                tags = detail.summary.tags,
+            )
+        }
+        val ejsMessages = snapshot.messages.mapIndexed { index, message ->
+            EjsChatMessage(
+                index = index,
+                role = message.role,
+                content = visibleTextWithoutReasoning(message.text),
+                name = message.speakerName,
+                isUser = message.role.equals("user", true),
+                isSystem = message.isSystem || message.role.equals("system", true),
+                swipeId = message.activeSwipeIndex,
+                swipeCount = message.swipes.size.coerceAtLeast(1),
+            )
+        }
+        val charactersList = buildList {
+            character?.let { add(characterInfo(it)) }
+            if (speaker != null && speaker.summary.id != character?.summary?.id) add(characterInfo(speaker))
+        }
+        val presetPrompts = preset?.prompts.orEmpty().map { EjsPresetPrompt(it.identifier, it.name, it.content, it.enabled) }
+        val store = EjsVariableStore(globalVars = globalVars, localVars = localVars, chatMessages = ejsMessages)
+        var contextRef: EjsEvaluationContext? = null
+        val host = SimpleEjsHostDataProvider(
+            userName = "You",
+            charName = speaker?.summary?.name ?: character?.summary?.name.orEmpty(),
+            chatId = snapshot.summary.id.value,
+            characterId = if (charactersList.isEmpty()) -1 else 0,
+            groupId = snapshot.summary.groupId?.value,
+            generatingModel = modelId,
+            charLoreBook = character?.linkedWorldbookName.orEmpty(),
+            messages = ejsMessages,
+            characters = charactersList,
+            presetPrompts = presetPrompts,
+            quickReplySets = emptyList(),
+            slashCommandHandler = { command ->
+                val trimmed = command.trim()
+                if (trimmed.startsWith("/ejs")) {
+                    val template = trimmed.removePrefix("/ejs").trim()
+                    val ctx = contextRef
+                    if (ctx != null && template.indexOf("<%") >= 0) {
+                        ejsEngine.evalTemplateSafe(template, ctx).let { if (it.success) it.output else "" }
+                    } else template
+                } else ""
+            },
+        )
+        val wiProvider = InMemoryEjsWorldInfoProvider(
+            books = worldInfo.entriesByBook,
+            defaultBook = character?.summary?.name?.takeIf { it in worldInfo.entriesByBook } ?: worldInfo.entriesByBook.keys.firstOrNull(),
+            enabledBooks = worldInfo.entriesByBook.keys.toList(),
+        )
+        val context = EjsEvaluationContext(
+            variables = store,
+            hostData = host,
+            worldInfo = wiProvider,
+            macroExpander = EjsMacroExpander { value -> macro(value) },
+            regexRunner = ejsRegexRunner(regexScripts, macro),
+            injectionSession = EjsInjectionSession(),
+            tempRegex = EjsTempRegexManager(),
+        )
+        contextRef = context
+        val initial = EjsFeatures.handleInitialVariables(context, entries = ejsFeatureEntries(worldInfo.entries), engine = ejsEngine)
+        return EjsContextHolder(context, initial)
+    }
+
+    private fun applyEjsInject(
+        messages: List<PromptMessage>,
+        context: EjsEvaluationContext,
+        entries: List<WorldInfoEntry>,
+    ): Pair<List<PromptMessage>, Boolean> {
+        val hasInjectEntries = entries.any { entry ->
+            val dec = EjsFeatures.parseDecorators(entry)
+            dec.has("@@inject") || entry.comment.startsWith("@INJECT")
+        }
+        val hasOutletToken = messages.any { it.content.textContent().contains("{{outletPromptsInjected") }
+        if (!hasInjectEntries && !hasOutletToken) return messages to false
+        val originals = messages.map { EjsPromptMessage(it.role, it.content.textContent(), it.extra["identifier"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
+        val result = EjsFeatures.handleInjectPrompt(messages = originals, context = context, entries = ejsFeatureEntries(entries), engine = ejsEngine)
+        val remaining = messages.toMutableList()
+        val output = ArrayList<PromptMessage>(result.messages.size)
+        fun resolveOutlets(text: String): String {
+            var resolved = text
+            for ((name, contents) in result.outlets) {
+                resolved = resolved.replace("{{outletPromptsInjected:$name}}", contents.joinToString("\n"))
+            }
+            return resolved
+        }
+        for (message in result.messages) {
+            val matchIndex = remaining.indexOfFirst { original ->
+                original.role == message.role && (
+                    original.content.textContent() == message.content ||
+                        resolveOutlets(original.content.textContent()) == message.content
+                    )
+            }
+            if (matchIndex >= 0) {
+                val original = remaining.removeAt(matchIndex)
+                val originalText = original.content.textContent()
+                output += if (originalText == message.content) original else original.copy(content = JsonPrimitive(message.content))
+            } else {
+                output += PromptMessage(message.role, JsonPrimitive(message.content))
+            }
+        }
+        output += remaining
+        return output to true
+    }
+
+
 
     private suspend fun hasActiveGeneration(chatId: ChatId): Boolean = activeMutex.withLock { active.containsKey(chatId) }
     private fun generationConflict(chatId: ChatId, fields: Set<String> = setOf("active")): DomainResult.Err = DomainResult.Err(DomainError.Conflict.of("generation", chatId.value, fields, "Generation or revision conflict"))
@@ -854,6 +1301,25 @@ class ChatFacadeImpl(
         private const val MAX_ATTACHMENT_BYTES = 64L * 1024L * 1024L
     }
 }
+
+private fun ItemizedPromptBreakdown.toPromptItemizedSummary(): PromptItemizedSummary = PromptItemizedSummary(
+    modelId = modelId,
+    tokenizerFamily = tokenizerFamily.displayName,
+    usedExactBpe = usedExactBpe,
+    totalTokens = totalTokens,
+    contextLimit = contextLimit,
+    maxResponseTokens = maxResponseTokens,
+    availableBudget = availableBudget,
+    remainingTokens = remainingTokens,
+    overflowTokens = overflowTokens,
+    framingTokens = framingTokens,
+    trimmedHistoryMessages = trimmedHistoryMessages,
+    categoryTotals = PromptTokenCategory.entries.mapNotNull { category ->
+        val count = categoryTotals[category] ?: 0
+        if (count > 0) PromptTokenCategoryTotal(category.displayName, count, categoryPercentage(category)) else null
+    },
+    items = items.map { PromptTokenItemView(it.id, it.name, it.category.displayName, it.role, it.tokenCount, it.charCount) },
+)
 
 private fun CharacterDetail.cardData(): JsonObject {
     val root = rawDocument.root as? JsonObject ?: return JsonObject(emptyMap())

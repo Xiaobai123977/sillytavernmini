@@ -1,5 +1,6 @@
 package com.stmini.core.engine.prompt
 
+import com.stmini.core.model.PromptPostProcessingMode
 import java.util.UUID
 import kotlinx.serialization.json.*
 
@@ -90,6 +91,17 @@ object PromptConverters {
         return mergeMessages(strictMessages, names, strict = false, placeholders = placeholders, tools = tools)
     }
 
+    /** Applies SillyTavern prompt post-processing modes (merge / semi-strict / strict / single-user) with tool support. */
+    fun postProcessPrompt(input: List<PromptMessage>, mode: PromptPostProcessingMode, names: PromptNames = PromptNames()): List<PromptMessage> = when (mode) {
+        PromptPostProcessingMode.NONE -> input
+        PromptPostProcessingMode.MERGE -> mergeMessages(input, names, strict = false, placeholders = false, single = false, tools = false)
+        PromptPostProcessingMode.MERGE_TOOLS -> mergeMessages(input, names, strict = false, placeholders = false, single = false, tools = true)
+        PromptPostProcessingMode.SEMI_STRICT -> mergeMessages(input, names, strict = true, placeholders = false, single = false, tools = false)
+        PromptPostProcessingMode.SEMI_STRICT_TOOLS -> mergeMessages(input, names, strict = true, placeholders = false, single = false, tools = true)
+        PromptPostProcessingMode.STRICT -> mergeMessages(input, names, strict = true, placeholders = true, single = false, tools = false)
+        PromptPostProcessingMode.STRICT_TOOLS -> mergeMessages(input, names, strict = true, placeholders = true, single = false, tools = true)
+        PromptPostProcessingMode.SINGLE_USER -> mergeMessages(input, names, strict = true, placeholders = false, single = true, tools = false)
+    }
     fun squashSystemMessages(messages: List<PromptMessage>): List<PromptMessage> {
         val excludedIdentifiers = setOf("newMainChat", "newChat", "groupNudge")
         val squashed = mutableListOf<PromptMessage>()

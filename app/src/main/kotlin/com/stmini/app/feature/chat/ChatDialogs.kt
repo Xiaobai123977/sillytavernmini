@@ -225,6 +225,56 @@ internal fun PromptPreviewDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.secondary,
                 )
+                snapshot.itemized?.let { itemized ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(StminiShapes.Small).background(palette.surfaceSunk).padding(10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("逐项 Token 明细", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                            Text(
+                                "${itemized.tokenizerFamily}${if (itemized.usedExactBpe) " · Exact BPE" else " · Subword"} · 模型 ${itemized.modelId.ifBlank { "(默认)" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                            )
+                            Text(
+                                "总计 ${itemized.totalTokens} / 预算 ${itemized.availableBudget} · " +
+                                    (if (itemized.overflowTokens > 0) "超出 ${itemized.overflowTokens}" else "剩余 ${itemized.remainingTokens}") +
+                                    " · 裁剪 ${itemized.trimmedHistoryMessages} 条历史 · 上下文 ${itemized.contextLimit} / 回复预留 ${itemized.maxResponseTokens}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondary,
+                            )
+                            itemized.categoryTotals.forEach { total ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(total.category, style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                                    Text(
+                                        "${total.tokenCount} · ${String.format(java.util.Locale.US, "%.1f", total.percentage)}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.ink,
+                                    )
+                                }
+                            }
+                            if (itemized.items.isNotEmpty()) {
+                                HairlineDivider()
+                                itemized.items.forEach { item ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(
+                                            item.name.ifBlank { item.id },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.secondary,
+                                            maxLines = 1,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "${item.category} · ${item.role} · ${item.tokenCount}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.ink,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Text("系统段（${snapshot.systemMessages.size}）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                 snapshot.systemMessages.forEach { msg ->
                     Box(
@@ -388,6 +438,124 @@ internal fun ScopedVariablesDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("关闭", color = palette.secondary) }
+        },
+    )
+}
+
+
+@Composable
+internal fun AuthorsNoteDialog(
+    session: ChatSessionSnapshot?,
+    config: AuthorsNoteConfig?,
+    hasChatOverride: Boolean = false,
+    onSave: (AuthorsNoteConfig) -> Unit,
+    onClearOverride: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val key = session?.summary?.id
+    var prompt by remember(key, config) { mutableStateOf(config?.prompt.orEmpty()) }
+    var position by remember(key, config) { mutableStateOf(config?.position ?: AuthorsNotePosition.IN_CHAT) }
+    var role by remember(key, config) { mutableStateOf(config?.normalizedRole ?: "system") }
+    var depthText by remember(key, config) { mutableStateOf((config?.depth ?: 4).toString()) }
+    var intervalText by remember(key, config) { mutableStateOf((config?.interval ?: 1).toString()) }
+    var enabled by remember(key, config) { mutableStateOf(config?.enabled ?: true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val positions = remember { listOf(AuthorsNotePosition.AFTER_SCENARIO, AuthorsNotePosition.IN_CHAT, AuthorsNotePosition.BEFORE_SCENARIO) }
+    val roles = remember { listOf("system", "user", "assistant") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("Author's Note", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "优先级：单聊覆盖 > 角色卡 depth_prompt > 全局默认" + if (hasChatOverride) "（当前使用单聊覆盖）" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tertiary,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("启用 Author's Note", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                EditorialTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    label = "提示词（支持宏与 EJS 模板）",
+                    singleLine = false,
+                    minLines = 3,
+                    maxLines = 8,
+                )
+                Text("插入位置", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                SunkenSegmentedBar(
+                    items = listOf("场景后", "聊天中", "场景前"),
+                    selectedIndex = positions.indexOf(position).coerceAtLeast(0),
+                    onSelect = { position = positions[it] },
+                )
+                Text("角色", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                SunkenSegmentedBar(
+                    items = roles,
+                    selectedIndex = roles.indexOf(role).coerceAtLeast(0),
+                    onSelect = { role = roles[it] },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(
+                        value = depthText,
+                        onValueChange = { depthText = it.filter(Char::isDigit) },
+                        modifier = Modifier.weight(1f),
+                        label = "深度（聊天中）",
+                    )
+                    EditorialTextField(
+                        value = intervalText,
+                        onValueChange = { intervalText = it.filter(Char::isDigit) },
+                        modifier = Modifier.weight(1f),
+                        label = "间隔（0=关闭）",
+                    )
+                }
+                Text(
+                    "深度 0 紧贴最后一条消息；间隔 1 每轮触发，N 表示每 N 条用户消息触发一次。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tertiary,
+                )
+                error?.let { StatusBanner(it, isError = true) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val depth = depthText.toIntOrNull()
+                val interval = intervalText.toIntOrNull()
+                if (depth == null || interval == null) {
+                    error = "深度与间隔必须是非负整数"
+                    return@TextButton
+                }
+                onSave(
+                    AuthorsNoteConfig(
+                        prompt = prompt,
+                        position = position,
+                        depth = depth.coerceAtLeast(0),
+                        role = role,
+                        interval = interval.coerceAtLeast(0),
+                        enabled = enabled,
+                    ),
+                )
+            }) { Text("保存", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (hasChatOverride && onClearOverride != null) {
+                    TextButton(onClick = onClearOverride) { Text("恢复默认", color = palette.secondary) }
+                }
+                TextButton(onClick = onDismiss) { Text("取消", color = palette.secondary) }
+            }
         },
     )
 }
