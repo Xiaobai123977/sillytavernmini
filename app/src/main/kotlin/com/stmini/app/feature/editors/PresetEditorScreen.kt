@@ -62,6 +62,9 @@ fun PresetEditorScreen(
     var targetGroupIndex by remember { mutableStateOf(0) }
     val prompts = remember { mutableStateListOf<PresetPromptEntry>() }
     val orderRows = remember { mutableStateListOf<PresetOrderRow>() }
+    val presetRegexScripts = remember { mutableStateListOf<EditableRegexScript>() }
+    var hadPresetRegexScripts by remember { mutableStateOf(false) }
+    var editingRegexIndex by remember { mutableStateOf<Int?>(null) }
     var showUtilities by remember { mutableStateOf(false) }
     var sysPrompt by remember { mutableStateOf("") }
     var jbPrompt by remember { mutableStateOf("") }
@@ -135,6 +138,13 @@ fun PresetEditorScreen(
             val en = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
             orderRows.add(PresetOrderRow(id, en, o))
         }
+
+        val embeddedRegex = (root["extensions"] as? JsonObject)?.get("regex_scripts") as? JsonArray
+        hadPresetRegexScripts = embeddedRegex != null
+        presetRegexScripts.clear()
+        embeddedRegex.orEmpty().forEach { el ->
+            (el as? JsonObject)?.let { presetRegexScripts.add(EditableRegexScript.fromJsonObject(it)) }
+        }
     }
 
     LaunchedEffect(presetId) {
@@ -193,6 +203,12 @@ fun PresetEditorScreen(
                 add(listOf("personality_format") to JsonPrimitive(personalityFormat))
                 add(listOf("prompts") to nextPrompts)
                 add(listOf("prompt_order") to JsonArray(nextGroups))
+                if (presetRegexScripts.isNotEmpty() || hadPresetRegexScripts) {
+                    val curRoot = cur.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+                    val nextExt = LinkedHashMap(curRoot["extensions"] as? JsonObject ?: JsonObject(emptyMap()))
+                    nextExt["regex_scripts"] = JsonArray(presetRegexScripts.map { it.toJsonObject() })
+                    add(listOf("extensions") to JsonObject(nextExt))
+                }
             }
             val patch = JsonPatchHelper.buildPatch(cur.rawDocument, cur.summary.revision, updates)
             if (patch == null) { statusText = "无改动"; statusError = false; return@launch }
@@ -315,6 +331,52 @@ fun PresetEditorScreen(
                 }
             }
 
+            SettingsGroupCard(title = "预设内嵌正则（作用域：PRESET）") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${presetRegexScripts.size} 条 · 仅当前预设生效 · 保存后随预设 JSON 持久化",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.secondary,
+                    )
+                    SecondaryOutlineButton("新增预设正则", onClick = {
+                        presetRegexScripts.add(EditableRegexScript.fromJsonObject(JsonObject(emptyMap()), "预设正则"))
+                        editingRegexIndex = presetRegexScripts.lastIndex
+                    })
+                }
+                HairlineDivider()
+                if (presetRegexScripts.isEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text("暂无预设级正则。预设内嵌正则位于 extensions.regex_scripts，执行顺序为 全局 → 预设 → 角色。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                    }
+                }
+                presetRegexScripts.forEachIndexed { idx, script ->
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { editingRegexIndex = idx }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(script.scriptName.ifBlank { "未命名正则" }, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                                Text(
+                                    "作用域：预设 PRESET · ${if (script.disabled) "已禁用" else "启用中"} · ${script.findRegex}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.tertiary,
+                                    maxLines = 1,
+                                )
+                            }
+                            SunkenChip("PRESET", selected = true, onClick = { editingRegexIndex = idx })
+                            Text("删除", modifier = Modifier.clickable { presetRegexScripts.removeAt(idx) }.padding(6.dp), color = palette.danger)
+                        }
+                        if (idx < presetRegexScripts.lastIndex) HairlineDivider(insetStart = 16.dp)
+                    }
+                }
+            }
+
             EditorialCard(contentPadding = PaddingValues(14.dp)) {
                 Row(
                     Modifier.fillMaxWidth().clickable { showUtilities = !showUtilities },
@@ -380,6 +442,32 @@ fun PresetEditorScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { editingPromptId = null }) { Text("取消", color = palette.secondary) }
+                },
+            )
+        }
+    }
+
+    editingRegexIndex?.let { idx ->
+        if (idx in presetRegexScripts.indices) {
+            var draft by remember(idx) { mutableStateOf(presetRegexScripts[idx]) }
+            AlertDialog(
+                onDismissRequest = { editingRegexIndex = null },
+                containerColor = palette.surface,
+                shape = StminiShapes.Large,
+                title = { Text("编辑预设正则（作用域：PRESET）", style = MaterialTheme.typography.headlineSmall, color = palette.ink) },
+                text = {
+                    Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SunkenChip("作用域：预设 PRESET · 全局 → 预设 → 角色", selected = true, onClick = {})
+                        RegexScriptFormFields(draft, { draft = it })
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { presetRegexScripts[idx] = draft; editingRegexIndex = null }) {
+                        Text("确定", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingRegexIndex = null }) { Text("取消", color = palette.secondary) }
                 },
             )
         }

@@ -6,24 +6,55 @@ import kotlinx.serialization.json.*
 /** SillyTavern regex script placement values. */
 enum class RegexPlacement(val value: Int) { USER_INPUT(1), AI_OUTPUT(2), SLASH_COMMAND(3), WORLD_INFO(5), REASONING(6) }
 enum class RegexSubstitution(val value: Int) { NONE(0), RAW(1), ESCAPED(2) }
+
+/** SillyTavern regex script source layers; merge order is GLOBAL -> PRESET -> SCOPED_CHARACTER. */
+enum class RegexScriptScope(val value: Int) { GLOBAL(0), PRESET(2), SCOPED_CHARACTER(1) }
+
 data class RegexScript(
     val scriptName: String = "", val findRegex: String, val replaceString: String = "",
     val trimStrings: List<String> = emptyList(), val placement: Set<Int> = emptySet(),
     val disabled: Boolean = false, val markdownOnly: Boolean = false, val promptOnly: Boolean = false,
     val runOnEdit: Boolean = false, val substituteRegex: Int = 0, val minDepth: Int? = null, val maxDepth: Int? = null,
+    val scope: RegexScriptScope = RegexScriptScope.GLOBAL,
 )
 data class RegexApplyOptions(val placement: RegexPlacement, val isMarkdown: Boolean = false, val isPrompt: Boolean = false, val isEdit: Boolean = false, val depth: Int? = null)
 
-/** Reads global settings arrays and card extensions.regex_scripts while retaining all recognized legacy fields. */
+/** Per-scope enable switches for the SillyTavern three-layer regex order (Global -> Preset -> Character). */
+data class ScopedRegexSwitches(
+    val enableGlobal: Boolean = true,
+    val enablePreset: Boolean = true,
+    val enableCharacter: Boolean = true,
+)
+
+/** Reads global settings arrays, card extensions.regex_scripts and preset extensions.regex_scripts. */
 object RegexScriptParser {
-    fun parseGlobal(document: RawJsonDocument): List<RegexScript> = parseArray((document.root as? JsonObject)?.get("regex") ?: (document.root as? JsonObject)?.get("regex_scripts"))
+    fun parseGlobal(document: RawJsonDocument): List<RegexScript> =
+        parseArray((document.root as? JsonObject)?.get("regex") ?: (document.root as? JsonObject)?.get("regex_scripts"), RegexScriptScope.GLOBAL)
+
     fun parseCard(document: RawJsonDocument): List<RegexScript> {
         val root = document.root as? JsonObject ?: return emptyList()
         val ext = root["data"]?.jsonObjectOrNull()?.get("extensions")?.jsonObjectOrNull()
             ?: root["extensions"]?.jsonObjectOrNull() ?: return emptyList()
-        return parseArray(ext["regex_scripts"])
+        return parseArray(ext["regex_scripts"], RegexScriptScope.SCOPED_CHARACTER)
     }
-    fun parseArray(value: JsonElement?): List<RegexScript> = value?.jsonArrayOrNull()?.mapNotNull { element ->
+
+    /**
+     * Parses preset-embedded regex scripts from SillyTavern/OpenAI preset JSON
+     * (`extensions.regex_scripts`, plus legacy `data.extensions.regex_scripts` and top-level fallbacks).
+     */
+    fun parsePreset(document: RawJsonDocument): List<RegexScript> {
+        val root = document.root as? JsonObject ?: return emptyList()
+        val dataExt = root["data"]?.jsonObjectOrNull()?.get("extensions")?.jsonObjectOrNull()
+        val ext = root["extensions"]?.jsonObjectOrNull() ?: dataExt
+        val scripts = ext?.get("regex_scripts")
+            ?: root["regex_scripts"]
+            ?: root["regex"]
+        return parseArray(scripts, RegexScriptScope.PRESET)
+    }
+
+    fun parseArray(value: JsonElement?): List<RegexScript> = parseArray(value, RegexScriptScope.GLOBAL)
+
+    fun parseArray(value: JsonElement?, scope: RegexScriptScope): List<RegexScript> = value?.jsonArrayOrNull()?.mapNotNull { element ->
         val obj = element.jsonObjectOrNull() ?: return@mapNotNull null
         val find = obj.string("findRegex") ?: return@mapNotNull null
         val placements = obj["placement"]?.let { p ->
@@ -34,7 +65,7 @@ object RegexScriptParser {
             trimStrings = obj["trimStrings"]?.jsonArrayOrNull()?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
             placement = placements, disabled = obj.bool("disabled"), markdownOnly = obj.bool("markdownOnly"),
             promptOnly = obj.bool("promptOnly"), runOnEdit = obj.bool("runOnEdit"), substituteRegex = obj.int("substituteRegex"),
-            minDepth = obj["minDepth"]?.intOrNull(), maxDepth = obj["maxDepth"]?.intOrNull(),
+            minDepth = obj["minDepth"]?.intOrNull(), maxDepth = obj["maxDepth"]?.intOrNull(), scope = scope,
         )
     } ?: emptyList()
 
@@ -48,6 +79,9 @@ object RegexScriptParser {
 
 /** Compiles and applies a JavaScript-style /pattern/flags expression with JVM-compatible translation. */
 object RegexEngine {
+    /** Convenience bridge to [RegexScriptParser.parsePreset] for preset-scoped regex scripts. */
+    fun parsePreset(document: RawJsonDocument): List<RegexScript> = RegexScriptParser.parsePreset(document)
+
     fun compile(source: String): Regex? = runCatching {
         val parsed = parseLiteral(source) ?: ParsedRegex(source, "")
         val pattern = translateJsPattern(parsed.pattern)
@@ -100,6 +134,66 @@ object RegexEngine {
         }
         return result
     }
+
+    /**
+     * Merges scoped scripts in SillyTavern execution order: Global -> Preset -> Character Scoped.
+     * Preset and character layers can be toggled independently without affecting legacy single-list apply.
+     */
+    fun collectScopedScripts(
+        globalScripts: List<RegexScript>,
+        presetScripts: List<RegexScript>,
+        characterScripts: List<RegexScript>,
+        switches: ScopedRegexSwitches = ScopedRegexSwitches(),
+    ): List<RegexScript> = buildList {
+        if (switches.enableGlobal) addAll(globalScripts)
+        if (switches.enablePreset) addAll(presetScripts)
+        if (switches.enableCharacter) addAll(characterScripts)
+    }
+
+    fun collectScopedScripts(
+        globalScripts: List<RegexScript>,
+        presetDocument: RawJsonDocument?,
+        characterScripts: List<RegexScript>,
+        switches: ScopedRegexSwitches = ScopedRegexSwitches(),
+    ): List<RegexScript> = collectScopedScripts(
+        globalScripts,
+        presetDocument?.let { RegexScriptParser.parsePreset(it) }.orEmpty(),
+        characterScripts,
+        switches,
+    )
+
+    fun applyScoped(
+        globalScripts: List<RegexScript>,
+        presetScripts: List<RegexScript>,
+        characterScripts: List<RegexScript>,
+        input: String,
+        options: RegexApplyOptions,
+        switches: ScopedRegexSwitches = ScopedRegexSwitches(),
+        macroSubstitution: (String) -> String = { it },
+    ): String = apply(
+        collectScopedScripts(globalScripts, presetScripts, characterScripts, switches),
+        input,
+        options,
+        macroSubstitution,
+    )
+
+    fun applyScoped(
+        globalScripts: List<RegexScript>,
+        presetDocument: RawJsonDocument?,
+        characterScripts: List<RegexScript>,
+        input: String,
+        options: RegexApplyOptions,
+        switches: ScopedRegexSwitches = ScopedRegexSwitches(),
+        macroSubstitution: (String) -> String = { it },
+    ): String = applyScoped(
+        globalScripts,
+        presetDocument?.let { RegexScriptParser.parsePreset(it) }.orEmpty(),
+        characterScripts,
+        input,
+        options,
+        switches,
+        macroSubstitution,
+    )
 
     private fun substituteEscapedMacros(source: String, macroSubstitution: (String) -> String): String =
         MACRO_TOKEN_REGEX

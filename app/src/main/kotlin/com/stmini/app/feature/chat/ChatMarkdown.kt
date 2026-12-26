@@ -23,7 +23,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
+import com.stmini.core.engine.reasoning.ReasoningParser
+import com.stmini.core.engine.reasoning.ReasoningTemplateCatalog
+import com.stmini.core.model.ChatGenPreferences
 import com.stmini.core.model.ChatMessage
+import com.stmini.core.model.ReasoningTemplateConfig
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -38,8 +42,6 @@ internal data class ExtractedHtmlContent(
     val htmlBlocks: List<String>,
 )
 
-private val thinkTagRegex = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
-private val openThinkTagRegex = Regex("""<think>([\s\S]*)$""", RegexOption.IGNORE_CASE)
 private val htmlTagInBlockRegex = Regex("""<\s*(?:!doctype|html|head|body|style|script|div|details|iframe|canvas|svg)\b""", RegexOption.IGNORE_CASE)
 private val bareHtmlDocumentRegex = Regex("""<!doctype\s+html\b[\s\S]*?</html>|<html\b[\s\S]*?</html>""", RegexOption.IGNORE_CASE)
 private val standaloneHtmlBlockRegex = Regex("""^\s*(?:<!doctype\s+html\b[\s\S]*?</html>|<(?:body|details|style|script|iframe|canvas|div)\b[\s\S]*?</(?:body|details|style|script|iframe|canvas|div)>)\s*$""", RegexOption.IGNORE_CASE)
@@ -125,35 +127,86 @@ internal fun extractHtmlCardBlocks(body: String): ExtractedHtmlContent {
 internal fun containsCommunityHtmlCard(text: String): Boolean =
     extractHtmlCardBlocks(text).htmlBlocks.isNotEmpty()
 
-internal fun extractThinkingAndBody(message: ChatMessage): ParsedVoiceMessage {
+/** Display/parse options for reasoning blocks, mirroring ChatGenPreferences fields. */
+internal data class ReasoningDisplayOptions(
+    val templateName: String = ReasoningTemplateCatalog.DEFAULT_TEMPLATE_NAME,
+    val customTemplates: List<ReasoningTemplateConfig> = emptyList(),
+    val autoParseReasoning: Boolean = true,
+    val showReasoning: Boolean = true,
+    val hideReasoning: Boolean = false,
+) {
+    val shouldDisplayReasoning: Boolean get() = showReasoning && !hideReasoning
+
+    companion object {
+        fun fromPreferences(prefs: ChatGenPreferences): ReasoningDisplayOptions = ReasoningDisplayOptions(
+            templateName = prefs.reasoningTemplateName,
+            customTemplates = prefs.customReasoningTemplates,
+            autoParseReasoning = prefs.autoParseReasoning,
+            showReasoning = prefs.showReasoning,
+            hideReasoning = prefs.hideReasoning,
+        )
+    }
+}
+
+internal fun extractThinkingAndBody(
+    message: ChatMessage,
+    prefs: ChatGenPreferences,
+): ParsedVoiceMessage = extractThinkingAndBody(message, ReasoningDisplayOptions.fromPreferences(prefs))
+
+internal fun extractThinkingAndBody(
+    message: ChatMessage,
+    options: ReasoningDisplayOptions = ReasoningDisplayOptions(),
+): ParsedVoiceMessage {
     val extraObj = message.extra.root as? JsonObject
     val extraThinking = (extraObj?.get("thinking") as? JsonPrimitive)?.contentOrNull
         ?.ifBlank { null }
         ?: (extraObj?.get("reasoning") as? JsonPrimitive)?.contentOrNull?.ifBlank { null }
+    val primaryTemplate = ReasoningTemplateCatalog.resolveByName(options.templateName, options.customTemplates)
     val extracted = mutableListOf<String>()
     var cleaned = message.text
-    thinkTagRegex.findAll(cleaned).forEach { m ->
-        m.groupValues.getOrNull(1)?.trim()?.takeIf(String::isNotEmpty)?.let { extracted += it }
+    // Extract every complete reasoning block, guarding against pathological repeated delimiters.
+    var guard = 0
+    while (guard++ < 32) {
+        val parsed = ReasoningParser.parseAuto(
+            cleaned,
+            template = primaryTemplate,
+            customTemplates = options.customTemplates,
+            autoParse = options.autoParseReasoning,
+            strict = false,
+        )
+        if (!parsed.matched) break
+        parsed.reasoning.takeIf(String::isNotBlank)?.let { extracted += it }
+        if (parsed.content == cleaned) break
+        cleaned = parsed.content
     }
-    cleaned = thinkTagRegex.replace(cleaned, "")
-    val openMatch = openThinkTagRegex.find(cleaned)
-    if (openMatch != null) {
-        openMatch.groupValues.getOrNull(1)?.trim()?.takeIf(String::isNotEmpty)?.let { extracted += it }
-        cleaned = cleaned.substring(0, openMatch.range.first)
+    val open = ReasoningParser.parseStreamingAuto(
+        cleaned,
+        template = primaryTemplate,
+        customTemplates = options.customTemplates,
+        autoParse = options.autoParseReasoning,
+        strict = false,
+    )
+    if (open.matched && open.isOpen) {
+        open.reasoning.takeIf(String::isNotBlank)?.let { extracted += it }
+        cleaned = open.content
     }
     val combinedThinking = buildList {
         if (!extraThinking.isNullOrBlank()) add(extraThinking.trim())
         extracted.forEach { if (it !in this) add(it) }
     }.joinToString("\n\n")
-    return ParsedVoiceMessage(combinedThinking, cleaned.trim())
+    return ParsedVoiceMessage(
+        thinking = if (options.shouldDisplayReasoning) combinedThinking else "",
+        body = cleaned.trim(),
+    )
 }
 
 @Composable
 internal fun CollapsibleThinkingBlock(
     thinking: String,
     defaultExpanded: Boolean = false,
+    hidden: Boolean = false,
 ) {
-    if (thinking.isBlank()) return
+    if (hidden || thinking.isBlank()) return
     val palette = StminiThemeTokens.palette
     var expanded by remember(thinking.hashCode()) { mutableStateOf(defaultExpanded) }
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {

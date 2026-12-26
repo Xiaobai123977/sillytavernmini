@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +117,15 @@ fun RegexEditorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             statusText?.let { StatusBanner(it, isError = statusError, onDismiss = { statusText = null }) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SunkenChip("作用域：全局 GLOBAL", selected = true, onClick = {})
+                SunkenChip("Global → Preset → Character", selected = false, onClick = {})
+            }
+            Text(
+                "全局正则对所有会话生效，执行顺序早于预设内嵌正则（在预设编辑页管理）与角色内嵌正则。",
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = palette.tertiary,
+            )
             RegexScriptFormFields(draft, { draft = it })
             PrimaryCtaButton("保存正则", onClick = ::save, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(24.dp))
