@@ -191,6 +191,22 @@
     "app-platform-speech-input": {
       "status": "probed",
       "note": "Batch 7C (P2-08): AndroidSpeechInput system SpeechRecognizer dictation + AudioRecord 60s PCM/WAV capture for Whisper API with safe RECORD_AUDIO/recognizer fallback and release lifecycle; wired in StminiAppContainer and released in close()."
+    },
+    "core-model-llm-translate-caption": {
+      "status": "probed",
+      "note": "Batch 8C (P2-05): pure-JVM TranslateAndCaptionModels.kt (TranslationConfig/MessageTranslationEntry/CaptionConfig/CaptionResult/ports/codec, 0 Android & 0 File/Path) verified via Batch8TranslateAndCaptionClientTest codec/source-hash roundtrip cases + :core-model:test green."
+    },
+    "core-llm-clients-translate-caption": {
+      "status": "probed",
+      "note": "Batch 8C (P2-05): OkHttpTranslateAndCaptionClient (Google free multi-segment parsing + paragraph chunking, OpenAI-compatible with empty/Bearer key, LLM_ACTIVE delegate, 10 MiB vision caption with data URI, HTTP error mapping) verified via Batch8TranslateAndCaptionClientTest (MockWebServer, 15 tests)."
+    },
+    "core-engine-facade-translate-caption": {
+      "status": "probed",
+      "note": "Batch 8C (P2-05): non-destructive TranslateAndCaptionService (500-entry LRU cache keyed (chatId,messageId,swipeIndex,language), sourceHash invalidation, forceRefresh, per-message toggles, chatId-scoped clearing, captionImageIfNeeded inject template) + AttachmentIngestService.buildCaptionFallbackText (signatures unchanged) verified via Batch8TranslateAndCaptionServiceTest."
+    },
+    "app-feature-chat-translate-caption": {
+      "status": "probed",
+      "note": "Batch 8C (P2-05): SettingsTranslateCaptionScreen + MessageTranslationWidgets + SettingsScreen optional onOpenTranslateCaption row verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
     }
   },
   "checks": [
@@ -513,6 +529,16 @@
       "name": "batch7c-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 7C (P2-08) coordinator final verification: 768/768 unit tests passed (core-model 30, core-storage 115, core-llm 71, core-engine 327, core-runtime 103, app 122), :app:assembleDebug passed (20.31 MB, 0 new deps), topology coverage 258/258 (0 gaps)."
+    },
+    {
+      "name": "batch8c-required-gradle-verification",
+      "status": "passed",
+      "note": ".\\gradlew.bat :core-model:test :core-llm:test --no-daemon BUILD SUCCESSFUL (core-llm incl. Batch8TranslateAndCaptionClientTest 15/15). :core-engine:test --tests \"com.stmini.core.engine.facade.Batch8*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon BUILD SUCCESSFUL (Batch8TranslateAndCaptionServiceTest 12/12 + ICU guard). :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon BUILD SUCCESSFUL. 0 new Gradle dependencies; forbidden parallel-worker files untouched."
+    },
+    {
+      "name": "batch8c-non-destructive-invariants",
+      "status": "passed",
+      "note": "Translations stored separately keyed (chatId, messageId, swipeIndex, targetLanguage) with SHA-256 sourceHash; original ChatMessage.text and swipes never mutated; cache bounded at 500 entries with LRU eviction; clearChatTranslations strictly chatId-scoped; caption input capped at 10 MiB; coroutine cancellation propagated and timeouts configured (60s call/read)."
     }
   ],
   "passes": {}
