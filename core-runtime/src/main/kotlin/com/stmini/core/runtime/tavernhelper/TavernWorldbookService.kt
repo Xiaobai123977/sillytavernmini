@@ -121,6 +121,266 @@ class TavernWorldbookService(
         return repo.removeWorldbookReferences(id)
     }
 
+    suspend fun listNames(): DomainResult<List<String>> = listSummaries().mapList { summaries -> summaries.map { it.name } }
+
+    suspend fun resolveByName(name: String): DomainResult<WorldbookSummary> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        return summaries.firstOrNull { it.name == name }?.let { DomainResult.Ok(it) }
+            ?: DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
+    }
+
+    suspend fun getCharacterBoundNames(characterId: CharacterId): DomainResult<List<String>> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        val byId = summaries.associateBy { it.id }
+        val boundIds = settings?.activeWorldbookState?.value?.characterBindings?.get(characterId).orEmpty()
+        return DomainResult.Ok(boundIds.mapNotNull { byId[it]?.name })
+    }
+
+    suspend fun getChatBoundNames(chatId: ChatId): DomainResult<List<String>> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        val byId = summaries.associateBy { it.id }
+        val boundIds = settings?.activeWorldbookState?.value?.chatBindings?.get(chatId).orEmpty()
+        return DomainResult.Ok(boundIds.mapNotNull { byId[it]?.name })
+    }
+
+    suspend fun getGlobalBoundNames(): DomainResult<List<String>> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        val byId = summaries.associateBy { it.id }
+        val boundIds = settings?.activeWorldbookState?.value?.globalEnabledIds.orEmpty()
+        return DomainResult.Ok(boundIds.mapNotNull { byId[it]?.name })
+    }
+
+    private suspend fun resolveNamesToIds(names: List<String>): DomainResult<List<WorldbookId>> {
+        val summaries = when (val listed = listSummaries()) {
+            is DomainResult.Err -> return listed
+            is DomainResult.Ok -> listed.value
+        }
+        val byName = summaries.associateBy { it.name }
+        val ids = mutableListOf<WorldbookId>()
+        for (name in names) {
+            val match = byName[name] ?: return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
+            if (match.id !in ids) ids += match.id
+        }
+        return DomainResult.Ok(ids)
+    }
+
+    suspend fun rebindCharacterWorldbooks(characterId: CharacterId, names: List<String>, baseRevision: Long): DomainResult<ActiveWorldbookState> {
+        val ids = when (val resolved = resolveNamesToIds(names)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        return bindCharacter(characterId, ids, baseRevision)
+    }
+
+    suspend fun rebindChatWorldbooks(chatId: ChatId, names: List<String>, baseRevision: Long): DomainResult<ActiveWorldbookState> {
+        val ids = when (val resolved = resolveNamesToIds(names)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        return bindChat(chatId, ids, baseRevision)
+    }
+
+    suspend fun rebindGlobalWorldbooks(names: List<String>): DomainResult<ActiveWorldbookState> {
+        val repo = settings ?: return DomainResult.Err(DomainError.Validation("settings_repository_required", "Worldbook binding requires a SettingsRepository"))
+        val targetIds = when (val resolved = resolveNamesToIds(names)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value.toSet()
+        }
+        var state = repo.activeWorldbookState.value
+        val current = state.globalEnabledIds.toSet()
+        for (id in current - targetIds) {
+            val result = repo.setGlobalWorldbookEnabled(id, false, state.revision)
+            if (result is DomainResult.Err) return result
+            state = (result as DomainResult.Ok).value
+        }
+        for (id in targetIds - state.globalEnabledIds.toSet()) {
+            val result = repo.setGlobalWorldbookEnabled(id, true, state.revision)
+            if (result is DomainResult.Err) return result
+            state = (result as DomainResult.Ok).value
+        }
+        return DomainResult.Ok(state)
+    }
+
+    suspend fun deleteWorldbookByName(name: String): DomainResult<Boolean> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        val deleted = repository.delete(summary.id)
+        if (deleted is DomainResult.Err) return deleted
+        settings?.removeWorldbookReferences(summary.id)
+        return DomainResult.Ok(true)
+    }
+
+    suspend fun replaceWorldbookEntries(name: String, entries: List<JsonObject>, createIfMissing: Boolean = false): DomainResult<List<JsonObject>> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> {
+                if (!createIfMissing) return resolved
+                val created = repository.create(name)
+                if (created is DomainResult.Err) return created
+                (created as DomainResult.Ok).value.summary
+            }
+            is DomainResult.Ok -> resolved.value
+        }
+        val detail = when (val fetched = repository.get(summary.id)) {
+            is DomainResult.Err -> return fetched
+            is DomainResult.Ok -> fetched.value
+        }
+        val oldRoot = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val binding = WorldbookBindingCodec.readBinding(oldRoot)
+        val used = LinkedHashSet<Int>()
+        var nextUid = 0
+        fun allocate(): Int {
+            while (nextUid in used) nextUid++
+            used += nextUid
+            return nextUid++
+        }
+        val mapped = entries.mapIndexed { index, entry ->
+            val requested = entry.optInt(null, "uid")
+            val uid = if (requested != null && requested != WorldbookBindingCodec.BINDING_UID && used.add(requested)) requested else allocate()
+            TavernLorebookEntryCodec.fromAnyEntry(entry, uid, index)
+        }
+        val bindingRoot = WorldbookBindingCodec.writeBinding(WorldbookBindingCodec.withEntries(oldRoot, mapped), binding)
+        return when (val updated = writeEntriesRoot(summary.id, detail, bindingRoot["entries"] ?: JsonArray(emptyList()))) {
+            is DomainResult.Err -> updated
+            is DomainResult.Ok -> DomainResult.Ok(decodeAllEntries(updated.value))
+        }
+    }
+
+    suspend fun getLorebookEntries(name: String): DomainResult<List<JsonObject>> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        val detail = when (val fetched = repository.get(summary.id)) {
+            is DomainResult.Err -> return fetched
+            is DomainResult.Ok -> fetched.value
+        }
+        val root = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        return DomainResult.Ok(decodeAllEntries(detail))
+    }
+
+    suspend fun createLorebookEntries(name: String, entries: List<JsonObject>): DomainResult<Pair<List<JsonObject>, List<Int>>> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        val detail = when (val fetched = repository.get(summary.id)) {
+            is DomainResult.Err -> return fetched
+            is DomainResult.Ok -> fetched.value
+        }
+        val root = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val oldEntries = WorldbookBindingCodec.entriesOf(root)
+        val binding = WorldbookBindingCodec.readBinding(root)
+        val used = oldEntries.mapNotNull { TavernLorebookEntryCodec.intUid(it) }.toMutableSet()
+        var cursor = 0
+        fun allocate(): Int {
+            while (cursor in used || cursor >= WorldbookBindingCodec.MAX_UID) cursor++
+            used += cursor
+            return cursor++
+        }
+        val maxDisplay = oldEntries.maxOfOrNull { (it["displayIndex"] as? JsonPrimitive)?.intOrNull ?: 0 } ?: -1
+        val newUids = mutableListOf<Int>()
+        val normalOld = oldEntries.filterNot { WorldbookBindingCodec.isBindingEntry(it) }
+        val appended = entries.mapIndexed { index, entry ->
+            val uid = allocate()
+            newUids += uid
+            TavernLorebookEntryCodec.fromAnyEntry(entry, uid, maxDisplay + 1 + index)
+        }
+        val newRoot = WorldbookBindingCodec.writeBinding(WorldbookBindingCodec.withEntries(root, normalOld + appended), binding)
+        return when (val updated = writeEntriesRoot(summary.id, detail, newRoot["entries"] ?: JsonArray(emptyList()))) {
+            is DomainResult.Err -> updated
+            is DomainResult.Ok -> DomainResult.Ok(decodeAllEntries(updated.value) to newUids)
+        }
+    }
+
+    suspend fun setLorebookEntries(name: String, patches: List<JsonObject>): DomainResult<List<JsonObject>> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        val detail = when (val fetched = repository.get(summary.id)) {
+            is DomainResult.Err -> return fetched
+            is DomainResult.Ok -> fetched.value
+        }
+        val root = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val oldEntries = WorldbookBindingCodec.entriesOf(root)
+        val byUid = patches.mapNotNull { patch ->
+            val uid = patch.optInt(null, "uid") ?: return@mapNotNull null
+            uid to patch
+        }.toMap()
+        val updatedRaw = oldEntries.map { raw ->
+            val uid = TavernLorebookEntryCodec.intUid(raw) ?: return@map raw
+            val patch = byUid[uid] ?: return@map raw
+            val merged = JsonObject(LinkedHashMap(TavernLorebookEntryCodec.toLorebookEntry(raw)).also { map ->
+                patch.forEach { (key, value) -> map[key] = value }
+            })
+            val display = raw.optInt(0, "displayIndex") ?: 0
+            TavernLorebookEntryCodec.fromAnyEntry(merged, uid, display, existing = raw)
+        }
+        val newRoot = WorldbookBindingCodec.normalizeBinding(WorldbookBindingCodec.withEntries(root, updatedRaw))
+        return when (val updated = writeEntriesRoot(summary.id, detail, newRoot["entries"] ?: JsonArray(emptyList()))) {
+            is DomainResult.Err -> updated
+            is DomainResult.Ok -> DomainResult.Ok(decodeAllEntries(updated.value))
+        }
+    }
+
+    suspend fun deleteLorebookEntries(name: String, uids: List<Int>): DomainResult<Pair<List<JsonObject>, Boolean>> {
+        val summary = when (val resolved = resolveByName(name)) {
+            is DomainResult.Err -> return resolved
+            is DomainResult.Ok -> resolved.value
+        }
+        val detail = when (val fetched = repository.get(summary.id)) {
+            is DomainResult.Err -> return fetched
+            is DomainResult.Ok -> fetched.value
+        }
+        val root = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val oldEntries = WorldbookBindingCodec.entriesOf(root)
+        val target = uids.toSet()
+        val kept = oldEntries.filterNot { entry -> TavernLorebookEntryCodec.intUid(entry)?.let { it in target } == true }
+        val deleted = kept.size != oldEntries.size
+        if (!deleted) return DomainResult.Ok(decodeAllEntries(detail) to false)
+        val newRoot = WorldbookBindingCodec.normalizeBinding(WorldbookBindingCodec.withEntries(root, kept))
+        return when (val updated = writeEntriesRoot(summary.id, detail, newRoot["entries"] ?: JsonArray(emptyList()))) {
+            is DomainResult.Err -> updated
+            is DomainResult.Ok -> DomainResult.Ok(decodeAllEntries(updated.value) to true)
+        }
+    }
+
+    private suspend fun writeEntriesRoot(id: WorldbookId, detail: WorldbookDetail, encodedEntries: JsonElement): DomainResult<WorldbookDetail> {
+        val rootObject = detail.rawDocument.root as? JsonObject ?: JsonObject(emptyMap())
+        val oldElement = rootObject["entries"]
+        val expected = if (oldElement == null) PatchExpected.Absent(false) else PatchExpected.Present.of(oldElement)
+        val updatedRoot = rootObject.withField("entries", encodedEntries)
+        val patch = FieldPatch.of(detail.summary.revision, listOf(FieldPatchOp.of(listOf("entries"), expected, PatchValue.Set.of(encodedEntries))))
+        return repository.patch(id, patch)
+    }
+
+    private fun decodeAllEntries(detail: WorldbookDetail): List<JsonObject> {
+        val root = detail.rawDocument.root as? JsonObject ?: return emptyList()
+        return WorldbookBindingCodec.entriesOf(root)
+            .sortedWith(compareBy<JsonObject> { if (WorldbookBindingCodec.isBindingEntry(it)) 1 else 0 }
+                .thenBy { it.optInt(Int.MAX_VALUE, "displayIndex") ?: Int.MAX_VALUE })
+            .map { raw -> TavernLorebookEntryCodec.toLorebookEntry(raw) }
+    }
+
+    private suspend fun <T> DomainResult<T>.mapList(transform: (T) -> List<String>): DomainResult<List<String>> = when (this) {
+        is DomainResult.Err -> this
+        is DomainResult.Ok -> DomainResult.Ok(transform(value))
+    }
+
     private suspend fun mutate(
         id: WorldbookId,
         baseRevision: Long,

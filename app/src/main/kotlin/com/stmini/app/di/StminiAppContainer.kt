@@ -28,6 +28,9 @@ import com.stmini.core.engine.memory.MemoryFacadeImpl
 import com.stmini.core.engine.memory.MemoryGardener
 import com.stmini.core.engine.memory.RecallCoordinator
 import com.stmini.core.engine.stscript.StscriptExecutor
+import com.stmini.core.engine.stscript.StscriptInjectionPosition
+import com.stmini.core.engine.stscript.StscriptPromptInjection
+import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.llm.*
 import com.stmini.core.model.*
 import com.stmini.core.runtime.*
@@ -53,6 +56,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -166,6 +170,75 @@ class StminiAppContainer(
     val tavernWorldbookService = TavernWorldbookService(worldbookRepository, settingsRepository)
     val scriptTreeRepository = ScriptTreeRepository(extensionDocumentStore)
     val mvuService = MvuService
+
+    private fun resolveTavernHostMacros(text: String): String {
+        val active = chatFacade.activeSession.value
+        val charName = active?.summary?.characterId?.let { id -> characterRepository.characters.value.firstOrNull { it.id == id }?.name } ?: ""
+        val userName = active?.activePersonaId?.let { id -> personaRepository.personas.value.firstOrNull { it.id == id }?.name } ?: "You"
+        var out = text.replace("{{char}}", charName, ignoreCase = true).replace("{{user}}", userName, ignoreCase = true)
+        val lastMessage = active?.messages?.lastOrNull()
+        if (lastMessage != null) {
+            out = out.replace("{{lastMessageId}}", (active.messages.size - 1).toString(), ignoreCase = true)
+            out = out.replace("{{lastMessage}}", lastMessage.text, ignoreCase = true)
+        }
+        return out
+    }
+
+    val tavernPromptInjectionSink: TavernPromptInjectionSink = TavernStscriptInjectionSinkAdapter(com.stmini.core.engine.stscript.StscriptPromptInjectionStore.shared)
+    val tavernRawImportPort: TavernRawImportPort = TavernRepositoryRawImportPort(characterRepository, worldbookRepository, presetRepository, regexRepository)
+    val tavernRuntimeApiService: TavernRuntimeApiService by lazy {
+        TavernRuntimeApiService(
+            injections = tavernPromptInjectionSink,
+            macroResolver = TavernMacroResolver { text, _ -> resolveTavernHostMacros(text) },
+            rawImport = tavernRawImportPort,
+            lastGenerationIdProvider = { tavernGenerateApiService.lastGenerationId },
+        )
+    }
+    val tavernDataApiService: TavernDataApiService by lazy {
+        TavernDataApiService(
+            characters = characterRepository,
+            presets = presetRepository,
+            personas = personaRepository,
+            regexes = regexRepository,
+            settings = settingsRepository,
+            chats = chatRepository,
+            worldbooks = worldbookRepository,
+            worldbookService = tavernWorldbookService,
+            macros = { text -> tavernRuntimeApiService.substitudeMacros(text, null) },
+            displayRefresh = { _, _ -> },
+        )
+    }
+    val tavernGeneratePort: TavernGeneratePort by lazy {
+        ContainerTavernGeneratePort(
+            chatFacade = chatFacade,
+            chatRepository = chatRepository,
+            characterRepository = characterRepository,
+            personaRepository = personaRepository,
+            presetRepository = presetRepository,
+            settingsRepository = settingsRepository,
+            aiConfigRepository = aiConfigRepository,
+            secretStore = secretStore,
+            modelConfigResolver = modelConfigResolver,
+            llmClient = llmClient,
+            preferencesProvider = { _chatGenPreferences.value },
+            clock = clock,
+        )
+    }
+    val tavernGenerateApiService: TavernGenerateApiService by lazy {
+        TavernGenerateApiService(
+            port = tavernGeneratePort,
+            eventSink = { frameId, scopeEpoch, event, request ->
+                val payload = LinkedHashMap<String, String>()
+                payload["generation_id"] = request.generationId
+                if (event.text.isNotEmpty()) payload["text"] = event.text
+                event.callId?.let { payload["call_id"] = it }
+                event.name?.let { payload["name"] = it }
+                if (event.argumentsDelta.isNotEmpty()) payload["arguments_delta"] = event.argumentsDelta
+                event.finishReason?.let { payload["finish_reason"] = it }
+                xiaobaiContextBridge.publish(frameId, scopeEpoch, "tavern_generation_" + event.type, payload)
+            },
+        )
+    }
     val tavernHelperRouter: TavernHelperRouter by lazy {
         TavernHelperRouter(
         variables = tavernVariableService,
@@ -174,6 +247,9 @@ class StminiAppContainer(
         scripts = scriptTreeRepository,
         mvu = MvuService,
         slashCommandPort = stscriptSlashBridge,
+        runtimeApi = tavernRuntimeApiService,
+        dataApi = tavernDataApiService,
+        generateApi = tavernGenerateApiService,
         generateDelegate = generateDelegate@{ _, request ->
             val session = chatFacade.activeSession.value?.summary?.id
                 ?: return@generateDelegate DomainResult.Err(DomainError.Validation("chat_unavailable", "No active chat is available for generation"))
@@ -673,4 +749,588 @@ class StminiAppContainer(
 private fun <A, B> DomainResult<A>.mapDocument(transform: (A) -> B): DomainResult<B> = when (this) {
     is DomainResult.Err -> this
     is DomainResult.Ok -> DomainResult.Ok(transform(value))
+}
+
+
+private class TavernStscriptInjectionSinkAdapter(
+    private val store: StscriptPromptInjectionStore,
+) : TavernPromptInjectionSink {
+    private fun toStscript(injection: TavernPromptInjection): StscriptPromptInjection = StscriptPromptInjection(
+        id = injection.id,
+        value = injection.content,
+        position = when (injection.position) {
+            "before" -> StscriptInjectionPosition.BEFORE
+            "chat" -> StscriptInjectionPosition.IN_CHAT
+            "none" -> StscriptInjectionPosition.NONE
+            else -> StscriptInjectionPosition.AFTER
+        },
+        depth = injection.depth,
+        role = injection.role,
+        scan = injection.shouldScan,
+        ephemeral = injection.ephemeral,
+    )
+
+    private fun fromStscript(injection: StscriptPromptInjection): TavernPromptInjection = TavernPromptInjection(
+        id = injection.id,
+        content = injection.value,
+        position = when (injection.position) {
+            StscriptInjectionPosition.BEFORE -> "before"
+            StscriptInjectionPosition.IN_CHAT -> "chat"
+            StscriptInjectionPosition.NONE -> "none"
+            else -> "after"
+        },
+        depth = injection.depth,
+        role = injection.role,
+        shouldScan = injection.scan,
+        ephemeral = injection.ephemeral,
+    )
+
+    override fun put(chatId: String, injection: TavernPromptInjection): TavernPromptInjection? =
+        store.put(chatId, toStscript(injection))?.let(::fromStscript)
+
+    override fun list(chatId: String): List<TavernPromptInjection> = store.list(chatId).map(::fromStscript)
+
+    override fun remove(chatId: String, id: String): Boolean = store.remove(chatId, id)
+
+    override fun flush(chatId: String, id: String?): Int = store.flush(chatId, id)
+
+    override fun removeEphemeral(chatId: String): Int = store.removeEphemeral(chatId).size
+}
+
+private class TavernRepositoryRawImportPort(
+    private val characters: CharacterRepository,
+    private val worldbooks: WorldbookRepository,
+    private val presets: PresetRepository,
+    private val regexes: RegexRepository,
+) : TavernRawImportPort {
+    override suspend fun importCharacter(name: String, bytes: ByteArray, fileName: String): DomainResult<JsonElement> =
+        when (val result = characters.importBytes(bytes, fileName)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(JsonObject(mapOf(
+                "id" to JsonPrimitive(result.value.character.summary.id.value),
+                "name" to JsonPrimitive(result.value.character.summary.name),
+                "imported" to JsonPrimitive(true),
+            )))
+        }
+
+    override suspend fun importWorldbook(name: String, content: String): DomainResult<Boolean> =
+        when (val result = worldbooks.importJson(content, name)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(true)
+        }
+
+    override suspend fun importPreset(name: String, content: String): DomainResult<Boolean> {
+        val parsed = runCatching { Json.parseToJsonElement(content) }.getOrNull()
+        val body = when (parsed) {
+            is JsonObject -> JsonObject(LinkedHashMap(parsed).also { it["name"] = JsonPrimitive(name) }).toString()
+            else -> content
+        }
+        return when (val result = presets.importJson(body, PresetKind.OPENAI)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(true)
+        }
+    }
+
+    override suspend fun importTavernRegex(name: String, content: String): DomainResult<Boolean> {
+        val parsed = runCatching { Json.parseToJsonElement(content) }.getOrNull() as? JsonObject ?: return DomainResult.Ok(false)
+        if ("findRegex" !in parsed && "find_regex" !in parsed) return DomainResult.Ok(false)
+        val id = parsed["id"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString().replace("-", "").take(12)
+        val newDoc = buildJsonObject {
+            parsed.forEach { (key, value) -> put(key, value) }
+            put("id", id)
+            put("name", name)
+            put("scriptName", name)
+            if ("disabled" !in parsed) put("disabled", false)
+        }
+        val created = when (val result = regexes.create(name)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        return when (val patched = replaceFullDocument(created.summary.revision, created.rawDocument.root, newDoc) { patch -> regexes.patch(created.summary.id, patch) }) {
+            is DomainResult.Err -> patched
+            is DomainResult.Ok -> DomainResult.Ok(true)
+        }
+    }
+}
+
+private fun <T> DomainResult<T>.valueOrNull(): T? = when (this) {
+    is DomainResult.Ok -> value
+    is DomainResult.Err -> null
+}
+
+private suspend fun <T> replaceFullDocument(
+    revision: Long,
+    currentRoot: JsonElement,
+    newRoot: JsonObject,
+    apply: suspend (FieldPatch) -> DomainResult<T>,
+): DomainResult<T> {
+    val oldObj = currentRoot as? JsonObject ?: JsonObject(emptyMap())
+    val ops = mutableListOf<FieldPatchOp>()
+    val keys = LinkedHashSet<String>().also { it.addAll(oldObj.keys); it.addAll(newRoot.keys) }
+    for (key in keys) {
+        val old = oldObj[key]
+        val new = newRoot[key]
+        when {
+            new == null && old != null -> ops += FieldPatchOp.of(listOf(key), PatchExpected.Present.of(old), PatchValue.Remove)
+            new != null && old == null -> ops += FieldPatchOp.of(listOf(key), PatchExpected.Absent(false), PatchValue.Set.of(new))
+            new != null && old != null && !RawJsonDocument.of(new).canonicalEquals(RawJsonDocument.of(old)) ->
+                ops += FieldPatchOp.of(listOf(key), PatchExpected.Present.of(old), PatchValue.Set.of(new))
+        }
+    }
+    return apply(FieldPatch.of(revision, ops))
+}
+
+private fun JsonObject.hostStr(vararg keys: String): String? {
+    for (key in keys) {
+        val primitive = this[key] as? JsonPrimitive ?: continue
+        if (primitive is JsonNull) return null
+        return primitive.contentOrNull ?: primitive.content
+    }
+    return null
+}
+
+private fun JsonObject.hostBool(default: Boolean, vararg keys: String): Boolean =
+    keys.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.booleanOrNull } ?: default
+
+private fun JsonObject.hostDouble(vararg keys: String): Double? =
+    keys.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.doubleOrNull ?: (this[it] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() }
+
+private fun JsonObject.hostInt(vararg keys: String): Int? =
+    keys.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.intOrNull ?: (this[it] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+
+private fun JsonObject.hostObj(vararg keys: String): JsonObject? =
+    keys.firstNotNullOfOrNull { this[it] as? JsonObject }
+
+private fun JsonObject.hostArr(vararg keys: String): JsonArray? =
+    keys.firstNotNullOfOrNull { this[it] as? JsonArray }
+
+private fun normalizeHostRole(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "user" -> "user"
+    "assistant" -> "assistant"
+    else -> "system"
+}
+
+private class ToolCallAccumulator {
+    private var id: String? = null
+    private var name: String? = null
+    private var thoughtSignature: String? = null
+    private val arguments = StringBuilder()
+    private var seen = false
+
+    fun apply(delta: LlmStreamEvent.ToolCallDelta) {
+        seen = true
+        if (id.isNullOrBlank() && !delta.id.isNullOrBlank()) id = delta.id
+        if (name.isNullOrBlank() && !delta.name.isNullOrBlank()) name = delta.name
+        if (delta.argumentsDelta.isNotEmpty()) arguments.append(delta.argumentsDelta)
+        if (!delta.thoughtSignature.isNullOrBlank()) thoughtSignature = delta.thoughtSignature
+    }
+
+    fun toJson(fallbackId: String): JsonObject? {
+        if (!seen) return null
+        val toolName = name?.takeIf { it.isNotBlank() } ?: return null
+        return buildJsonObject {
+            put("id", id?.takeIf { it.isNotBlank() } ?: fallbackId)
+            put("type", "function")
+            putJsonObject("function") {
+                put("name", toolName)
+                put("arguments", arguments.toString().ifBlank { "{}" })
+            }
+            thoughtSignature?.let { put("thought_signature", it) }
+        }
+    }
+}
+
+private class ContainerTavernGeneratePort(
+    private val chatFacade: ChatFacade,
+    private val chatRepository: ChatRepository,
+    private val characterRepository: CharacterRepository,
+    private val personaRepository: PersonaRepository,
+    private val presetRepository: PresetRepository,
+    private val settingsRepository: SettingsRepository,
+    private val aiConfigRepository: AiConfigRepository,
+    private val secretStore: SecretStore?,
+    private val modelConfigResolver: ModelConfigResolver,
+    private val llmClient: LlmClient,
+    private val preferencesProvider: () -> ChatGenPreferences,
+    @Suppress("UNUSED_PARAMETER") private val clock: Clock,
+) : TavernGeneratePort {
+    override suspend fun generate(request: TavernGenerateRequest, onEvent: suspend (TavernGenerateEvent) -> Unit): DomainResult<JsonElement> {
+        val chatId = request.chatId ?: chatFacade.activeSession.value?.summary?.id
+        return try {
+            runGenerate(request, onEvent, chatId)
+        } finally {
+            if (chatId != null) StscriptPromptInjectionStore.shared.removeEphemeral(chatId.value)
+        }
+    }
+
+    private suspend fun resolvePersonaFor(snapshot: ChatSessionSnapshot?): PersonaDetail? {
+        snapshot?.activePersonaId?.let { id -> personaRepository.get(id).valueOrNull()?.let { return it } }
+        val summary = personaRepository.personas.value.firstOrNull { it.isDefault } ?: personaRepository.personas.value.firstOrNull() ?: return null
+        return personaRepository.get(summary.id).valueOrNull()
+    }
+
+    private suspend fun presetSampling(presetName: String?): SamplingConfig? {
+        val summaries = presetRepository.presets.value
+        val activeId = settingsRepository.activePresetId.value
+        val summary = presetName?.takeIf { it.isNotBlank() && it != "in_use" }?.let { name ->
+            summaries.firstOrNull { it.name.equals(name, true) || it.id.value == name }
+        } ?: activeId?.let { id -> summaries.firstOrNull { it.id == id } }
+            ?: summaries.firstOrNull { it.isActive }
+            ?: return null
+        val detail = presetRepository.get(summary.id).valueOrNull() ?: return null
+        val obj = detail.rawDocument.root as? JsonObject ?: return null
+        val settings = obj.hostObj("settings") ?: return null
+        val temperature = settings.hostDouble("temperature")
+        val topP = settings.hostDouble("top_p", "topP")
+        val topK = settings.hostInt("top_k", "topK")
+        val maxTokens = settings.hostInt("max_completion_tokens", "max_tokens", "maxTokens")
+        val frequency = settings.hostDouble("frequency_penalty", "frequencyPenalty")
+        val presence = settings.hostDouble("presence_penalty", "presencePenalty")
+        val effort = settings.hostStr("reasoning_effort", "reasoningEffort")
+        if (temperature == null && topP == null && topK == null && maxTokens == null && frequency == null && presence == null && effort == null) return null
+        return SamplingConfig.of(
+            temperature = temperature, topP = topP, topK = topK, maxOutputTokens = maxTokens,
+            presencePenalty = presence, frequencyPenalty = frequency, reasoningEffort = effort,
+        )
+    }
+
+    private fun mergeSampling(base: SamplingConfig, override: SamplingConfig?): SamplingConfig {
+        if (override == null) return base
+        val stops = if (override.stopSequences is OptionalField.Explicit) override.stopSequences else base.stopSequences
+        return SamplingConfig.of(
+            temperature = override.temperature ?: base.temperature,
+            topP = override.topP ?: base.topP,
+            topK = override.topK ?: base.topK,
+            maxOutputTokens = override.maxOutputTokens ?: base.maxOutputTokens,
+            presencePenalty = override.presencePenalty ?: base.presencePenalty,
+            frequencyPenalty = override.frequencyPenalty ?: base.frequencyPenalty,
+            stopSequences = stops,
+            reasoningEffort = override.reasoningEffort ?: base.reasoningEffort,
+            toolCallingEnabled = base.toolCallingEnabled,
+        )
+    }
+
+    private fun customSampling(custom: TavernCustomApiConfig): SamplingConfig = SamplingConfig.of(
+        temperature = custom.temperature,
+        topP = custom.topP,
+        topK = custom.topK,
+        maxOutputTokens = custom.maxTokens,
+        presencePenalty = custom.presencePenalty,
+        frequencyPenalty = custom.frequencyPenalty,
+    )
+
+    private suspend fun buildCustomPlan(custom: TavernCustomApiConfig, sampling: SamplingConfig): DomainResult<GenerationPlan> {
+        val kind = when {
+            custom.source?.contains("anthropic", true) == true || custom.source?.contains("claude", true) == true -> ProviderKind.ANTHROPIC
+            custom.source?.contains("gemini", true) == true || custom.source?.contains("google", true) == true -> ProviderKind.GEMINI
+            else -> ProviderKind.OPENAI_COMPATIBLE
+        }
+        var baseUrl = custom.apiUrl?.trim()
+        var model = custom.model?.trim()
+        var headers: Map<String, String> = emptyMap()
+        var apiKey: SecretMaterial? = custom.key?.let(SecretMaterial::of)
+        var wireMode: OpenAiWireMode? = if (kind == ProviderKind.OPENAI_COMPATIBLE) OpenAiWireMode.CHAT_COMPLETIONS else null
+        custom.proxyPreset?.let { proxy ->
+            val provider = aiConfigRepository.providers.value.firstOrNull { it.name.equals(proxy, true) || it.id.value == proxy }
+            val pool = aiConfigRepository.poolEntries.value.firstOrNull {
+                it.displayName.equals(proxy, true) || it.id.value == proxy || (provider != null && it.providerId == provider.id)
+            }
+            val resolvedProvider = provider ?: pool?.providerId?.let { pid -> aiConfigRepository.providers.value.firstOrNull { it.id == pid } }
+            if (resolvedProvider != null) {
+                if (baseUrl.isNullOrBlank()) baseUrl = resolvedProvider.baseUrl
+                if (model.isNullOrBlank()) model = pool?.modelId
+                headers = resolvedProvider.defaultHeaders
+                wireMode = resolvedProvider.apiWireMode ?: if (kind == ProviderKind.OPENAI_COMPATIBLE) OpenAiWireMode.CHAT_COMPLETIONS else null
+                if (apiKey == null && secretStore != null) apiKey = secretStore.get(pool?.overrideSecretRef ?: resolvedProvider.secretRef)
+            }
+        }
+        if (baseUrl.isNullOrBlank()) return DomainResult.Err(DomainError.Validation("missing_custom_api_url", "custom_api.apiurl or proxy_preset is required"))
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            return DomainResult.Err(DomainError.Validation("invalid_custom_api_url", "custom_api.apiurl must be an http(s) URL"))
+        }
+        val target = ResolvedExecutionTarget.of(
+            poolEntryId = PoolEntryId("custom-api"),
+            providerId = ProviderId("custom-api"),
+            providerKind = kind,
+            baseUrl = baseUrl,
+            apiWireMode = wireMode,
+            modelId = model?.takeIf { it.isNotBlank() } ?: "gpt-4o",
+            headers = headers,
+            additionalSensitiveHeaderNames = emptySet(),
+            apiKey = apiKey ?: SecretMaterial.of(""),
+            sampling = sampling,
+            capabilities = ResolvedModelCapabilities(vision = true, pdf = false),
+        )
+        return DomainResult.Ok(GenerationPlan.of(PlanStatus.READY, listOf(target), AiRoutingConfig()))
+    }
+
+    private fun imageAttachments(images: List<TavernGenerateImage>): List<LlmAttachmentPart> =
+        images.map { LlmAttachmentPart.ofInline(AttachmentKind.IMAGE, it.mimeType, it.fileName, it.base64, "[image]") }
+
+    private fun buildUserMessage(text: String?, images: List<TavernGenerateImage>, interp: (String) -> String): LlmMessage? {
+        val content = interp(text ?: "")
+        if (content.isBlank() && images.isEmpty()) return null
+        return LlmMessage("user", content, attachments = imageAttachments(images))
+    }
+
+    private suspend fun runGenerate(request: TavernGenerateRequest, onEvent: suspend (TavernGenerateEvent) -> Unit, chatId: ChatId?): DomainResult<JsonElement> {
+        val snapshot = when (val loaded = chatId?.let { chatRepository.get(it) }) {
+            is DomainResult.Err -> if (request.mode == TavernGenerateMode.GENERATE) return loaded else null
+            is DomainResult.Ok -> loaded.value
+            null -> if (request.mode == TavernGenerateMode.GENERATE) {
+                return DomainResult.Err(DomainError.Validation("chat_unavailable", "No chat is available for generation"))
+            } else null
+        }
+        val character = snapshot?.summary?.characterId?.let { characterRepository.get(it).valueOrNull() }
+        val persona = resolvePersonaFor(snapshot)
+        val characterName = character?.summary?.name.orEmpty()
+        val userName = persona?.summary?.name?.takeIf { it.isNotBlank() } ?: "You"
+        fun interp(text: String): String = text.replace("{{char}}", characterName, ignoreCase = true).replace("{{user}}", userName, ignoreCase = true)
+        val overrides = request.overrides
+        val rawCharacterData = (character?.rawDocument?.root as? JsonObject)?.let { root -> root.hostObj("data") ?: root }
+        val charDescription = overrides?.hostStr("char_description") ?: character?.description.orEmpty()
+        val charPersonality = overrides?.hostStr("char_personality") ?: character?.personality.orEmpty()
+        val scenario = overrides?.hostStr("scenario") ?: character?.scenario.orEmpty()
+        val personaDescription = overrides?.hostStr("persona_description") ?: persona?.description.orEmpty()
+        val dialogueExamples = overrides?.hostStr("dialogue_examples") ?: rawCharacterData?.hostStr("mes_example").orEmpty()
+        val chatHistoryOverride = overrides?.hostObj("chat_history", "chatHistory")
+        val authorNote = chatHistoryOverride?.hostStr("author_note") ?: overrides?.hostStr("author_note")
+
+        fun historyMessages(): List<LlmMessage> {
+            val max = request.maxChatHistory
+            val overridePrompts = chatHistoryOverride?.hostArr("prompts")
+            if (overridePrompts != null) {
+                val mapped = overridePrompts.mapNotNull { element ->
+                    val obj = element as? JsonObject ?: return@mapNotNull null
+                    val role = normalizeHostRole(obj.hostStr("role"))
+                    val content = interp(obj.hostStr("content") ?: "")
+                    if (content.isBlank()) null else LlmMessage(role, content)
+                }
+                return if (max != null) mapped.takeLast(max.coerceAtLeast(0)) else mapped
+            }
+            val source = snapshot?.messages.orEmpty().filterNot { it.isHidden }
+            val limited = if (max != null) source.takeLast(max.coerceAtLeast(0)) else source
+            return limited.map { message ->
+                val role = if (message.isSystem) "system" else if (message.role.equals("user", true)) "user" else "assistant"
+                LlmMessage(role, interp(message.text))
+            }
+        }
+
+        val messages = mutableListOf<LlmMessage>()
+        if (request.mode == TavernGenerateMode.GENERATE_RAW) {
+            val history = historyMessages()
+            val userMessage = buildUserMessage(request.userInput, request.images, ::interp)
+            fun expandPlaceholder(placeholder: String): List<LlmMessage> = when (placeholder) {
+                "world_info_before" -> overrides?.hostStr("world_info_before")?.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", interp(it))) } ?: emptyList()
+                "world_info_after" -> overrides?.hostStr("world_info_after")?.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", interp(it))) } ?: emptyList()
+                "persona_description" -> personaDescription.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", interp(it))) } ?: emptyList()
+                "char_description" -> charDescription.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", "{{char}}'s description:\n" + it)) } ?: emptyList()
+                "char_personality" -> charPersonality.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", "{{char}}'s personality:\n" + it)) } ?: emptyList()
+                "scenario" -> scenario.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", "Scenario: " + it)) } ?: emptyList()
+                "dialogue_examples" -> dialogueExamples.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", interp(it))) } ?: emptyList()
+                "chat_history" -> history
+                "user_input" -> userMessage?.let { listOf(it) } ?: emptyList()
+                else -> overrides?.hostStr(placeholder)?.takeIf { it.isNotBlank() }?.let { listOf(LlmMessage("system", interp(it))) } ?: emptyList()
+            }
+            var userInputUsed = false
+            if (request.orderedPrompts.isNotEmpty()) {
+                request.systemPrompt?.takeIf { it.isNotBlank() }?.let { messages += LlmMessage("system", interp(it)) }
+                for (prompt in request.orderedPrompts) {
+                    val placeholder = prompt.placeholder?.trim()?.lowercase()
+                    if (!placeholder.isNullOrBlank()) {
+                        if (placeholder == "user_input") {
+                            userInputUsed = true
+                            val content = prompt.content ?: request.userInput
+                            val combinedImages = if (prompt.images.isNotEmpty()) prompt.images else request.images
+                            buildUserMessage(content, combinedImages, ::interp)?.let { messages += it }
+                        } else {
+                            messages += expandPlaceholder(placeholder)
+                        }
+                    } else {
+                        val role = normalizeHostRole(prompt.role)
+                        val content = interp(prompt.content ?: "")
+                        if (content.isNotBlank() || prompt.images.isNotEmpty()) {
+                            messages += LlmMessage(role, content, attachments = imageAttachments(prompt.images))
+                        }
+                    }
+                }
+                if (!userInputUsed) userMessage?.let { messages += it }
+            } else {
+                request.systemPrompt?.takeIf { it.isNotBlank() }?.let { messages += LlmMessage("system", interp(it)) }
+                for (placeholder in listOf("char_description", "char_personality", "scenario", "persona_description", "chat_history", "user_input")) {
+                    if (placeholder == "user_input") {
+                        userInputUsed = true
+                        userMessage?.let { messages += it }
+                    } else {
+                        messages += expandPlaceholder(placeholder)
+                    }
+                }
+                if (!userInputUsed) userMessage?.let { messages += it }
+            }
+        } else {
+            val systemParts = mutableListOf<String>()
+            request.systemPrompt?.takeIf { it.isNotBlank() }?.let { systemParts.add(it) }
+            character?.systemPrompt?.takeIf { it.isNotBlank() }?.let { systemParts.add(it) }
+            overrides?.hostStr("world_info_before")?.takeIf { it.isNotBlank() }?.let { systemParts.add(it) }
+            charDescription.takeIf { it.isNotBlank() }?.let { systemParts.add("{{char}}'s description:\n" + it) }
+            charPersonality.takeIf { it.isNotBlank() }?.let { systemParts.add("{{char}}'s personality:\n" + it) }
+            scenario.takeIf { it.isNotBlank() }?.let { systemParts.add("Scenario: " + it) }
+            personaDescription.takeIf { it.isNotBlank() }?.let { systemParts.add("User persona:\n" + it) }
+            overrides?.hostStr("world_info_after")?.takeIf { it.isNotBlank() }?.let { systemParts.add(it) }
+            if (systemParts.isNotEmpty()) messages += LlmMessage("system", interp(systemParts.joinToString("\n\n")))
+            messages += historyMessages()
+
+            val injections = mutableListOf<TavernPromptInjection>()
+            injections += request.injects
+            if (chatId != null) {
+                injections += StscriptPromptInjectionStore.shared.list(chatId.value).map { stored ->
+                    TavernPromptInjection(
+                        id = stored.id,
+                        content = stored.value,
+                        position = when (stored.position) {
+                            StscriptInjectionPosition.BEFORE -> "before"
+                            StscriptInjectionPosition.IN_CHAT -> "chat"
+                            StscriptInjectionPosition.NONE -> "none"
+                            else -> "after"
+                        },
+                        depth = stored.depth,
+                        role = stored.role,
+                        shouldScan = stored.scan,
+                        ephemeral = stored.ephemeral,
+                    )
+                }
+            }
+            for (injection in injections) {
+                val position = TavernPromptInjection.normalizePosition(injection.position)
+                if (position == "none") continue
+                val message = LlmMessage(TavernPromptInjection.normalizeRole(injection.role), interp(injection.content))
+                when (position) {
+                    "before" -> messages.add(0, message)
+                    "after" -> {
+                        val index = if (messages.isNotEmpty() && messages.first().role == "system") 1 else 0
+                        messages.add(index.coerceIn(0, messages.size), message)
+                    }
+                    else -> {
+                        val depth = injection.depth.coerceAtLeast(0)
+                        messages.add((messages.size - depth).coerceIn(0, messages.size), message)
+                    }
+                }
+            }
+            authorNote?.takeIf { it.isNotBlank() }?.let { note ->
+                val index = (messages.size - 4).coerceIn(0, messages.size)
+                messages.add(index, LlmMessage("system", interp(note)))
+            }
+            buildUserMessage(request.userInput, request.images, ::interp)?.let { messages += it }
+        }
+        if (messages.isEmpty()) return DomainResult.Err(DomainError.Validation("empty_prompt", "Generation requires at least one prompt message"))
+
+        val prefs = preferencesProvider()
+        val globalSampling = SamplingConfig.of(
+            temperature = prefs.defaultTemperature,
+            topP = prefs.defaultTopP,
+            topK = prefs.defaultTopK,
+            maxOutputTokens = prefs.defaultMaxResponseTokens,
+            presencePenalty = prefs.defaultPresencePenalty,
+            frequencyPenalty = prefs.defaultFrequencyPenalty,
+        )
+        val presetSampling = presetSampling(request.presetName)
+        var sampling = mergeSampling(globalSampling, presetSampling)
+        request.customApi?.let { custom -> sampling = mergeSampling(sampling, customSampling(custom)) }
+
+        val plan = when (val custom = request.customApi) {
+            null -> when (val resolved = modelConfigResolver.resolvePlan(PlanResolveRequest(
+                sessionKey = chatId?.value,
+                presetSamplingOverride = presetSampling,
+                globalDefaultSampling = globalSampling,
+            ))) {
+                is DomainResult.Err -> return resolved
+                is DomainResult.Ok -> {
+                    val value = resolved.value
+                    if (value.status != PlanStatus.READY || value.targets.isEmpty()) {
+                        DomainResult.Err(DomainError.AuthOrConfig(value.status.name.lowercase(), value.diagnosticMessage ?: "No AI configuration is ready for generation"))
+                    } else DomainResult.Ok(value)
+                }
+            }
+            else -> buildCustomPlan(custom, sampling)
+        }
+        val resolvedPlan = when (plan) {
+            is DomainResult.Err -> return plan
+            is DomainResult.Ok -> plan.value
+        }
+
+        val toolDefinitions = request.tools.map { tool -> LlmToolDefinition(tool.name, tool.description, tool.parameters) }
+        val toolChoiceMode = when (request.toolChoice?.mode) {
+            "auto" -> ToolChoiceMode.AUTO
+            "none" -> ToolChoiceMode.NONE
+            "required" -> ToolChoiceMode.REQUIRED
+            "named" -> ToolChoiceMode.NAMED
+            else -> null
+        }
+        val llmRequest = LlmRequest.of(
+            sessionKey = chatId?.value,
+            messages = messages,
+            samplingOverride = sampling,
+            stream = request.shouldStream,
+            tools = toolDefinitions,
+            toolChoiceMode = toolChoiceMode,
+            toolChoiceName = request.toolChoice?.name,
+            reasoningEffort = sampling.reasoningEffort,
+        )
+
+        val text = StringBuilder()
+        val thinking = StringBuilder()
+        val toolAccumulators = LinkedHashMap<Int, ToolCallAccumulator>()
+        var failure: DomainError? = null
+        try {
+            llmClient.stream(resolvedPlan, llmRequest).collect { event ->
+                when (event) {
+                    is LlmStreamEvent.TextDelta -> {
+                        text.append(event.text)
+                        if (request.shouldStream) onEvent(TavernGenerateEvent("delta", text = event.text))
+                    }
+                    is LlmStreamEvent.ThinkingDelta -> {
+                        thinking.append(event.text)
+                        if (request.shouldStream) onEvent(TavernGenerateEvent("thinking", text = event.text))
+                    }
+                    is LlmStreamEvent.ToolCallDelta -> {
+                        toolAccumulators.getOrPut(event.index) { ToolCallAccumulator() }.apply(event)
+                        if (request.shouldStream) {
+                            onEvent(TavernGenerateEvent("tool_call", callId = event.id, name = event.name, argumentsDelta = event.argumentsDelta))
+                        }
+                    }
+                    is LlmStreamEvent.StructuredOutputDelta -> {
+                        text.append(event.payload)
+                        if (request.shouldStream) onEvent(TavernGenerateEvent("structured_output", text = event.payload))
+                    }
+                    is LlmStreamEvent.Completed -> {
+                        if (request.shouldStream) onEvent(TavernGenerateEvent("completed", finishReason = event.finishReason))
+                    }
+                    is LlmStreamEvent.Failed -> failure = event.error
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            return DomainResult.Err(DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, retryable = false, allowCredentialFailover = false, message = error.message ?: "Generation failed"))
+        }
+        failure?.let { return DomainResult.Err(it) }
+
+        val toolCalls = toolAccumulators.entries.sortedBy { it.key }.mapNotNull { (index, accumulator) -> accumulator.toJson("call_" + index) }
+        val content = text.toString()
+        if (!request.shouldReturnReasoning && toolCalls.isEmpty()) return DomainResult.Ok(JsonPrimitive(content))
+        return DomainResult.Ok(buildJsonObject {
+            put("content", content)
+            if (request.shouldReturnReasoning && thinking.isNotEmpty()) put("reasoning", thinking.toString())
+            if (toolCalls.isNotEmpty()) put("tool_calls", JsonArray(toolCalls))
+        })
+    }
+
+    override suspend fun stop(generationId: String): Boolean = true
+
+    override suspend fun stopAll(): Int = 0
+
+    override suspend fun getModelList(customApi: TavernCustomApiConfig?): DomainResult<List<String>> {
+        if (customApi?.apiUrl != null) return DomainResult.Ok(listOfNotNull(customApi.model))
+        return DomainResult.Ok(aiConfigRepository.poolEntries.value.filter { it.enabled }.map { it.modelId }.distinct())
+    }
 }

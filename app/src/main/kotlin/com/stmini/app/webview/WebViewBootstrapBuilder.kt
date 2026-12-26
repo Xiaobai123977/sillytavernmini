@@ -561,12 +561,73 @@ object WebViewBootstrapBuilder {
             };
             const getCurrentMessageId = () => Number(window.__STMINI_INIT__?.currentMessageId ?? -1);
             const getLastMessageId = () => Number(window.__STMINI_INIT__?.lastMessageId ?? -1);
-            const generateRaw = options => generate(options);
-            const substitudeMacros = text => String(text ?? '')
-              .replace(/\{\{char\}\}/gi, String(window.__STMINI_INIT__?.characterName ?? ''))
-              .replace(/\{\{user\}\}/gi, String(window.__STMINI_INIT__?.userName ?? 'You'));
+            const TAVERN_HELPER_VERSION = '4.8.0';
+            const TAVERN_VERSION = '1.12.0';
+            const getTavernHelperVersion = () => TAVERN_HELPER_VERSION;
+            const getTavernVersion = () => TAVERN_VERSION;
+            let lastGenerationId = '';
+            const getLastGenerationId = () => lastGenerationId || String(window.__STMINI_INIT__?.lastGenerationId ?? '');
+            const escapeRegex = value => String(value).split('').map(ch => '.*+?^()|[]{}'.includes(ch) ? '\\' + ch : ch).join('');
+            const parseRegexSource = regex => {
+              if (regex instanceof RegExp) return {source: regex.source, flags: regex.flags};
+              if (regex && typeof regex === 'object') return {source: String(regex.source ?? regex.pattern ?? ''), flags: String(regex.flags ?? '')};
+              if (typeof regex === 'string') {
+                const match = regex.match(/^\/(.*)\/([a-z]*)$/i);
+                if (match) return {source: match[1], flags: match[2]};
+                return {source: regex, flags: ''};
+              }
+              return {source: '', flags: ''};
+            };
+            const macroLikeRules = [];
+            const registerMacroLike = (regex, replace) => {
+              const parsed = parseRegexSource(regex);
+              let compiled;
+              try { compiled = new RegExp(parsed.source, parsed.flags); } catch (_) { compiled = new RegExp(escapeRegex(parsed.source)); }
+              const rule = {source: parsed.source, flags: parsed.flags, regex: compiled, replace: typeof replace === 'function' ? replace : (context, substring) => String(replace ?? substring)};
+              macroLikeRules.push(rule);
+              request('tavern.runtime.registerMacroLike', {regex: {source: parsed.source, flags: parsed.flags}, replacement: typeof replace === 'string' ? replace : ''}).catch(() => {});
+              return {unregister: () => { const index = macroLikeRules.indexOf(rule); if (index >= 0) macroLikeRules.splice(index, 1); request('tavern.runtime.unregisterMacroLike', {pattern: parsed.source}).catch(() => {}); }};
+            };
+            const unregisterMacroLike = regex => {
+              const parsed = parseRegexSource(regex);
+              for (let index = macroLikeRules.length - 1; index >= 0; index -= 1) { if (macroLikeRules[index].source === parsed.source) macroLikeRules.splice(index, 1); }
+              return request('tavern.runtime.unregisterMacroLike', {pattern: parsed.source});
+            };
+            const applyMacroRules = (text, context) => {
+              let output = String(text ?? '');
+              for (const rule of macroLikeRules) {
+                try {
+                  output = output.replace(rule.regex, (substring, ...args) => {
+                    const groups = args.length > 0 && typeof args[args.length - 1] === 'object' ? args.slice(0, -1) : args;
+                    return String(rule.replace(context || {}, substring, ...groups));
+                  });
+                } catch (_) {}
+              }
+              return output;
+            };
+            const replaceMacroLike = (text, context) => applyMacroRules(String(text ?? ''), context || {});
+            const substitudeMacros = (text, context) => {
+              const init = window.__STMINI_INIT__ || {};
+              const charName = String(context?.char ?? init.characterName ?? '');
+              const userName = String(context?.user ?? init.userName ?? 'You');
+              const messages = Array.isArray(init.messages) ? init.messages : [];
+              const lastMessageId = context?.lastMessageId ?? (messages.length > 0 ? messages.length - 1 : -1);
+              const lastMessage = context?.lastMessage ?? (messages.length > 0 ? String(messages[messages.length - 1]?.message ?? messages[messages.length - 1]?.text ?? '') : '');
+              const output = String(text ?? '')
+                .replace(/\{\{char\}\}/gi, charName)
+                .replace(/\{\{user\}\}/gi, userName)
+                .replace(/\{\{lastMessageId\}\}/gi, String(lastMessageId))
+                .replace(/\{\{lastMessage\}\}/gi, lastMessage)
+                .replace(/\{\{newline\}\}/gi, '\n');
+              return applyMacroRules(output, context || {});
+            };
             const substituteMacros = substitudeMacros;
-            const formatAsTavernRegexedString = text => String(text ?? '');
+            const formatAsTavernRegexedString = (text, source, destination, options) => request('tavern.data.formatAsTavernRegexedString', {
+              text: String(text ?? ''),
+              source: source || 'ai_output',
+              destination: destination || 'prompt',
+              options: options || {},
+            });
             const eventListeners = new Map();
             const eventOn = (name, fn) => { if (typeof fn !== 'function') return () => {}; const set = eventListeners.get(name) || new Set(); set.add(fn); eventListeners.set(name, set); return () => set.delete(fn); };
             const eventOnce = (name, fn) => { const off = eventOn(name, (...args) => { off(); fn(...args); }); return off; };
@@ -574,12 +635,180 @@ object WebViewBootstrapBuilder {
             const eventRemoveListener = (name, fn) => eventListeners.get(name)?.delete(fn);
             const eventClearAll = () => eventListeners.clear();
             window.addEventListener('xiaobai:event', e => { const d = e.detail || {}; eventEmit(d.name, d.payload); });
+            let activeGenerations = 0;
+            let generationSequence = 0;
+            const nextGenerationId = () => 'th-gen-' + Date.now() + '-' + (++generationSequence);
+            window.addEventListener('xiaobai:event', e => {
+              const detail = e.detail || {};
+              const payload = detail.payload || {};
+              if (detail.name === 'tavern_generation_delta') eventEmit('streaming_message_received', {generation_id: payload.generation_id, text: payload.text || ''});
+              else if (detail.name === 'tavern_generation_thinking') eventEmit('streaming_thinking_received', {generation_id: payload.generation_id, text: payload.text || ''});
+              else if (detail.name === 'tavern_generation_completed') eventEmit('generation_ended', {generation_id: payload.generation_id});
+              else if (detail.name === 'tavern_generation_stopped') eventEmit('generation_stopped', {generation_id: payload.generation_id});
+            });
+            const injectPrompts = (prompts, options) => {
+              const opts = options && typeof options === 'object' ? options : {};
+              const list = (Array.isArray(prompts) ? prompts : [prompts]).filter(Boolean);
+              const payload = list.map((prompt, index) => ({
+                id: prompt.id || ('th-inject-' + Date.now() + '-' + index),
+                content: prompt.content ?? prompt.value ?? '',
+                position: prompt.position ?? 'in_chat',
+                depth: prompt.depth ?? 4,
+                role: prompt.role ?? 'system',
+                should_scan: Boolean(prompt.should_scan ?? prompt.scan),
+                ephemeral: Boolean(prompt.ephemeral ?? opts.once),
+              }));
+              const ids = payload.map(item => item.id);
+              const pending = request('tavern.runtime.injectPrompts', {prompts: payload, once: Boolean(opts.once)});
+              const uninject = () => { request('tavern.runtime.uninjectPrompts', {ids}).catch(() => {}); };
+              if (opts.once) { eventOnce('generation_ended', uninject); eventOnce('generation_stopped', uninject); }
+              window.addEventListener('pagehide', uninject, {once: true});
+              return {ids, uninject, then: (resolve, reject) => pending.then(resolve, reject), catch: reject => pending.catch(reject)};
+            };
+            const uninjectPrompts = ids => request('tavern.runtime.uninjectPrompts', {ids: (Array.isArray(ids) ? ids : [ids]).map(String)});
+            const initializeGlobal = (name, value) => { window[name] = value; eventEmit('global_' + name + '_initialized'); };
+            const waitGlobalInitialized = name => {
+              if (window[name] !== undefined) return Promise.resolve();
+              return new Promise(resolve => {
+                let settled = false;
+                let timer;
+                let off = () => {};
+                const finish = () => { if (settled) return; settled = true; if (timer !== undefined) nativeClearTimeout(timer); off(); resolve(); };
+                off = eventOn('global_' + name + '_initialized', finish);
+                timer = nativeSetTimeout(finish, 15000);
+                if (window[name] !== undefined) finish();
+              });
+            };
+            const audioLists = {bgm: [], ambient: []};
+            const audioSettings = {bgm: {enabled: true, mode: 'repeat_all', muted: false, volume: 100}, ambient: {enabled: true, mode: 'repeat_all', muted: false, volume: 100}};
+            const audioCurrent = {bgm: {src: '', title: '', playing: false, progress: 0}, ambient: {src: '', title: '', playing: false, progress: 0}};
+            const normalizeAudioType = type => type === 'ambient' ? 'ambient' : 'bgm';
+            const audioTitleFromUrl = url => { const last = String(url ?? '').split('/').pop() || ''; return last.split('.')[0] || String(url ?? ''); };
+            const playAudio = (type, audio) => {
+              const kind = normalizeAudioType(type); const item = audio || {}; const url = String(item.url ?? '');
+              if (!url) return Promise.reject(new Error('audio.url is required'));
+              const title = item.title || audioTitleFromUrl(url);
+              const existing = audioLists[kind].find(entry => entry.title === title || entry.url === url);
+              if (existing) { existing.title = title; existing.url = url; } else { if (audioLists[kind].length >= 200) audioLists[kind].shift(); audioLists[kind].push({title, url}); }
+              audioCurrent[kind] = {src: url, title, playing: true, progress: 0};
+              return request('tavern.runtime.playAudio', {type: kind, audio: {title, url}}).catch(() => {});
+            };
+            const pauseAudio = type => { const kind = normalizeAudioType(type); audioCurrent[kind].playing = false; return request('tavern.runtime.pauseAudio', {type: kind}).catch(() => {}); };
+            const stopAudio = type => { const kind = normalizeAudioType(type); audioCurrent[kind] = {src: '', title: '', playing: false, progress: 0}; return request('tavern.runtime.stopAudio', {type: kind}).catch(() => {}); };
+            const getAudioList = type => { const kind = normalizeAudioType(type); return audioLists[kind].map(item => ({...item})); };
+            const replaceAudioList = (type, list) => {
+              const kind = normalizeAudioType(type);
+              audioLists[kind] = (Array.isArray(list) ? list : []).map(item => ({title: item.title || audioTitleFromUrl(item.url), url: String(item.url ?? '')})).filter(item => item.url);
+              return request('tavern.runtime.replaceAudioList', {type: kind, audio_list: audioLists[kind]}).catch(() => {});
+            };
+            const appendAudioList = (type, list) => {
+              const kind = normalizeAudioType(type);
+              const items = (Array.isArray(list) ? list : []).map(item => ({title: item.title || audioTitleFromUrl(item.url), url: String(item.url ?? '')})).filter(item => item.url);
+              audioLists[kind].push(...items);
+              if (audioLists[kind].length > 200) audioLists[kind] = audioLists[kind].slice(-200);
+              return request('tavern.runtime.appendAudioList', {type: kind, audio_list: items}).catch(() => {});
+            };
+            const getAudioSettings = type => ({...audioSettings[normalizeAudioType(type)]});
+            const setAudioSettings = (type, settings) => {
+              const kind = normalizeAudioType(type); const next = {...audioSettings[kind], ...(settings || {})};
+              next.volume = Math.max(0, Math.min(100, Number(next.volume) || 0)); next.enabled = Boolean(next.enabled); next.muted = Boolean(next.muted);
+              audioSettings[kind] = next;
+              return request('tavern.runtime.setAudioSettings', {type: kind, settings: next}).catch(() => {});
+            };
+            const getCurrentAudio = type => ({...audioCurrent[normalizeAudioType(type)]});
+            const readBlobBase64 = blob => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result || '')); reader.onerror = () => reject(reader.error || new Error('read failed')); reader.readAsDataURL(blob); });
+            const importRawCharacter = async (name, content) => {
+              let payload = '';
+              if (typeof content === 'string') payload = content;
+              else if (typeof Blob !== 'undefined' && content instanceof Blob) payload = await readBlobBase64(content);
+              else payload = String(content ?? '');
+              return request('tavern.runtime.importRawCharacter', {name: String(name ?? ''), content: payload});
+            };
+            const importRawWorldbook = (name, content) => request('tavern.runtime.importRawWorldbook', {name: String(name ?? ''), content: typeof content === 'string' ? content : JSON.stringify(content ?? {})});
+            const importRawPreset = (name, content) => request('tavern.runtime.importRawPreset', {name: String(name ?? ''), content: typeof content === 'string' ? content : JSON.stringify(content ?? {})});
+            const importRawTavernRegex = (name, content) => request('tavern.runtime.importRawTavernRegex', {name: String(name ?? ''), content: typeof content === 'string' ? content : JSON.stringify(content ?? {})});
+            const uuidv4 = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => { const random = Math.random() * 16 | 0; const value = ch === 'x' ? random : (random & 0x3 | 0x8); return value.toString(16); });
+            const parseRegexFromString = raw => { const match = String(raw ?? '').match(/^\/(.*)\/([a-z]*)/i); if (!match) return null; try { return new RegExp(match[1], match[2]); } catch (_) { return null; } };
+            const errorCatched = fn => (...args) => { try { const result = fn(...args); if (result && typeof result.then === 'function') return result.catch(error => { if (window.toastr?.error) window.toastr.error(String(error?.message ?? error)); throw error; }); return result; } catch (error) { if (window.toastr?.error) window.toastr.error(String(error?.message ?? error)); throw error; } };
+            const builtin = {
+              addOneMessage: () => {},
+              copyText: text => { try { if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(String(text ?? '')); } catch (_) {} return Promise.resolve(); },
+              duringGenerating: () => activeGenerations > 0,
+              getImageTokenCost: () => 0, getVideoTokenCost: () => 0,
+              parseRegexFromString, promptManager: {},
+              reloadEditor: () => {}, reloadEditorDebounced: () => {},
+              reloadAndRenderChatWithoutEvents: () => Promise.resolve(), reloadChatWithoutEvents: () => Promise.resolve(),
+              renderMarkdown: text => String(text ?? ''), renderPromptManager: () => {}, renderPromptManagerDebounced: () => {},
+              saveSettings: () => Promise.resolve(true), uuidv4,
+            };
+            const getMessageId = iframeName => { const match = String(iframeName ?? '').match(/^TH-message--([0-9]+)--/); if (!match) throw new Error('Not a message iframe: ' + iframeName); return parseInt(match[1], 10); };
+            const util = {
+              substitudeMacros, substituteMacros, getLastMessageId, getCurrentMessageId, getMessageId,
+              _getCurrentMessageId: getCurrentMessageId, _getIframeName: () => frameId, _getScriptId: () => '',
+              _reloadIframe: () => { try { window.location.reload(); } catch (_) {} },
+              errorCatched,
+              _errorCatched: fn => errorCatched(fn),
+            };
+            const getSillyTavernContext = () => {
+              const init = window.__STMINI_INIT__ || {};
+              const characters = Array.isArray(init.characters) ? init.characters : (init.characterName ? [{name: init.characterName, avatar: init.characterId ? init.characterId + '.png' : '', data: {}}] : []);
+              return {
+                characters,
+                characterId: init.characterId ?? null,
+                name1: init.userName || 'You',
+                name2: init.characterName || '',
+                chat: Array.isArray(init.messages) ? init.messages : [],
+                chatId: init.chatId ?? null,
+                chatMetadata: init.chatMetadata || {},
+                extensionSettings: init.extensionSettings || {},
+                extension_prompts: {},
+                setExtensionPrompt: (id, value, position, depth, scan, role, filter) => injectPrompts([{id, content: value, position: position === -1 ? 'none' : 'in_chat', depth, role: ({0: 'system', 1: 'user', 2: 'assistant'})[role] || 'system', should_scan: Boolean(scan)}]),
+                getRequestHeaders: () => ({'Content-Type': 'application/json'}),
+                eventSource: {on: eventOn, once: eventOnce, emit: eventEmit, removeListener: eventRemoveListener},
+                event_types: {},
+              };
+            };
+
 
             const generate = options => {
-              const opts = typeof options === 'string' ? {prompt:options} : (options && typeof options === 'object' ? options : {});
-              const prompt = opts.prompt ?? opts.user_input ?? '';
-              return request('tavern.generate', {...opts, prompt});
+              const opts = typeof options === 'string' ? {user_input: options} : (options && typeof options === 'object' ? options : {});
+              const params = {...opts};
+              if (params.prompt !== undefined && params.user_input === undefined) params.user_input = params.prompt;
+              if (!params.generation_id) params.generation_id = nextGenerationId();
+              lastGenerationId = params.generation_id;
+              activeGenerations += 1;
+              eventEmit('generation_started', {generation_id: params.generation_id});
+              return request('tavern.generate', params).then(result => {
+                activeGenerations = Math.max(0, activeGenerations - 1);
+                eventEmit('generation_ended', {generation_id: params.generation_id});
+                return result;
+              }, error => {
+                activeGenerations = Math.max(0, activeGenerations - 1);
+                eventEmit('generation_stopped', {generation_id: params.generation_id, error});
+                throw error;
+              });
             };
+            const generateRaw = options => {
+              const opts = typeof options === 'string' ? {user_input: options} : (options && typeof options === 'object' ? options : {});
+              const params = {...opts};
+              if (!params.generation_id) params.generation_id = nextGenerationId();
+              lastGenerationId = params.generation_id;
+              activeGenerations += 1;
+              eventEmit('generation_started', {generation_id: params.generation_id});
+              return request('tavern.generateRaw', params).then(result => {
+                activeGenerations = Math.max(0, activeGenerations - 1);
+                eventEmit('generation_ended', {generation_id: params.generation_id});
+                return result;
+              }, error => {
+                activeGenerations = Math.max(0, activeGenerations - 1);
+                eventEmit('generation_stopped', {generation_id: params.generation_id, error});
+                throw error;
+              });
+            };
+            const stopGenerationById = id => request('tavern.generate.stopGenerationById', {id: String(id ?? '')});
+            const stopAllGeneration = () => request('tavern.generate.stopAllGeneration', {});
+            const getModelList = custom_api => request('tavern.generate.getModelList', {custom_api: custom_api || {}});
+            const getProxyPresetNames = () => [];
             const createChatMessages = (messages, options) => {
               const list = Array.isArray(messages) ? messages : [messages];
               const params = {messages:list};
@@ -601,29 +830,107 @@ object WebViewBootstrapBuilder {
               return request('tavern.messages.delete', {message_ids:list});
             };
             const getWorldbook = name => request('tavern.worldbook.getByName', {name:String(name ?? '')});
+            const getWorldbookNames = () => request('tavern.worldbook.getWorldbookNames', {});
             const getCharWorldbookNames = characterId => request('tavern.worldbook.getCharWorldbookNames',
               characterId ? {character_id:String(characterId)} : {});
+            const rebindCharWorldbooks = (character_name_or_id, char_worldbooks) => request('tavern.worldbook.rebindCharWorldbooks', {character: character_name_or_id, char_worldbooks: char_worldbooks || {}});
+            const getChatWorldbookName = chat_name => request('tavern.worldbook.getChatWorldbookName', {chat: chat_name || 'current'});
+            const rebindChatWorldbook = (chat_name, worldbook_name) => request('tavern.worldbook.rebindChatWorldbook', {chat: chat_name || 'current', worldbook_name});
+            const getGlobalWorldbookNames = () => request('tavern.worldbook.getGlobalWorldbookNames', {});
+            const rebindGlobalWorldbooks = worldbook_names => request('tavern.worldbook.rebindGlobalWorldbooks', {worldbook_names: worldbook_names || []});
+            const getLorebookEntries = (lorebook, options) => request('tavern.worldbook.getLorebookEntries', {worldbook_name: String(lorebook ?? '')});
+            const createLorebookEntries = (lorebook, entries) => request('tavern.worldbook.createLorebookEntries', {worldbook_name: String(lorebook ?? ''), entries: entries || []});
+            const setLorebookEntries = (lorebook, entries) => request('tavern.worldbook.setLorebookEntries', {worldbook_name: String(lorebook ?? ''), entries: entries || []});
+            const deleteLorebookEntries = (lorebook, uids) => request('tavern.worldbook.deleteLorebookEntries', {worldbook_name: String(lorebook ?? ''), uids: uids || []});
+            const replaceWorldbook = (worldbook_name, worldbook) => request('tavern.worldbook.replaceWorldbook', {worldbook_name: String(worldbook_name ?? ''), entries: worldbook || []});
+            const dataRequest = (method, params) => request('tavern.data.' + method, params || {});
+            const getCharacter = name => dataRequest('getCharacter', {name: name ?? 'current'});
+            const getCharacterNames = () => dataRequest('getCharacterNames');
+            const getCharacterIds = () => dataRequest('getCharacterIds');
+            const getCurrentCharacterName = () => dataRequest('getCurrentCharacterName');
+            const getCurrentCharacterId = () => dataRequest('getCurrentCharacterId');
+            const createCharacter = (name, character) => dataRequest('createCharacter', {name, character: character || {}});
+            const createOrReplaceCharacter = (name, character) => dataRequest('createOrReplaceCharacter', {name, character: character || {}});
+            const replaceCharacter = (name, character) => dataRequest('replaceCharacter', {name, character: character || {}});
+            const deleteCharacter = name => dataRequest('deleteCharacter', {name});
+            const getRawCharacter = name => dataRequest('getRawCharacter', {name: name ?? 'current'});
+            const updateRawCharacter = (name, raw_character) => dataRequest('updateRawCharacter', {name, raw_character});
+            const updateCharacterWith = async (name, updater) => { const current = await getRawCharacter(name); const next = await updater(current); return updateRawCharacter(name, next); };
+            const getPreset = (name = 'in_use') => dataRequest('getPreset', {name});
+            const getPresetNames = () => dataRequest('getPresetNames');
+            const getLoadedPresetName = () => dataRequest('getLoadedPresetName');
+            const loadPreset = name => dataRequest('loadPreset', {name});
+            const createPreset = (name, preset) => dataRequest('createPreset', {name, preset: preset || {}});
+            const createOrReplacePreset = (name, preset) => dataRequest('createOrReplacePreset', {name, preset: preset || {}});
+            const replacePreset = (name, preset) => dataRequest('replacePreset', {name, preset: preset || {}});
+            const setPreset = replacePreset;
+            const deletePreset = name => dataRequest('deletePreset', {name});
+            const renamePreset = (name, new_name) => dataRequest('renamePreset', {name, new_name});
+            const getPresetPrompts = (name = 'in_use') => dataRequest('getPresetPrompts', {name});
+            const setPresetPrompts = (name, prompts) => dataRequest('setPresetPrompts', {name, prompts: prompts || []});
+            const updatePresetWith = async (name, updater) => { const current = await getPreset(name); const next = await updater(current); return replacePreset(name, next); };
+            const getPersona = (persona_id = 'current') => dataRequest('getPersona', {persona_id});
+            const getPersonaNames = () => dataRequest('getPersonaNames');
+            const getPersonaIds = () => dataRequest('getPersonaIds');
+            const getCurrentPersonaName = () => dataRequest('getCurrentPersonaName');
+            const getCurrentPersonaId = () => dataRequest('getCurrentPersonaId');
+            const setPersona = (name, persona) => {
+              if (name && typeof name === 'object') return dataRequest('setPersona', {persona_id: 'current', persona: name});
+              return dataRequest('setPersona', {name, persona: persona || {}});
+            };
+            const replacePersona = setPersona;
+            const createPersona = (name, persona) => dataRequest('createPersona', {name, persona: persona || {}});
+            const deletePersona = name => dataRequest('deletePersona', {name});
+            const updatePersonaWith = async (name, updater) => { const current = await getPersona(name); const next = await updater(current); return setPersona(name, next); };
+            const getTavernRegexes = option => dataRequest('getTavernRegexes', {option: option || {type: 'global'}});
+            const replaceTavernRegexes = (regexes, option) => dataRequest('replaceTavernRegexes', {regexes: regexes || [], option: option || {type: 'global'}});
+            const updateTavernRegexesWith = async (updater, option) => { const current = await getTavernRegexes(option); const next = await updater(current); return replaceTavernRegexes(next || current, option); };
+            const formatAsDisplayedMessage = (text, options) => dataRequest('formatAsDisplayedMessage', {text: String(text ?? ''), message_id: (options && options.message_id !== undefined) ? options.message_id : 'last'});
+            const retrieveDisplayedMessage = message_id => dataRequest('retrieveDisplayedMessage', {message_id});
+            const refreshOneMessage = message_id => dataRequest('refreshOneMessage', {message_id});
+            const getContext = () => request('xiaobai.context.get');
             window.StminiBridge = {request};
             window.SyncReadModel = overlay;
-            window.TavernHelper = {
-              getContext:() => request('xiaobai.context.get'),
-              variables:overlay,
-              generate,
-              generateRaw,
-              createChatMessages,
-              getChatMessages,
-              setChatMessages,
-              deleteChatMessages,
-              triggerSlash,
-              getVariables,
-              replaceVariables,
-              insertOrAssignVariables,
-              updateVariablesWith,
-              getCurrentMessageId,
-              getLastMessageId,
-              getWorldbook,
-              getCharWorldbookNames,
+            const api = {
+              getContext,
+              variables: overlay,
+              generate, generateRaw, stopGenerationById, stopAllGeneration, getModelList, getProxyPresetNames,
+              getLastGenerationId, getTavernHelperVersion, getTavernVersion,
+              createChatMessages, getChatMessages, setChatMessages, deleteChatMessages,
+              getCurrentMessageId, getLastMessageId,
+              getVariables, replaceVariables, insertOrAssignVariables, updateVariablesWith,
+              injectPrompts, uninjectPrompts, substitudeMacros, substituteMacros, replaceMacroLike,
+              registerMacroLike, unregisterMacroLike,
+              waitGlobalInitialized, initializeGlobal,
+              playAudio, pauseAudio, stopAudio, getAudioList, replaceAudioList, appendAudioList,
+              getAudioSettings, setAudioSettings, getCurrentAudio,
+              importRawCharacter, importRawWorldbook, importRawPreset, importRawTavernRegex,
+              getCharacter, getCharacterNames, getCharacterIds, getCurrentCharacterName, getCurrentCharacterId,
+              createCharacter, createOrReplaceCharacter, replaceCharacter, deleteCharacter,
+              getRawCharacter, updateRawCharacter, updateCharacterWith,
+              getPreset, getPresetNames, getLoadedPresetName, loadPreset, createPreset, createOrReplacePreset,
+              replacePreset, setPreset, deletePreset, renamePreset, getPresetPrompts, setPresetPrompts, updatePresetWith,
+              getPersona, getPersonaNames, getPersonaIds, getCurrentPersonaName, getCurrentPersonaId,
+              setPersona, replacePersona, createPersona, deletePersona, updatePersonaWith,
+              getTavernRegexes, replaceTavernRegexes, updateTavernRegexesWith, formatAsTavernRegexedString,
+              formatAsDisplayedMessage, retrieveDisplayedMessage, refreshOneMessage,
+              getWorldbook, getWorldbookNames, getCharWorldbookNames, rebindCharWorldbooks,
+              getChatWorldbookName, rebindChatWorldbook, getGlobalWorldbookNames, rebindGlobalWorldbooks,
+              getLorebookEntries, createLorebookEntries, setLorebookEntries, deleteLorebookEntries, replaceWorldbook,
+              eventOn, eventOnce, eventEmit, eventRemoveListener, eventClearAll,
+              tavern_events: {on: eventOn, once: eventOnce, emit: eventEmit, removeListener: eventRemoveListener, clearAll: eventClearAll, GENERATION_ENDED: 'generation_ended', GENERATION_STOPPED: 'generation_stopped', GENERATION_STARTED: 'generation_started', MESSAGE_RECEIVED: 'message_received', MESSAGE_SENT: 'message_sent'},
+              iframe_events: {on: eventOn, once: eventOnce, emit: eventEmit, removeListener: eventRemoveListener, clearAll: eventClearAll, GENERATION_ENDED: 'generation_ended', GENERATION_STOPPED: 'generation_stopped'},
+              builtin, util, uuidv4, errorCatched, getMessageId, triggerSlash,
             };
+            api._eventOn = eventOn; api._eventOnce = eventOnce; api._eventEmit = eventEmit; api._eventRemoveListener = eventRemoveListener; api._eventClearAll = eventClearAll;
+            api._eventClearEvent = eventRemoveListener; api._eventClearListener = eventRemoveListener; api._eventMakeFirst = eventOn; api._eventMakeLast = eventOn;
+            api._eventEmitAndWait = (name, payload) => { eventEmit(name, payload); return Promise.resolve(payload); }; api._eventOnButton = eventOn;
+            api._initializeGlobal = initializeGlobal; api._waitGlobalInitialized = waitGlobalInitialized; api._registerMacroLike = registerMacroLike;
+            api.eventClearEvent = eventRemoveListener; api.eventClearListener = eventRemoveListener; api.eventMakeFirst = eventOn; api.eventMakeLast = eventOn; api.eventEmitAndWait = api._eventEmitAndWait;
+            window.TavernHelper = { ...api };
+            window.tavernHelper = window.TavernHelper;
+            const topLevel = ['triggerSlash','getCurrentMessageId','getLastMessageId','getVariables','insertOrAssignVariables','replaceVariables','updateVariablesWith','generate','generateRaw','stopGenerationById','stopAllGeneration','getModelList','getProxyPresetNames','getLastGenerationId','getTavernHelperVersion','getTavernVersion','createChatMessages','getChatMessages','setChatMessages','deleteChatMessages','injectPrompts','uninjectPrompts','substitudeMacros','substituteMacros','replaceMacroLike','registerMacroLike','unregisterMacroLike','waitGlobalInitialized','initializeGlobal','playAudio','pauseAudio','stopAudio','getAudioList','replaceAudioList','appendAudioList','getAudioSettings','setAudioSettings','getCurrentAudio','importRawCharacter','importRawWorldbook','importRawPreset','importRawTavernRegex','getCharacter','getCharacterNames','getCharacterIds','getCurrentCharacterName','getCurrentCharacterId','createCharacter','createOrReplaceCharacter','replaceCharacter','deleteCharacter','getRawCharacter','updateRawCharacter','updateCharacterWith','getPreset','getPresetNames','getLoadedPresetName','loadPreset','createPreset','createOrReplacePreset','replacePreset','setPreset','deletePreset','renamePreset','getPresetPrompts','setPresetPrompts','updatePresetWith','getPersona','getPersonaNames','getPersonaIds','getCurrentPersonaName','getCurrentPersonaId','setPersona','replacePersona','createPersona','deletePersona','updatePersonaWith','getTavernRegexes','replaceTavernRegexes','updateTavernRegexesWith','formatAsTavernRegexedString','formatAsDisplayedMessage','retrieveDisplayedMessage','refreshOneMessage','getWorldbook','getWorldbookNames','getCharWorldbookNames','rebindCharWorldbooks','getChatWorldbookName','rebindChatWorldbook','getGlobalWorldbookNames','rebindGlobalWorldbooks','getLorebookEntries','createLorebookEntries','setLorebookEntries','deleteLorebookEntries','replaceWorldbook','eventOn','eventOnce','eventEmit','eventRemoveListener','eventClearAll','eventClearEvent','eventClearListener','eventMakeFirst','eventMakeLast','eventEmitAndWait','_eventOn','_eventOnce','_eventEmit','_eventRemoveListener','_eventClearAll','_eventClearEvent','_eventClearListener','_eventMakeFirst','_eventMakeLast','_eventEmitAndWait','_eventOnButton','_initializeGlobal','_waitGlobalInitialized','_registerMacroLike','errorCatched','_errorCatched','getMessageId','uuidv4'];
+            for (const name of topLevel) { if (api[name] !== undefined) window[name] = api[name]; }
             window.triggerSlash = triggerSlash;
             window.getCurrentMessageId = getCurrentMessageId;
             window.getLastMessageId = getLastMessageId;
@@ -641,8 +948,10 @@ object WebViewBootstrapBuilder {
             window.eventEmit = eventEmit;
             window.eventRemoveListener = eventRemoveListener;
             window.eventClearAll = eventClearAll;
-            window.tavern_events = {on:eventOn, once:eventOnce, emit:eventEmit, removeListener:eventRemoveListener, clearAll:eventClearAll};
-            window.iframe_events = window.tavern_events;
+            window.tavern_events = api.tavern_events;
+            window.iframe_events = api.iframe_events;
+            window.builtin = builtin;
+            window.util = util;
             window.Mvu = {emit:(method, params) => request('tavern.mvu.' + method, params)};
             if (!window.$) {
               const jq = selector => {
@@ -682,7 +991,7 @@ object WebViewBootstrapBuilder {
                 ['optional','nullable','default','describe','array','extend','merge','passthrough','strict','readonly','refine','transform','loose'].forEach(k => s[k] = (...args) => k === 'transform' ? s : s); return s; };
               window.z = {any:zSchema, unknown:zSchema, string:zSchema, number:zSchema, boolean:zSchema, object:zSchema, array:zSchema, record:zSchema, enum:zSchema, union:zSchema, literal:zSchema};
             }
-            window.SillyTavern = {getContext:window.TavernHelper.getContext};
+            window.SillyTavern = {getContext:getSillyTavernContext, eventSource: {on: eventOn, once: eventOnce, emit: eventEmit, removeListener: eventRemoveListener, clearAll: eventClearAll}, event_types: api.tavern_events};
             window.XiaobaiX = {call:(method, params, eventId) => request(method, {...params, eventId})};
           }
     """
