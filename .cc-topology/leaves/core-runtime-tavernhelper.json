@@ -5,8 +5,8 @@
       "id": "core-runtime-tavernhelper-router",
       "name": "Tavern Helper Router",
       "kind": "router",
-      "summary": "Tavern Helper 已鉴权协议路由：校验上下文并按变量/消息/世界书/脚本/MVU 前缀分发",
-      "description": "实现 TavernHelperRouter，校验 BridgeAuthContext 与请求一致性，按 tavern.variables、tavern.messages、tavern.worldbook、tavern.scripts、tavern.mvu 前缀转发到对应服务，并委托 tavern.generate 与 tavern.triggerSlash，显式拒绝 updateCheck、developer、devtab 等未支持能力。",
+      "summary": "Tavern Helper 已鉴权协议路由：校验上下文并按变量/消息/世界书/脚本/MVU/运行时/数据/生成前缀分发",
+      "description": "实现 TavernHelperRouter，校验 BridgeAuthContext 与请求一致性，按 tavern.variables、tavern.messages、tavern.worldbook、tavern.scripts、tavern.mvu、tavern.runtime、tavern.data 前缀转发到对应服务，委托 tavern.generate/generateRaw/tavern.generate.* 与 tavern.triggerSlash，显式拒绝 updateCheck、developer、devtab 等未支持能力。新增构造参数均带默认值保持向后兼容。",
       "constraints": [
         "auth.frameId/runtimeId/tokenGeneration 与请求不一致返回 AuthOrConfig",
         "仅支持白名单 protocol 前缀与 tavern.generate/triggerSlash，其余返回 unsupported",
@@ -15,7 +15,9 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernHelperRouter.kt",
-          "symbols": ["TavernHelperRouter"]
+          "symbols": [
+            "TavernHelperRouter"
+          ]
         }
       ]
     },
@@ -33,7 +35,10 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernVariableService.kt",
-          "symbols": ["TavernVariableScope", "TavernVariableService"]
+          "symbols": [
+            "TavernVariableScope",
+            "TavernVariableService"
+          ]
         }
       ]
     },
@@ -51,7 +56,11 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernChatMessageService.kt",
-          "symbols": ["TavernChatMessage", "TavernChatMessageCreate", "TavernChatMessageService"]
+          "symbols": [
+            "TavernChatMessage",
+            "TavernChatMessageCreate",
+            "TavernChatMessageService"
+          ]
         }
       ]
     },
@@ -60,7 +69,7 @@
       "name": "Tavern Worldbook Service",
       "kind": "service",
       "summary": "世界书条目服务：分页汇总、条目增删改排、克隆与作用域绑定",
-      "description": "提供 TavernWorldbookEntry 稳定 ID 视图，基于 WorldbookRepository 读取与修改条目（patchEntry、createEntry、deleteEntry、reorder、clone），并通过 SettingsRepository 管理全局、角色与聊天世界书绑定。",
+      "description": "提供 TavernWorldbookEntry 稳定 ID 视图，基于 WorldbookRepository 读取与修改条目（patchEntry、createEntry、deleteEntry、reorder、clone），并通过 SettingsRepository 管理全局、角色与聊天世界书绑定（含 rebind* 名称绑定）；新增按名称读取/替换世界书条目、create/set/deleteLorebookEntries 与绑定条目保留（WorldbookBindingCodec/TavernLorebookEntryCodec）。",
       "constraints": [
         "条目修改基于 baseRevision 乐观并发提交",
         "条目 ID 缺失或重复时拒绝写入，原始条目字段无损保留",
@@ -69,7 +78,10 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernWorldbookService.kt",
-          "symbols": ["TavernWorldbookEntry", "TavernWorldbookService"]
+          "symbols": [
+            "TavernWorldbookEntry",
+            "TavernWorldbookService"
+          ]
         }
       ]
     },
@@ -87,7 +99,12 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/ScriptTreeRepository.kt",
-          "symbols": ["LegacyTavernScript", "ScriptTreeSnapshot", "ScriptTreeDocumentSnapshot", "ScriptTreeRepository"]
+          "symbols": [
+            "LegacyTavernScript",
+            "ScriptTreeSnapshot",
+            "ScriptTreeDocumentSnapshot",
+            "ScriptTreeRepository"
+          ]
         }
       ]
     },
@@ -104,7 +121,15 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernJson.kt",
-          "symbols": ["JsonPathLookup", "JsonPathPart", "deepMerge", "parseJsonPath", "pathParts", "setJsonPath", "removeJsonPath"]
+          "symbols": [
+            "JsonPathLookup",
+            "JsonPathPart",
+            "deepMerge",
+            "parseJsonPath",
+            "pathParts",
+            "setJsonPath",
+            "removeJsonPath"
+          ]
         }
       ]
     },
@@ -122,7 +147,143 @@
       "code_anchors": [
         {
           "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/MvuService.kt",
-          "symbols": ["MvuLifecycle", "MvuCommand", "MvuApplyResult", "MvuBeforeMessageUpdate", "MvuService"]
+          "symbols": [
+            "MvuLifecycle",
+            "MvuCommand",
+            "MvuApplyResult",
+            "MvuBeforeMessageUpdate",
+            "MvuService"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-api-support",
+      "name": "Tavern API Support",
+      "kind": "utility",
+      "summary": "Tavern Helper 调用上下文与 JSON 辅助：路由上下文、可选字段解析与结果映射",
+      "description": "TavernApiSupport.kt 定义 TavernCallContext（requestId/frameId/runtimeId/scopeEpoch/chatId/messageId/swipeId/extensionId）以及 optString/optBoolean/optInt/optDouble/optObject/optArray、jsonFailValidation/jsonFailAuth/jsonFailUnsupported、mapJson/flatMapJson 与 JsonObject 字段辅助，供运行时、数据与生成服务共享。",
+      "constraints": [
+        "纯 JVM，无 Android 或 File/Path 依赖",
+        "所有字段解析对缺失与 JsonNull 返回 null 或给定默认值"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernApiSupport.kt",
+          "symbols": [
+            "TavernCallContext",
+            "optString",
+            "jsonFailValidation",
+            "mapJson"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-runtime-api",
+      "name": "Tavern Runtime API Service",
+      "kind": "service",
+      "summary": "Tavern Helper 运行时开放 API：提示词注入、宏替换、版本、音频状态机与原始导入",
+      "description": "TavernRuntimeApiService 承载 tavern.runtime.* 动作：injectPrompts/uninjectPrompts 通过可插拔 TavernPromptInjectionSink（默认有界内存实现，应用注入 StscriptPromptInjectionStore.shared 适配器）按 chatId 隔离；TavernMacroLikeRegistry 注册/执行宏类替换并经 TavernMacroResolver 调用宿主宏；getTavernHelperVersion/getTavernVersion/getLastGenerationId；TavernAudioStateMachine 维护 bgm/ambient 播放列表、当前曲目与音量/静音/模式设置并经 TavernAudioHostPort 通知宿主；importRawCharacter/Worldbook/Preset/TavernRegex 经 TavernRawImportPort 接入宿主仓储。",
+      "constraints": [
+        "提示词注入有界（默认每聊天 128 条、单条 200_000 字符）防 OOM",
+        "音频播放列表上限 200 条、音量夹紧 0..100",
+        "原始导入在缺少宿主 Port 时返回 capability_unsupported"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernRuntimeApiService.kt",
+          "symbols": [
+            "TavernRuntimeApiService",
+            "TavernPromptInjection",
+            "TavernPromptInjectionSink",
+            "TavernMacroLikeRegistry",
+            "TavernAudioStateMachine",
+            "TavernRawImportPort"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-data-api",
+      "name": "Tavern Data API Service",
+      "kind": "service",
+      "summary": "Tavern Helper 数据 CRUD API：角色/预设/人设/酒馆正则/展示消息",
+      "description": "TavernDataApiService 承载 tavern.data.* 动作，基于 :core-model 仓储端口完成角色卡（含 RawCharacter 与 updateRawCharacter）、预设（含激活/加载/提示词列表）、人设（含 current 解析与 upsert）、酒馆正则（global/character/preset 作用域转换与替换）和展示消息（formatAsDisplayedMessage/retrieveDisplayedMessage/refreshOneMessage）的读写；TavernRegexEngine 为纯 JVM 正则管线，支持来源/目标过滤、depth 范围、trimStrings 与宏替换。",
+      "constraints": [
+        "所有写操作使用 FieldPatch 顶层替换保留未知字段并遵守 revision 乐观并发",
+        "角色/预设/人设支持按 id、名称或 current/in_use 解析",
+        "缺少所需仓储时返回 validation 错误"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernDataApiService.kt",
+          "symbols": [
+            "TavernDataApiService",
+            "TavernRegexEngine"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-generate-api",
+      "name": "Tavern Generate API Service",
+      "kind": "service",
+      "summary": "Tavern Helper 生成管线编排：generate/generateRaw 解析、流式事件与协程取消",
+      "description": "TavernGenerateApiService 定义纯 JVM TavernGeneratePort 与请求/图片/工具/自定义 API 模型，解析 tavern.generate 与 tavern.generateRaw 参数，分配 generation_id，透传 onEvent 增量事件到宿主 eventSink，并维护并发上限与活动生成表，支持 stopGenerationById/stopAllGeneration 取消协程并通知端口停止。",
+      "constraints": [
+        "并发生成上限默认 16，活动任务完成后必须清理",
+        "取消的生成返回 DomainError.Cancelled",
+        "缺少 TavernGeneratePort 时返回 capability_unsupported"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernGenerateApiService.kt",
+          "symbols": [
+            "TavernGenerateApiService",
+            "TavernGeneratePort",
+            "TavernGenerateRequest",
+            "TavernGenerateEvent",
+            "TavernCustomApiConfig"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-worldbook-binding-codec",
+      "name": "Worldbook Binding Codec",
+      "kind": "utility",
+      "summary": "世界书绑定数据条目编解码：读取/合并/规范化 extra.tavern_helper.scripts",
+      "description": "WorldbookBindingCodec 按酒馆助手约定识别 extra.tavern_helper 绑定条目（uid 1_000_001、禁用且向量化、order 1_000_000），合并多个绑定条目并按脚本 id 去重，写入时移除旧绑定条目并在脚本非空时追加唯一规范化绑定条目。",
+      "constraints": [
+        "绑定条目始终禁用且概率为 0，不影响世界书激活",
+        "脚本按 id 去重并保留首次出现顺序"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/WorldbookBindingCodec.kt",
+          "symbols": [
+            "WorldbookBindingCodec"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-runtime-tavernhelper-lorebook-entry-codec",
+      "name": "Tavern Lorebook Entry Codec",
+      "kind": "utility",
+      "summary": "LorebookEntry/WorldbookEntry 与酒馆原始世界书条目双向映射",
+      "description": "TavernLorebookEntryCodec 在原始 SillyTavern 世界书条目与 Tavern Helper LorebookEntry/WorldbookEntry 形态之间双向转换，覆盖策略、位置、深度、角色、关键字、逻辑、递归与效果字段，并保留 existing 原始条目中的未知字段。",
+      "constraints": [
+        "at_depth 位置按 role 映射为 at_depth_as_system/user/assistant",
+        "写入时保留原有 extra 与未修改字段"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-runtime/src/main/kotlin/com/stmini/core/runtime/tavernhelper/TavernLorebookEntryCodec.kt",
+          "symbols": [
+            "TavernLorebookEntryCodec"
+          ]
         }
       ]
     }
@@ -235,6 +396,51 @@
       "to": "core-runtime-tavernhelper-json",
       "label": "使用 JSON 路径操作与深合并",
       "direction": "oneway"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-runtime-api",
+      "label": "tavern.runtime.* 路由"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-data-api",
+      "label": "tavern.data.* 与扩展世界书绑定路由"
+    },
+    {
+      "from": "core-runtime-tavernhelper-router",
+      "to": "core-runtime-tavernhelper-generate-api",
+      "label": "tavern.generate/generateRaw/stop/getModelList 路由"
+    },
+    {
+      "from": "core-runtime-tavernhelper-runtime-api",
+      "to": "core-runtime-tavernhelper-api-support",
+      "label": "使用 TavernCallContext 与 JSON 辅助"
+    },
+    {
+      "from": "core-runtime-tavernhelper-data-api",
+      "to": "core-runtime-tavernhelper-api-support",
+      "label": "使用 TavernCallContext 与字段解析辅助"
+    },
+    {
+      "from": "core-runtime-tavernhelper-data-api",
+      "to": "core-runtime-tavernhelper-json",
+      "label": "deepMerge 合并角色扩展字段"
+    },
+    {
+      "from": "core-runtime-tavernhelper-generate-api",
+      "to": "core-runtime-tavernhelper-api-support",
+      "label": "使用 TavernCallContext 与请求参数解析"
+    },
+    {
+      "from": "core-runtime-tavernhelper-worldbook-service",
+      "to": "core-runtime-tavernhelper-worldbook-binding-codec",
+      "label": "保留并规范化绑定数据条目"
+    },
+    {
+      "from": "core-runtime-tavernhelper-worldbook-service",
+      "to": "core-runtime-tavernhelper-lorebook-entry-codec",
+      "label": "条目形态双向映射"
     }
   ]
 }

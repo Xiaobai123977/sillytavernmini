@@ -258,6 +258,36 @@
       "name": "batch5-worker3-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: 237/237 owned_files, 0 unowned_files, 0 gaps after registering WebViewMultiFloorPool.kt and WebViewTouchArbiter.kt in .cc-topology/leaves/app-webview.json. worker submit accepted current diff + probe."
+    },
+    {
+      "name": "batch5-p1-03-runtime-api-open-surface",
+      "status": "passed",
+      "note": "Batch 5 Worker 2 (P1-03): TavernRuntimeApiService + router tavern.runtime.* verified via Batch5TavernRuntimeApiTest 5/5: chat-scoped injection sink + ephemeral/once + uninject, macro-like register/replace/unregister + substitudeMacros host resolver order, versions/lastGenerationId/excluded methods, audio state machine playlist/settings/clamp/host callback, raw import port delegation & validation. Container adapter bridges injectPrompts to Batch 4 StscriptPromptInjectionStore.shared per chatId (verified in Batch5TavernHelperContainerTest)."
+    },
+    {
+      "name": "batch5-p1-04-data-api-and-worldbook-bindings",
+      "status": "passed",
+      "note": "Batch 5 Worker 2 (P1-04): TavernDataApiService, TavernWorldbookService extensions, WorldbookBindingCodec and TavernLorebookEntryCodec verified via Batch5TavernDataApiTest 5/5 (character/preset/persona/regex CRUD + raw document updates + display formatting/retrieve/refresh) and Batch5TavernWorldbookApiTest 4/4 (binding entry normalize/merge/dedupe, lorebook/worldbook entry roundtrip, worldbook names/rebind char/chat/global, lorebook create/set/delete/replace preserving binding scripts)."
+    },
+    {
+      "name": "batch5-p1-05-generate-generateRaw-pipeline",
+      "status": "passed",
+      "note": "Batch 5 Worker 2 (P1-05): TavernGenerateApiService + container ContainerTavernGeneratePort verified via Batch5TavernGenerateApiTest 5/5 (full parameter parsing incl. injects/overrides/images/tools/custom_api, streaming events, generateRaw ordered_prompts/system_prompt, stopGenerationById + stopAllGeneration coroutine cancellation, legacy generateDelegate fallback) and Batch5TavernHelperContainerTest 1/1 end-to-end over authenticated WebView bridge (chat-context generate, custom_api plan builder baseUrl/key/model, raw character/worldbook/regex imports, data CRUD through real repositories)."
+    },
+    {
+      "name": "batch5-bootstrap-js-and-node-syntax",
+      "status": "passed",
+      "note": "Batch 5 Worker 2: card bootstrap exports full TavernHelper.* + window.* top-level aliases (injectPrompts/uninjectPrompts, registerMacroLike/replaceMacroLike, getWorldbook/getCharWorldbookNames/getPreset/getTavernRegexes, generate/generateRaw/stop*, waitGlobalInitialized, getTavernHelperVersion, SillyTavern.getContext, eventOn/eventOnce/eventEmit/eventRemoveListener/eventClearAll, audio/import/data APIs). TavernHelperBootstrapApiTest 2/2 passed including Node v24.22.1 `node --check` on generated host bootstrap and every inline card script, 0 syntax errors."
+    },
+    {
+      "name": "batch5-required-gradle-core-runtime-and-app-tests",
+      "status": "passed",
+      "note": "Ran `.\\gradlew.bat :core-runtime:test :app:testDebugUnitTest --no-daemon`: BUILD SUCCESSFUL, core-runtime 59/59 tests and app 93/93 tests passed, 0 failures/errors. No new Gradle dependencies; 0 Android/File/Path deps in :core-runtime new code."
+    },
+    {
+      "name": "batch5-topology-coverage",
+      "status": "passed",
+      "note": "Registered TavernApiSupport.kt, TavernRuntimeApiService.kt, TavernDataApiService.kt, TavernGenerateApiService.kt, WorldbookBindingCodec.kt, TavernLorebookEntryCodec.kt in .cc-topology/leaves/core-runtime-tavernhelper.json (2-space UTF-8); worker topology --mode coverage: 241/241 owned_files, 0 unowned_files, 0 gaps."
     }
   ],
   "passes": {}

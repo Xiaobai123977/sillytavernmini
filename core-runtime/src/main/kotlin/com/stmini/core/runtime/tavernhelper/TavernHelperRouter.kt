@@ -12,21 +12,51 @@ class TavernHelperRouter(
     private val mvu: MvuService? = null,
     private val generateDelegate: (suspend (BridgeAuthContext, BridgeRequestEnvelope) -> DomainResult<RawJsonDocument>)? = null,
     private val slashCommandPort: SlashCommandPort? = null,
+    private val runtimeApi: TavernRuntimeApiService? = null,
+    private val dataApi: TavernDataApiService? = null,
+    private val generateApi: TavernGenerateApiService? = null,
 ) {
     suspend fun route(auth: BridgeAuthContext, request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
         if (auth.frameId != request.frameId || auth.runtimeId != request.runtimeId || auth.tokenGeneration != request.tokenGeneration) {
             return DomainResult.Err(DomainError.AuthOrConfig("bridge_auth_mismatch", "Authenticated bridge context does not match request"))
         }
+        if (request.method == "tavern.updateCheck" || request.method.contains("developer", true) || request.method.contains("devtab", true)) {
+            return unsupported(request.method)
+        }
+        val context = TavernCallContext(
+            requestId = request.requestId,
+            frameId = auth.frameId,
+            runtimeId = auth.runtimeId,
+            scopeEpoch = request.scopeEpoch,
+            chatId = request.chatId,
+            messageId = request.messageId,
+            swipeId = request.swipeId?.toIntOrNull(),
+            extensionId = request.extensionId,
+        )
+        val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
         return when {
             request.method.startsWith("tavern.variables.") -> routeVariables(request)
             request.method.startsWith("tavern.messages.") -> routeMessages(request)
-            request.method.startsWith("tavern.worldbook.") -> routeWorldbook(request)
+            request.method.startsWith("tavern.worldbook.") -> routeWorldbook(request, context)
             request.method.startsWith("tavern.scripts.") -> routeScripts(request)
             request.method.startsWith("tavern.mvu.") -> routeMvu(request)
-            request.method == "tavern.generate" -> generateDelegate?.invoke(auth, request)
-                ?: unsupported(request.method)
+            request.method.startsWith("tavern.runtime.") ->
+                runtimeApi?.handle(request.method.removePrefix("tavern.runtime."), params, context)?.toDocument()
+                    ?: unsupported("tavern.runtime")
+            request.method.startsWith("tavern.data.") ->
+                dataApi?.handle(request.method.removePrefix("tavern.data."), params, context)?.toDocument()
+                    ?: unsupported("tavern.data")
+            request.method == "tavern.generate" ->
+                generateApi?.handle("generate", params, context)?.toDocument()
+                    ?: generateDelegate?.invoke(auth, request)
+                    ?: unsupported(request.method)
+            request.method == "tavern.generateRaw" ->
+                generateApi?.handle("generateRaw", params, context)?.toDocument()
+                    ?: unsupported(request.method)
+            request.method.startsWith("tavern.generate.") ->
+                generateApi?.handle(request.method.removePrefix("tavern.generate."), params, context)?.toDocument()
+                    ?: unsupported(request.method)
             request.method == "tavern.triggerSlash" -> routeTriggerSlash(request)
-            request.method == "tavern.updateCheck" || request.method.contains("developer", true) || request.method.contains("devtab", true) -> unsupported(request.method)
             else -> unsupported(request.method)
         }
     }
@@ -96,40 +126,142 @@ class TavernHelperRouter(
         }
     }
 
-    private suspend fun routeWorldbook(request: BridgeRequestEnvelope): DomainResult<RawJsonDocument> {
+    private suspend fun routeWorldbook(request: BridgeRequestEnvelope, context: TavernCallContext): DomainResult<RawJsonDocument> {
         val service = worldbook ?: return unsupported("tavern.worldbook")
         val params = request.params.root as? JsonObject ?: JsonObject(emptyMap())
         val operation = request.method.removePrefix("tavern.worldbook.")
-        if (operation == "getByName") {
-            val name = params["name"]?.jsonPrimitive?.contentOrNull
-                ?: params["worldbook_name"]?.jsonPrimitive?.contentOrNull
-                ?: return validation("missing_worldbook_name", "name is required")
-            val summaries = when (val listed = service.listSummaries()) {
-                is DomainResult.Err -> return listed
-                is DomainResult.Ok -> listed.value
+        fun nameParam(): String? =
+            params["worldbook_name"]?.jsonPrimitive?.contentOrNull ?: params["name"]?.jsonPrimitive?.contentOrNull
+        suspend fun resolveCharId(): CharacterId? {
+            val key = params.optString("character_id", "character", "name", "character_name") ?: "current"
+            if (key != "current" && key.isNotBlank()) {
+                val fromData = when (val r = dataApi?.resolveCharacter(key, context)) { is DomainResult.Ok -> r.value.summary.id; else -> null }
+                if (fromData != null) return fromData
+                return runCatching { CharacterId(key.removeSuffix(".png")) }.getOrNull()
             }
-            val matches = summaries.filter { it.name == name }
-            if (matches.isEmpty()) return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
-            return service.readEntries(matches.first().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
+            if (key == "current") {
+                val fromData = when (val r = dataApi?.resolveCharacter(key, context)) { is DomainResult.Ok -> r.value.summary.id; else -> null }
+                if (fromData != null) return fromData
+            }
+            return null
         }
-        if (operation == "list") {
-            return service.listSummaries().toPayload { summaries ->
+        suspend fun respondNames(names: List<String>): DomainResult<RawJsonDocument> = DomainResult.Ok(RawJsonDocument.of(JsonObject(mapOf(
+            "primary" to (names.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull),
+            "additional" to JsonArray(names.drop(1).map(::JsonPrimitive)),
+            "names" to JsonArray(names.map(::JsonPrimitive)),
+        ))))
+        when (operation) {
+            "getByName" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "name is required")
+                val summaries = when (val listed = service.listSummaries()) {
+                    is DomainResult.Err -> return listed
+                    is DomainResult.Ok -> listed.value
+                }
+                val matches = summaries.filter { it.name == name }
+                if (matches.isEmpty()) return DomainResult.Err(DomainError.NotFound("worldbook", name, "Worldbook was not found"))
+                return service.readEntries(matches.first().id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
+            }
+            "list" -> return service.listSummaries().toPayload { summaries ->
                 JsonArray(summaries.map { JsonObject(mapOf("id" to JsonPrimitive(it.id.value), "name" to JsonPrimitive(it.name))) })
             }
-        }
-        if (operation == "getCharWorldbookNames") {
-            val charId = params["character_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::CharacterId)
-            return service.getBoundWorldbookNames(charId).toPayload { names ->
-                JsonObject(mapOf(
-                    "primary" to (names.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull),
-                    "additional" to JsonArray(names.drop(1).map(::JsonPrimitive)),
-                    "names" to JsonArray(names.map(::JsonPrimitive)),
-                ))
+            "getWorldbookNames", "getLorebooks" -> return service.listNames().toPayload { names -> JsonArray(names.map(::JsonPrimitive)) }
+            "getCharWorldbookNames", "getCharLorebooks" -> {
+                val key = params.optString("character_id", "character", "name", "character_name")
+                if (key == null && context.chatId == null) {
+                    return validation("missing_character_id", "character_id is required")
+                }
+                val charId = resolveCharId()
+                val names = if (charId == null) emptyList() else when (val r = service.getCharacterBoundNames(charId)) {
+                    is DomainResult.Err -> return r
+                    is DomainResult.Ok -> r.value
+                }
+                return respondNames(names)
             }
+            "rebindCharWorldbooks", "setCurrentCharLorebooks" -> {
+                val charId = resolveCharId() ?: return validation("missing_character_id", "character_id is required")
+                val names = params.optObject("char_worldbooks", "worldbooks", "bindings")?.let { binding ->
+                    buildList<String> {
+                        binding.optString("primary")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        binding.optArray("additional")?.mapNotNull { it.asStringOrNull() }?.let { addAll(it) }
+                    }
+                } ?: buildList {
+                    params.optString("primary")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    (params.optArray("additional", "worldbook_names", "names") ?: params.optString("worldbook_name")?.let { JsonArray(listOf(JsonPrimitive(it))) })
+                        ?.mapNotNull { it.asStringOrNull() }?.let { addAll(it) }
+                }
+                val distinct = names.distinct()
+                return service.rebindCharacterWorldbooks(charId, distinct, request.baseRevision).toPayload { state ->
+                    JsonObject(mapOf(
+                        "revision" to JsonPrimitive(state.revision),
+                        "primary" to (distinct.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull),
+                        "additional" to JsonArray(distinct.drop(1).map(::JsonPrimitive)),
+                        "names" to JsonArray(distinct.map(::JsonPrimitive)),
+                    ))
+                }
+            }
+            "getChatWorldbookName", "getChatLorebook" -> {
+                val chatId = context.chatId ?: params.optString("chat_id", "chatId")?.let(::ChatId)
+                    ?: return validation("missing_chat_id", "chat_id is required")
+                return service.getChatBoundNames(chatId).toPayload { names -> names.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull }
+            }
+            "rebindChatWorldbook", "setChatLorebook" -> {
+                val chatId = context.chatId ?: params.optString("chat_id", "chatId")?.let(::ChatId)
+                    ?: return validation("missing_chat_id", "chat_id is required")
+                val name = nameParam()?.takeIf { it.isNotBlank() } ?: params.optString("chat_worldbook")
+                val names = if (name.isNullOrBlank()) emptyList() else listOf(name)
+                return service.rebindChatWorldbooks(chatId, names, request.baseRevision).toPayload { state ->
+                    JsonObject(mapOf("revision" to JsonPrimitive(state.revision), "worldbook_name" to (names.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull)))
+                }
+            }
+            "getGlobalWorldbookNames" -> return service.getGlobalBoundNames().toPayload { names -> JsonArray(names.map(::JsonPrimitive)) }
+            "rebindGlobalWorldbooks" -> {
+                val names = (params.optArray("worldbook_names", "names") ?: params["worldbook_names"]?.let { element ->
+                    (element as? JsonPrimitive)?.contentOrNull?.let { JsonArray(listOf(JsonPrimitive(it))) }
+                } ?: JsonArray(emptyList())).mapNotNull { it.asStringOrNull() }
+                return service.rebindGlobalWorldbooks(names).toPayload { state ->
+                    JsonObject(mapOf("revision" to JsonPrimitive(state.revision), "worldbook_names" to JsonArray(names.map(::JsonPrimitive))))
+                }
+            }
+            "getLorebookEntries", "getWorldbookEntries" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "worldbook_name is required")
+                return service.getLorebookEntries(name).toPayload { entries -> JsonArray(entries) }
+            }
+            "createLorebookEntries" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "worldbook_name is required")
+                val entries = (params["entries"] as? JsonArray)?.filterIsInstance<JsonObject>()
+                    ?: return validation("missing_entries", "entries array is required")
+                return service.createLorebookEntries(name, entries).toPayload { (updated, uids) ->
+                    JsonObject(mapOf("entries" to JsonArray(updated), "new_uids" to JsonArray(uids.map(::JsonPrimitive))))
+                }
+            }
+            "setLorebookEntries" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "worldbook_name is required")
+                val entries = (params["entries"] as? JsonArray)?.filterIsInstance<JsonObject>()
+                    ?: return validation("missing_entries", "entries array is required")
+                return service.setLorebookEntries(name, entries).toPayload { updated -> JsonArray(updated) }
+            }
+            "deleteLorebookEntries" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "worldbook_name is required")
+                val uids = (params["uids"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+                    ?: (params["entries"] as? JsonArray)?.mapNotNull { ((it as? JsonObject)?.get("uid") as? JsonPrimitive)?.intOrNull }
+                    ?: emptyList()
+                return service.deleteLorebookEntries(name, uids).toPayload { (updated, deleted) ->
+                    JsonObject(mapOf("entries" to JsonArray(updated), "delete_occurred" to JsonPrimitive(deleted)))
+                }
+            }
+            "replaceWorldbook" -> {
+                val name = nameParam() ?: return validation("missing_worldbook_name", "worldbook_name is required")
+                val entries = ((params["entries"] ?: params["worldbook"]) as? JsonArray)?.filterIsInstance<JsonObject>()
+                    ?: return validation("missing_entries", "entries array is required")
+                val createIfMissing = params.optBoolean(false, "create_if_missing", "createIfMissing")
+                return service.replaceWorldbookEntries(name, entries, createIfMissing).toPayload { updated -> JsonArray(updated) }
+            }
+            "get", "patchEntry", "createEntry", "deleteEntry", "reorder", "clone", "bindGlobal", "bindCharacter", "bindChat", "unbind" -> Unit
+            else -> return unsupported(request.method)
         }
         val id = params["worldbook_id"]?.jsonPrimitive?.contentOrNull?.let(::WorldbookId)
             ?: return validation("missing_worldbook_id", "worldbook_id is required")
-        return when (request.method.removePrefix("tavern.worldbook.")) {
+        return when (operation) {
             "get" -> service.readEntries(id).toPayload { entries -> JsonArray(entries.map { it.raw.root }) }
             "patchEntry" -> service.patchEntry(id, params["entry_id"]?.jsonPrimitive?.contentOrNull ?: return validation("missing_entry_id", "entry_id is required"), rawObject(params["fields"]), request.baseRevision).toPayload { it.rawDocument.root }
             "createEntry" -> service.createEntry(id, rawObject(params["fields"]), request.baseRevision).toPayload { it.rawDocument.root }
@@ -229,5 +361,9 @@ class TavernHelperRouter(
     private fun <T> DomainResult<T>.toPayload(map: (T) -> JsonElement): DomainResult<RawJsonDocument> = when (this) {
         is DomainResult.Err -> this
         is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(map(value)))
+    }
+    private fun DomainResult<JsonElement>.toDocument(): DomainResult<RawJsonDocument> = when (this) {
+        is DomainResult.Err -> this
+        is DomainResult.Ok -> DomainResult.Ok(RawJsonDocument.of(value))
     }
 }
