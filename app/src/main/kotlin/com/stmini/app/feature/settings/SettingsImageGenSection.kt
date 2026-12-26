@@ -21,6 +21,143 @@ import com.stmini.core.model.*
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+@Composable
+private fun WebUiSettingsPanel(
+    container: StminiAppContainer,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val config by container.imageGenFacade.config.collectAsState()
+    val webUi = config.webUi
+
+    var baseUrl by remember(webUi.baseUrl) { mutableStateOf(webUi.baseUrl) }
+    var checkpoint by remember(webUi.checkpoint) { mutableStateOf(webUi.checkpoint) }
+    var sampler by remember(webUi.samplerName) { mutableStateOf(webUi.samplerName) }
+    var scheduler by remember(webUi.scheduler) { mutableStateOf(webUi.scheduler) }
+    var steps by remember(webUi.steps) { mutableStateOf(webUi.steps.toString()) }
+    var cfgScale by remember(webUi.cfgScale) { mutableStateOf(webUi.cfgScale.toString()) }
+    var width by remember(webUi.width) { mutableStateOf(webUi.width.toString()) }
+    var height by remember(webUi.height) { mutableStateOf(webUi.height.toString()) }
+    var negative by remember(webUi.negativePrompt) { mutableStateOf(webUi.negativePrompt) }
+    var hrScale by remember(webUi.hrScale) { mutableStateOf(webUi.hrScale.toString()) }
+    var hrUpscaler by remember(webUi.hrUpscaler) { mutableStateOf(webUi.hrUpscaler) }
+    var denoising by remember(webUi.denoisingStrength) { mutableStateOf(webUi.denoisingStrength.toString()) }
+    var authUser by remember(webUi.basicAuthUser) { mutableStateOf(webUi.basicAuthUser) }
+    var authPass by remember { mutableStateOf("") }
+
+    fun saveWebUi(updated: WebUiConfig, message: String = "WebUI 参数已保存") {
+        scope.launch {
+            val r = container.imageGenFacade.saveConfig(config.copy(webUi = updated))
+            onMessage(if (r is DomainResult.Ok) message else (r as DomainResult.Err).error.message, r is DomainResult.Err)
+        }
+    }
+
+    EditorialCard(contentPadding = PaddingValues(16.dp)) {
+        Text("WebUI（A1111 / Forge）连接", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+        Spacer(Modifier.height(6.dp))
+        Text("调用 /sdapi/v1/txt2img 接口出图，请确保后端已启用 --api 参数。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+        Spacer(Modifier.height(8.dp))
+        EditorialTextField(baseUrl, { baseUrl = it }, label = "WebUI 服务地址", placeholder = "http://127.0.0.1:7860")
+        Spacer(Modifier.height(8.dp))
+        EditorialTextField(checkpoint, { checkpoint = it }, label = "模型 Checkpoint（可选，留空用后端当前模型）")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EditorialTextField(sampler, { sampler = it }, label = "采样器", modifier = Modifier.weight(1f))
+            EditorialTextField(scheduler, { scheduler = it }, label = "调度器", modifier = Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EditorialTextField(steps, { steps = it }, label = "步数", modifier = Modifier.weight(1f))
+            EditorialTextField(cfgScale, { cfgScale = it }, label = "CFG 引导系数", modifier = Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EditorialTextField(width, { width = it }, label = "宽度", modifier = Modifier.weight(1f))
+            EditorialTextField(height, { height = it }, label = "高度", modifier = Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(8.dp))
+        EditorialTextField(negative, { negative = it }, label = "附加负面提示词（可选）", singleLine = false, minLines = 2, maxLines = 4)
+        EditorialSwitchRow("锁定竖版画幅", webUi.orientationLock, { v -> saveWebUi(webUi.copy(orientationLock = v)) })
+        SecondaryOutlineButton("保存基础参数", onClick = {
+            saveWebUi(
+                webUi.copy(
+                    baseUrl = baseUrl.trim().trimEnd('/'),
+                    checkpoint = checkpoint.trim(),
+                    samplerName = sampler.trim().ifBlank { "Euler a" },
+                    scheduler = scheduler.trim().ifBlank { "Automatic" },
+                    steps = (steps.toIntOrNull() ?: 28).coerceIn(1, 150),
+                    cfgScale = cfgScale.toDoubleOrNull() ?: 7.0,
+                    width = (width.toIntOrNull() ?: 832).coerceIn(64, 4096),
+                    height = (height.toIntOrNull() ?: 1216).coerceIn(64, 4096),
+                    negativePrompt = negative.trim(),
+                ),
+            )
+        })
+    }
+
+    Spacer(Modifier.height(12.dp))
+    EditorialCard(contentPadding = PaddingValues(16.dp)) {
+        Text("高清修复（Hires. fix）", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+        EditorialSwitchRow("开启高清放大重绘", webUi.enableHr, { v -> saveWebUi(webUi.copy(enableHr = v)) })
+        if (webUi.enableHr) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorialTextField(hrScale, { hrScale = it }, label = "放大倍率", modifier = Modifier.weight(1f))
+                EditorialTextField(hrUpscaler, { hrUpscaler = it }, label = "放大算法", modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+            EditorialTextField(denoising, { denoising = it }, label = "重绘幅度 (0~1)")
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton("保存高清修复参数", onClick = {
+                saveWebUi(
+                    webUi.copy(
+                        hrScale = (hrScale.toDoubleOrNull() ?: 1.5).coerceIn(1.0, 4.0),
+                        hrUpscaler = hrUpscaler.trim().ifBlank { "Latent" },
+                        denoisingStrength = (denoising.toDoubleOrNull() ?: 0.7).coerceIn(0.0, 1.0),
+                    ),
+                )
+            })
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    EditorialCard(contentPadding = PaddingValues(16.dp)) {
+        Text("WebUI Basic 认证（可选）", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+        Text(
+            if (webUi.basicAuthSecretRef.isNullOrBlank()) "未设置 Basic 密码" else "已绑定 Basic 密码引用",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.tertiary,
+        )
+        Spacer(Modifier.height(8.dp))
+        EditorialTextField(authUser, { authUser = it }, label = "Basic 用户名")
+        Spacer(Modifier.height(8.dp))
+        EditorialTextField(authPass, { authPass = it }, label = "Basic 密码（留空保持不变）")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryOutlineButton("保存认证", onClick = {
+                scope.launch {
+                    val ref = if (authPass.isNotBlank()) {
+                        val r = "webui_basic_auth"
+                        container.secretStore.put(r, SecretMaterial.of(authPass.trim()))
+                        r
+                    } else webUi.basicAuthSecretRef
+                    val next = webUi.copy(basicAuthUser = authUser.trim(), basicAuthSecretRef = ref)
+                    container.imageGenFacade.saveConfig(config.copy(webUi = next))
+                    authPass = ""
+                    onMessage("WebUI 认证信息已保存", false)
+                }
+            })
+            if (!webUi.basicAuthSecretRef.isNullOrBlank() || webUi.basicAuthUser.isNotBlank()) {
+                SecondaryOutlineButton("清除认证", onClick = {
+                    saveWebUi(webUi.copy(basicAuthUser = "", basicAuthSecretRef = null), "已清除 Basic 认证")
+                    authUser = ""; authPass = ""
+                })
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsImageGenSection(
@@ -52,18 +189,26 @@ internal fun SettingsImageGenSection(
             Text("出图后端", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
             Spacer(Modifier.height(8.dp))
             SunkenSegmentedBar(
-                items = listOf("NovelAI", "ComfyUI"),
-                selectedIndex = if (config.backend == ImageBackendKind.NAI) 0 else 1,
+                items = listOf("NovelAI", "ComfyUI", "WebUI"),
+                selectedIndex = when (config.backend) {
+                    ImageBackendKind.NAI -> 0
+                    ImageBackendKind.COMFYUI -> 1
+                    ImageBackendKind.WEBUI -> 2
+                },
                 onSelect = { idx ->
-                    scope.launch {
-                        container.imageGenFacade.saveConfig(config.copy(backend = if (idx == 0) ImageBackendKind.NAI else ImageBackendKind.COMFYUI))
+                    val nextBackend = when (idx) {
+                        0 -> ImageBackendKind.NAI
+                        1 -> ImageBackendKind.COMFYUI
+                        else -> ImageBackendKind.WEBUI
                     }
+                    scope.launch { container.imageGenFacade.saveConfig(config.copy(backend = nextBackend)) }
                 },
             )
             Spacer(Modifier.height(8.dp))
             EditorialSwitchRow("回复后自动规划画面", config.autoPlanOnReply, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoPlanOnReply = v)) } })
             EditorialSwitchRow("规划后自动出图", config.autoGenerateImages, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(autoGenerateImages = v)) } })
             EditorialSwitchRow("沉浸式大图展示", config.immersiveDisplay, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(immersiveDisplay = v)) } })
+            EditorialSwitchRow("参考剧情记忆保持一致（服装/伤势/场景）", config.includeMemorySummaryInPrompt, { v -> scope.launch { container.imageGenFacade.saveConfig(config.copy(includeMemorySummaryInPrompt = v)) } })
             Spacer(Modifier.height(6.dp))
             Text("展示尺寸", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
             Spacer(Modifier.height(4.dp))
@@ -141,6 +286,8 @@ internal fun SettingsImageGenSection(
                     }
                 }
             }
+        } else if (config.backend == ImageBackendKind.WEBUI) {
+            WebUiSettingsPanel(container = container, onMessage = onMessage)
         } else {
             EditorialCard(contentPadding = PaddingValues(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

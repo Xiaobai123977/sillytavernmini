@@ -64,6 +64,7 @@ internal fun BaiBaiCenterSection(
     var pickTarget by remember { mutableStateOf<String?>(null) } // "vibe" or "precise"
     var lightboxRecord by remember { mutableStateOf<FloorImageRecord?>(null) }
     var pendingSaveImage by remember { mutableStateOf<FloorImageRecord?>(null) }
+    var showZhihuijiImport by remember { mutableStateOf(false) }
 
     val saveImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         val rec = pendingSaveImage
@@ -129,7 +130,10 @@ internal fun BaiBaiCenterSection(
                 if (appearanceScope == 1 && activeSession == null) {
                     EditorialCard { Text("请先在对话页打开会话", style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
                 } else {
-                    PrimaryCtaButton("新增外貌档案", onClick = { creatingAppearance = true })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryCtaButton("新增外貌档案", onClick = { creatingAppearance = true }, modifier = Modifier.weight(1f))
+                        SecondaryOutlineButton("导入智绘姬配置", onClick = { showZhihuijiImport = true })
+                    }
                     if (list.isEmpty()) {
                         Text("暂无角色外貌档案", style = MaterialTheme.typography.bodySmall, color = palette.tertiary)
                     }
@@ -306,6 +310,13 @@ internal fun BaiBaiCenterSection(
             }
 
             2 -> {
+                activeSession?.summary?.id?.let { activeChatId ->
+                    MissingGalleryMediaCard(container = container, chatId = activeChatId, onMessage = onMessage)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("智绘姬预设与外貌导入", style = MaterialTheme.typography.labelMedium, color = palette.tertiary)
+                    SecondaryOutlineButton("导入智绘姬配置", onClick = { showZhihuijiImport = true })
+                }
                 val allImages = floorImagesMap.values.flatten().sortedByDescending { it.createdAtEpochMs }
                 Text("全部楼层配图 (${allImages.size})", style = MaterialTheme.typography.labelMedium, color = palette.tertiary)
                 if (allImages.isEmpty()) {
@@ -501,6 +512,16 @@ internal fun BaiBaiCenterSection(
         )
     }
 
+    if (showZhihuijiImport) {
+        ZhihuijiImportDialog(
+            container = container,
+            imageConfig = imageConfig,
+            globalAppearances = globalAppearances,
+            onDismiss = { showZhihuijiImport = false },
+            onMessage = onMessage,
+        )
+    }
+
     lightboxRecord?.let { rec ->
         ImageLightboxDialog(
             container = container,
@@ -521,3 +542,154 @@ internal fun BaiBaiCenterSection(
         )
     }
 }
+
+
+@Composable
+private fun ZhihuijiImportDialog(
+    container: StminiAppContainer,
+    imageConfig: ImageGenConfig,
+    globalAppearances: List<CharAppearanceEntry>,
+    onDismiss: () -> Unit,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val palette = StminiThemeTokens.palette
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var rawText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() }.getOrNull()
+                }
+                if (text != null) rawText = text else onMessage("读取智绘姬文件失败", true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = palette.surface,
+        shape = StminiShapes.Large,
+        title = { Text("导入智绘姬配置", style = MaterialTheme.typography.titleLarge, color = palette.ink) },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("粘贴或选择智绘姬导出的 JSON 文件。将导入角色外貌与画师串，不会修改或删除现有无关配置。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                SecondaryOutlineButton("从文件选择 JSON", onClick = { fileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) })
+                EditorialTextField(
+                    value = rawText,
+                    onValueChange = { rawText = it.take(4 * 1024 * 1024) },
+                    label = "智绘姬 JSON 内容",
+                    singleLine = false, minLines = 6, maxLines = 14,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = rawText.isNotBlank() && !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.Default) {
+                                com.stmini.core.engine.image.BaiBaiImageParityHelpers.importZhihuijiJson(rawText)
+                            }
+                            if (result.totalImported == 0 && result.positiveTemplates.isEmpty() && result.negativeTemplates.isEmpty()) {
+                                onMessage(result.warnings.firstOrNull() ?: "未识别到可导入的外貌或画师配置", true)
+                                return@launch
+                            }
+                            val existingNames = globalAppearances.map { it.name.lowercase() }.toSet()
+                            val mergedApps = globalAppearances + result.appearances.filter { it.name.lowercase() !in existingNames }
+                            val appSaved = container.imageGenRepository.saveGlobalAppearances(mergedApps)
+                            if (appSaved is DomainResult.Err) {
+                                onMessage(appSaved.error.message, true)
+                                return@launch
+                            }
+                            val existingArtistIds = imageConfig.artistPresets.map { it.id }.toSet()
+                            val newArtists = result.artistPresets.filter { it.id !in existingArtistIds }
+                            val mergedTemplates = (result.positiveTemplates.take(5)).joinToString(", ")
+                            val finalArtists = if (result.positiveTemplates.isNotEmpty()) {
+                                newArtists + ArtistPreset(
+                                    id = "artist-zhi-template-${UUID.randomUUID().toString().take(6)}",
+                                    name = "智绘姬正面词模板 (${result.positiveTemplates.size})",
+                                    positiveTags = mergedTemplates,
+                                    negativeTags = result.negativeTemplates.take(5).joinToString(", "),
+                                )
+                            } else newArtists
+                            val cfgSaved = container.imageGenFacade.saveConfig(imageConfig.copy(artistPresets = imageConfig.artistPresets + finalArtists))
+                            if (cfgSaved is DomainResult.Err) {
+                                onMessage(cfgSaved.error.message, true)
+                            } else {
+                                onMessage("智绘姬导入完成：外貌 +${mergedApps.size - globalAppearances.size}，画师 +${finalArtists.size}", false)
+                                onDismiss()
+                            }
+                        } finally { busy = false }
+                    }
+                },
+            ) { Text(if (busy) "导入中…" else "确认导入", color = palette.ink, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = palette.secondary) } },
+    )
+}
+
+@Composable
+private fun MissingGalleryMediaCard(
+    container: StminiAppContainer,
+    chatId: ChatId,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var report by remember(chatId) { mutableStateOf<MissingImageMediaReport?>(null) }
+    var scanning by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(chatId) {
+        (container.imageGenFacade.scanMissingMedia(chatId) as? DomainResult.Ok)?.value?.let { report = it }
+    }
+    EditorialCard(contentPadding = PaddingValues(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("当前会话配图文件体检", style = MaterialTheme.typography.titleSmall, color = StminiThemeTokens.palette.ink)
+                Text(
+                    when {
+                        scanning -> "正在扫描…"
+                        report?.hasMissing == true -> "发现 ${report?.missingCount} 张配图本地文件缺失"
+                        report != null -> "已检查 ${report?.checkedCount ?: 0} 条记录，无缺失文件"
+                        else -> "尚未扫描"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (report?.hasMissing == true) StminiThemeTokens.palette.clay else StminiThemeTokens.palette.secondary,
+                )
+            }
+            SecondaryOutlineButton("重新扫描", onClick = {
+                scanning = true
+                scope.launch {
+                    try {
+                        (container.imageGenFacade.scanMissingMedia(chatId) as? DomainResult.Ok)?.value?.let { report = it }
+                    } finally { scanning = false }
+                }
+            })
+        }
+        val missing = report?.missingRecords.orEmpty()
+        if (missing.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton(
+                if (scanning) "重绘中…" else "一键重绘缺失图片 (${missing.size})",
+                onClick = {
+                    scanning = true
+                    scope.launch {
+                        try {
+                            var okCount = 0
+                            missing.forEach { rec ->
+                                if (container.imageGenFacade.regenerate(rec.id) is DomainResult.Ok) okCount++
+                            }
+                            (container.imageGenFacade.scanMissingMedia(chatId) as? DomainResult.Ok)?.value?.let { report = it }
+                            onMessage("缺失配图重绘完成：$okCount/${missing.size}", okCount == 0)
+                        } finally { scanning = false }
+                    }
+                },
+            )
+        }
+    }
+}
+

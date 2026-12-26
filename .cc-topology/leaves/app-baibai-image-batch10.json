@@ -1,0 +1,38 @@
+{
+  "parent": "app-feature-chat",
+  "nodes": [
+    {
+      "id": "app-feature-chat-baibai-focused-dialogs",
+      "name": "BaiBai Focused Excerpt & MOSS Dialogs",
+      "kind": "component",
+      "summary": "解耦的片段专注配图对话框、MOSS 分镜预览/编辑卡片与一键挂载宿主 BaiBaiImageHost。",
+      "description": "BaiBaiImageFocusedDialogs.kt 提供 FocusedExcerptImageDialog（支持段落快捷选择/自由编辑摘录、画风构图补充与 MOSS 行列开关，调用 planFocusedExcerpt 并生成配图）、MossComicPreviewGrid（纯 Compose 轻量网格预览，不解码大图防 OOM）、MossComicEditorCard 与 MossComicLayoutDialog（编辑 summary、行列、每格 prompt/caption/weight 并保存重绘），以及 BaiBaiImageHost / BaiBaiImageDialogsHost 供协调者在 ChatScreen 中以一次调用挂载。",
+      "constraints": [
+        "通过 BaiBaiImageHost 状态流挂载，不修改 ChatScreen.kt",
+        "预览使用纯 Compose 色块网格，不分配大图位图，避免 OOM",
+        "所有规划/生成/保存通过容器 ImageGenFacade 挂起接口执行"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/BaiBaiImageFocusedDialogs.kt",
+          "symbols": [
+            "BaiBaiImageHost",
+            "BaiBaiImageDialogsHost",
+            "FocusedExcerptImageDialog",
+            "MossComicPreviewGrid",
+            "MossComicEditorCard",
+            "MossComicLayoutDialog"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-chat-baibai-focused-dialogs",
+      "to": "core-engine-image-group-image-facade",
+      "label": "调用 ImageGenFacade 专注规划、保存 MOSS 分镜与重绘",
+      "direction": "oneway"
+    }
+  ]
+}

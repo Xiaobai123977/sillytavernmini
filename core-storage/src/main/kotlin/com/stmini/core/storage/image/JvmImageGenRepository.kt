@@ -177,6 +177,17 @@ internal fun encodeConfig(c: ImageGenConfig): JsonObject = buildJsonObject {
     put("comfyServers", JsonArray(c.comfyServers.map { s ->
         buildJsonObject { put("id", s.id); put("name", s.name); put("baseUrl", s.baseUrl); put("maxConcurrency", s.maxConcurrency) }
     }))
+    put("webUi", buildJsonObject {
+        val w = c.webUi
+        put("baseUrl", w.baseUrl); put("checkpoint", w.checkpoint); put("samplerName", w.samplerName)
+        put("scheduler", w.scheduler); put("steps", w.steps); put("cfgScale", w.cfgScale)
+        put("width", w.width); put("height", w.height); put("negativePrompt", w.negativePrompt)
+        put("enableHr", w.enableHr); put("hrScale", w.hrScale); put("hrUpscaler", w.hrUpscaler)
+        put("denoisingStrength", w.denoisingStrength); put("basicAuthUser", w.basicAuthUser)
+        put("basicAuthSecretRef", w.basicAuthSecretRef?.let(::JsonPrimitive) ?: JsonNull)
+        put("orientationLock", w.orientationLock)
+    })
+    put("includeMemorySummaryInPrompt", c.includeMemorySummaryInPrompt)
     put("comfyPresets", JsonArray(c.comfyPresets.map { p ->
         buildJsonObject {
             put("id", p.id); put("name", p.name); put("serverId", p.serverId); put("kind", p.kind.name); put("mode", p.mode.name)
@@ -240,6 +251,21 @@ internal fun decodeConfig(o: JsonObject): ImageGenConfig {
             val s = el as? JsonObject ?: return@mapNotNull null
             ComfyServer(s.str("id") ?: return@mapNotNull null, s.str("name").orEmpty(), s.str("baseUrl").orEmpty(), s.int("maxConcurrency") ?: 1)
         }.orEmpty(),
+        includeMemorySummaryInPrompt = o["includeMemorySummaryInPrompt"]?.jsonPrimitive?.booleanOrNull ?: d.includeMemorySummaryInPrompt,
+        webUi = (o["webUi"] as? JsonObject)?.let { w ->
+            val wd = WebUiConfig()
+            WebUiConfig(
+                baseUrl = w.str("baseUrl") ?: wd.baseUrl, checkpoint = w.str("checkpoint") ?: "",
+                samplerName = w.str("samplerName") ?: wd.samplerName, scheduler = w.str("scheduler") ?: wd.scheduler,
+                steps = w.int("steps") ?: wd.steps, cfgScale = w.dbl("cfgScale") ?: wd.cfgScale,
+                width = w.int("width") ?: wd.width, height = w.int("height") ?: wd.height,
+                negativePrompt = w.str("negativePrompt") ?: "", enableHr = w.bool("enableHr"),
+                hrScale = w.dbl("hrScale") ?: wd.hrScale, hrUpscaler = w.str("hrUpscaler") ?: wd.hrUpscaler,
+                denoisingStrength = w.dbl("denoisingStrength") ?: wd.denoisingStrength,
+                basicAuthUser = w.str("basicAuthUser") ?: "", basicAuthSecretRef = w.str("basicAuthSecretRef"),
+                orientationLock = w.bool("orientationLock"),
+            )
+        } ?: d.webUi,
         comfyPresets = o["comfyPresets"]?.jsonArray?.mapNotNull { el ->
             val p = el as? JsonObject ?: return@mapNotNull null
             val sc = p["simpleConfig"] as? JsonObject
@@ -309,6 +335,10 @@ internal fun encodeFloorRecords(records: List<FloorImageRecord>): JsonArray = Js
             }
         } ?: JsonNull)
         put("createdAtEpochMs", r.createdAtEpochMs)
+        put("anchorExcerpt", r.anchorExcerpt?.let(::JsonPrimitive) ?: JsonNull)
+        put("anchorOffset", r.anchorOffset?.let(::JsonPrimitive) ?: JsonNull)
+        put("missingMedia", r.missingMedia)
+        r.comicLayout?.let { cl -> put("comicLayout", encodeComicLayout(cl)) }
     }
 })
 
@@ -334,7 +364,39 @@ internal fun decodeFloorRecords(arr: JsonArray): List<FloorImageRecord> = arr.ma
         r["seed"]?.jsonPrimitive?.longOrNull ?: 0L,
         r.str("status")?.let { runCatching { ImageRecordStatus.valueOf(it) }.getOrNull() } ?: ImageRecordStatus.QUEUED,
         r.str("mediaId"), r.str("errorMessage"), meta, r["createdAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+        r.str("anchorExcerpt"), r.int("anchorOffset"), r.bool("missingMedia"),
+        (r["comicLayout"] as? JsonObject)?.let(::decodeComicLayout),
     )
+}
+
+private fun encodeComicLayout(cl: ComicLayout): JsonObject = buildJsonObject {
+    put("summary", cl.summary)
+    put("rows", cl.rows)
+    put("cols", cl.cols)
+    val itemObjects = cl.items.map { item ->
+        buildJsonObject {
+            put("label", item.label)
+            put("caption", item.caption)
+            put("text", item.text)
+            put("name", item.name)
+            put("bbox", JsonArray(item.bbox.map { JsonPrimitive(it) }))
+            put("weight", item.weight)
+            put("prompt", item.prompt)
+        }
+    }
+    put("items", JsonArray(itemObjects))
+}
+
+private fun decodeComicLayout(obj: JsonObject): ComicLayout {
+    val items = (obj["items"] as? JsonArray).orEmpty().mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        ComicItem(
+            o.str("label") ?: "panel", o.str("caption").orEmpty(),
+            (o["bbox"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty(),
+            o.str("text").orEmpty(), o.str("name").orEmpty(), o.dbl("weight") ?: 1.0, o.str("prompt").orEmpty(),
+        )
+    }
+    return ComicLayout(obj.str("summary").orEmpty(), items, obj.int("rows") ?: 0, obj.int("cols") ?: 0)
 }
 
 private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull

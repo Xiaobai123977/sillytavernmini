@@ -38,7 +38,7 @@
     },
     "app-webview-bootstrap-builder": {
       "status": "probed",
-      "note": "Batch 1 (P0-11a+P1-02a): cardHtml & host bootstrap verified via :app:testDebugUnitTest (55/55) + Node v24 syntax/runtime checks."
+      "note": "Batch 10 (P3-01): WebViewBootstrapBuilder 在卡片 installApi 中暴露 globalThis.STBaiBaiImage（version/isAvailable/planFloor/planFocusedExcerpt/generateImage/listFloorImages/getAppearance），无宿主时干净 reject；经 Node --check 与 vm 沙箱运行时测试 StBaiBaiImageBootstrapTest 验证。"
     },
     "app-webview-host": {
       "status": "probed",
@@ -287,6 +287,42 @@
     "app-feature-manage-databank-section": {
       "status": "probed",
       "note": "Batch 9C (P2-07b): DataBankSection.kt (DataBankHost @Volatile, scope filter chips, SAF import, manual text dialog, doc cards with enable switch/preview/delete, compact recall config, live query test) + ResourcesScreen DATA_BANK tab; verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-engine-image-group-baibai-parity-helpers": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): BaiBaiImageParityHelpers 三层锚点重定位（精确→KMP 空白归一→滑窗重叠）、MOSS rows/cols 网格与智绘姬 JSON 导入经 BaiBaiImageBatch10Test 与 AndroidIcuRegexGuardTest 验证。"
+    },
+    "core-engine-image-group-image-facade": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): ImageGenFacadeImpl 新增 planFocusedExcerpt、relocateFloorAnchors（按 chatId+messageId 隔离）、scanMissingMedia、memorySummaryProvider 注入（受 includeMemorySummaryInPrompt 控制）与 MOSS comicLayout 持久化/保存，全部经 ImageGenFacadeTest + BaiBaiImageBatch10Test 验证。"
+    },
+    "core-engine-image-group-image-prompt-planner": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): ImagePromptPlanner 增加专注片段上下文/记忆上下文块构建与 MOSS comic 解析扩展，经 ImagePromptPlannerTest 与 BaiBaiImageBatch10Test 验证。"
+    },
+    "core-model-llm": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): ImageGenModels 新增 ImageBackendKind.WEBUI、WebUiConfig、includeMemorySummaryInPrompt、FloorImageRecord 锚点/缺失/漫画字段（全部带默认值）及 ImageGenFacade 默认接口方法，经 ImageGenModelsBatch10Test 验证。"
+    },
+    "core-llm-clients": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): OkHttpImageGenClient 支持 A1111/Forge /sdapi/v1/txt2img、Basic Auth、JSON payload + 严格 Base64 PNG 解码、双层 32 MiB 防 OOM、429/IO 重试与取消；buildMossPrompt 容错 bbox 并支持面板权重。MockWebServer 测试 OkHttpImageGenClientTest + OkHttpImageGenWebUiTest 全部通过。"
+    },
+    "core-storage-media-imagegen": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): JvmImageGenRepository 自定义 JSON 编解码向后兼容持久化 webUi、includeMemorySummaryInPrompt、anchorExcerpt/anchorOffset/missingMedia/comicLayout；经 :core-storage:test --tests 'com.stmini.core.storage.image.*' 验证。"
+    },
+    "app-shell-labels": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): StminiLabels 与 SettingsScreen 的表达式 when 补充 ImageBackendKind.WEBUI 穷尽分支；经 :app:compileDebugKotlin 与 :app:testDebugUnitTest (143/143) 验证。"
+    },
+    "app-feature-chat-chat-image-components": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): ChatImageComponents 与 BaiBaiCenterSection 新增缺失图片提示与一键重绘、MOSS 分镜/片段锚点入口、智绘姬导入对话框；编译与 :app:testDebugUnitTest 通过。"
+    },
+    "app-feature-chat-baibai-focused-dialogs": {
+      "status": "probed",
+      "note": "Batch 10 (P3-01): 新建解耦 BaiBaiImageFocusedDialogs.kt（FocusedExcerptImageDialog、MossComicEditorCard/PreviewGrid、BaiBaiImageHost 一键挂载）；经 :app:compileDebugKotlin 验证。"
     }
   },
   "checks": [
@@ -714,7 +750,45 @@
       "name": "batch9-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 9 (P2-06 + P2-07a + P2-07b) coordinator final verification after merging all 3 parallel workers and wiring ExpressionSpriteStore/AndroidBgmAmbientPlayer/TavernAudioHostPort/slash audio/ConnectionProfileService/DataBankService/ChatFacadeImpl dataBankInjectionHook/ChatScreen sprite & audio overlays/Data Maid reference protection: 867/867 unit tests passed (core-model 30, core-storage 123, core-llm 89, core-engine 381, core-runtime 103, app 141), :app:assembleDebug passed (20.53 MB, 0 new deps), topology coverage 283/283 (0 gaps). P2 100% closed (8/8)."
+    },
+    {
+      "name": "batch10-core-model-llm",
+      "status": "passed",
+      "note": "gradlew :core-model:test :core-llm:test --no-daemon (94 core-llm + model tests, 0 failures; MockWebServer WebUI txt2img/BasicAuth/32MiB/retry/cancel)"
+    },
+    {
+      "name": "batch10-core-engine-image-icu",
+      "status": "passed",
+      "note": "gradlew :core-engine:test --tests 'com.stmini.core.engine.image.*' --tests 'com.stmini.core.engine.regex.AndroidIcuRegexGuardTest' --no-daemon (15/15 passed, includes BaiBaiImageBatch10Test)"
+    },
+    {
+      "name": "batch10-storage-image",
+      "status": "passed",
+      "note": "gradlew :core-storage:test --tests 'com.stmini.core.storage.image.*' --no-daemon (BUILD SUCCESSFUL)"
+    },
+    {
+      "name": "batch10-app-compile-unit-js",
+      "status": "passed",
+      "note": "gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon (143/143 passed; Node --check + vm sandbox verified globalThis.STBaiBaiImage)"
+    },
+    {
+      "name": "batch10-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files=285 owned_files=285 unowned_files=0 gaps=[]"
     }
   ],
-  "passes": {}
+  "passes": {
+    "app/src/main/kotlin/com/stmini/app/ui/StminiLabels.kt": {
+      "kind": "unowned_file",
+      "note": "仅为新增的 ImageBackendKind.WEBUI 在表达式 when 中补 1 行穷尽分支（Kotlin 2.x 必须），否则 :app 无法编译；已同步写入 labelZh 标签 WebUI (A1111/Forge)。"
+    },
+    "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsScreen.kt": {
+      "kind": "unowned_file",
+      "note": "仅为新增的 ImageBackendKind.WEBUI 在 imageSummary 的表达式 when 中补 3 行穷尽分支，保证设置首页摘要展示 WebUI 地址并正常编译。"
+    },
+    "core-storage/src/main/kotlin/com/stmini/core/storage/image/JvmImageGenRepository.kt": {
+      "kind": "unowned_file",
+      "note": "ImageGenConfig.webUi / includeMemorySummaryInPrompt 与 FloorImageRecord.anchor* / missingMedia / comicLayout 均在 :core-storage 手动 JSON 编解码器中落盘，补充向后兼容字段编解码防止重启丢配置与锚点（数据无丢失不变量）。"
+    }
+  }
 }

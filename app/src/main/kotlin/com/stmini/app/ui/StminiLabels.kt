@@ -46,6 +46,7 @@ internal fun AutoSpeakMode.labelZh(): String = when (this) {
 internal fun ImageBackendKind.labelZh(): String = when (this) {
     ImageBackendKind.NAI -> "NovelAI"
     ImageBackendKind.COMFYUI -> "ComfyUI"
+    ImageBackendKind.WEBUI -> "WebUI (A1111/Forge)"
 }
 
 internal fun ComfyPresetKind.labelZh(): String = when (this) {

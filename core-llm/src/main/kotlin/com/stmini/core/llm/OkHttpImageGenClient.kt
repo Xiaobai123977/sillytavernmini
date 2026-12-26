@@ -33,6 +33,7 @@ class OkHttpImageGenClient(
     override suspend fun generate(request: ImageGenRequest): DomainResult<GeneratedImage> = when (request.config.backend) {
         ImageBackendKind.NAI -> generateNai(request)
         ImageBackendKind.COMFYUI -> generateComfy(request)
+        ImageBackendKind.WEBUI -> generateWebUi(request)
     }
 
     private suspend fun generateNai(r: ImageGenRequest): DomainResult<GeneratedImage> {
@@ -220,6 +221,93 @@ class OkHttpImageGenClient(
         return executeText(request)
     }
     private suspend fun getText(url: String): DomainResult<String> = executeText(Request.Builder().url(url).get().build())
+
+    private suspend fun generateWebUi(r: ImageGenRequest): DomainResult<GeneratedImage> {
+        val webUi = r.config.webUi
+        val base = webUi.baseUrl.trim().trimEnd('/').removeSuffix("/sdapi/v1/txt2img").removeSuffix("/sdapi/v1")
+        if (base.isBlank()) return fail("WebUI base URL is blank")
+        val gate = gates.computeIfAbsent("webui:$base") { Semaphore(1) }
+        gate.acquireCancellable()
+        try {
+            val secret = webUi.basicAuthSecretRef?.takeIf(String::isNotBlank)?.let { ref ->
+                runCatching { secrets.get(ref)?.unsafeReveal() }.getOrNull()
+            }.orEmpty()
+            val authHeader = if (webUi.basicAuthUser.isNotBlank() || secret.isNotBlank()) {
+                Credentials.basic(webUi.basicAuthUser, secret)
+            } else null
+            var (width, height) = webUi.width.coerceIn(64, 4096) to webUi.height.coerceIn(64, 4096)
+            if (r.orientation == ImageOrientation.LANDSCAPE && width < height) { val t = width; width = height; height = t }
+            if (r.orientation == ImageOrientation.PORTRAIT && width > height) { val t = width; width = height; height = t }
+            val prompt = listOf(r.prompt, r.nl.takeIf(String::isNotBlank))
+                .filterNotNull().filter(String::isNotBlank).joinToString(", ")
+            val negative = listOf(r.negative, webUi.negativePrompt)
+                .filter(String::isNotBlank).distinct().joinToString(", ")
+            val payload = buildJsonObject {
+                put("prompt", prompt)
+                put("negative_prompt", negative)
+                put("steps", webUi.steps.coerceIn(1, 150))
+                put("cfg_scale", webUi.cfgScale)
+                put("sampler_name", webUi.samplerName.ifBlank { "Euler a" })
+                put("scheduler", webUi.scheduler.ifBlank { "Automatic" })
+                put("width", width)
+                put("height", height)
+                put("seed", r.seed)
+                put("batch_size", 1)
+                put("n_iter", 1)
+                put("enable_hr", webUi.enableHr)
+                if (webUi.enableHr) {
+                    put("hr_scale", webUi.hrScale)
+                    put("hr_upscaler", webUi.hrUpscaler.ifBlank { "Latent" })
+                    put("denoising_strength", webUi.denoisingStrength.coerceIn(0.0, 1.0))
+                }
+                if (webUi.checkpoint.isNotBlank()) {
+                    put("override_settings", buildJsonObject { put("sd_model_checkpoint", webUi.checkpoint.trim()) })
+                }
+            }.toString()
+            for (attempt in 0 until MAX_ATTEMPTS) {
+                try {
+                    val reqBuilder = Request.Builder().url("$base/sdapi/v1/txt2img").post(payload.toRequestBody(JSON))
+                    if (authHeader != null) reqBuilder.header("Authorization", authHeader)
+                    executeCancellable(reqBuilder.build()).use { response ->
+                        if (!response.isSuccessful) {
+                            val message = "WebUI HTTP ${response.code}: ${readError(response.body?.byteStream())}"
+                            if (response.code != 429 || attempt == MAX_ATTEMPTS - 1) return fail(message, response.code)
+                            delay(retryDelay(response.header("Retry-After"), attempt))
+                            return@use
+                        }
+                        val bodyBytes = readLimited(response.body?.byteStream() ?: throw IOException("Empty WebUI response"), MAX_WEBUI_JSON_BYTES)
+                        return parseWebUiResponse(bodyBytes)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (io: IOException) {
+                    if (attempt == MAX_ATTEMPTS - 1) return fail(io.message ?: "WebUI network failure")
+                    delay(500L shl attempt)
+                }
+            }
+            return fail("WebUI request failed")
+        } finally { gate.release() }
+    }
+
+    private fun parseWebUiResponse(bytes: ByteArray): DomainResult<GeneratedImage> = try {
+        val root = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
+        val first = (root["images"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+            ?: return fail("WebUI response contains no images")
+        val b64 = first.substringAfter("base64,", first)
+            .filter { !it.isWhitespace() }
+        val maxB64Chars = ((MAX_IMAGE.toLong() + 2L) / 3L) * 4L + 16L
+        if (b64.length > maxB64Chars) return fail("WebUI image exceeds 32 MiB")
+        val rawBytes = readLimited(java.util.Base64.getDecoder().decode(b64).inputStream(), MAX_IMAGE)
+        if (rawBytes.isEmpty()) return fail("WebUI returned an empty image")
+        val seed = (root["info"]?.jsonPrimitive?.contentOrNull)?.let { info ->
+            runCatching { Json.parseToJsonElement(info).jsonObject["seed"]?.jsonPrimitive?.longOrNull }.getOrNull()
+        }
+        DomainResult.Ok(GeneratedImage(rawBytes, "image/png", seed))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        fail("Invalid WebUI image response: ${error.message ?: "decode error"}")
+    }
+
     private suspend fun getImage(url: String): DomainResult<GeneratedImage> = try {
         executeCancellable(Request.Builder().url(url).get().build()).use { response ->
             if (!response.isSuccessful) fail("ComfyUI HTTP ${response.code}: ${readError(response.body?.byteStream())}", response.code)
@@ -358,15 +446,21 @@ class OkHttpImageGenClient(
     fun buildMossPrompt(layout: ComicLayout, width: Int, height: Int, prefix: String = ""): String {
         val caption = listOf(prefix.trim(), layout.summary.trim()).filter(String::isNotEmpty).joinToString(", ")
         if (layout.items.isEmpty()) return caption
+        val cols = if (layout.cols > 0) layout.cols.coerceIn(1, 8) else 2
+        val rows = if (layout.rows > 0) layout.rows.coerceIn(1, 8) else ((layout.items.size + cols - 1) / cols).coerceAtLeast(1)
         val items = buildJsonArray {
-            layout.items.forEach { item ->
-                val box = item.bbox
-                require(box.size == 4) { "Comic bbox must contain y0,x0,y1,x1" }
+            layout.items.forEachIndexed { index, item ->
+                val box = if (item.bbox.size == 4) item.bbox else listOf(
+                    (index / cols) * 1000 / rows, (index % cols) * 1000 / cols,
+                    (index / cols + 1) * 1000 / rows, (index % cols + 1) * 1000 / cols,
+                )
                 val y0 = minOf(box[0], box[2]); val y1 = maxOf(box[0], box[2])
                 val x0 = minOf(box[1], box[3]); val x1 = maxOf(box[1], box[3])
                 val halfH = height / 2; val halfW = width / 2
                 add(buildJsonObject {
-                    put("label", item.label); put("caption", item.caption)
+                    put("label", item.label.ifBlank { "panel" }); put("caption", item.caption.ifBlank { item.prompt })
+                    if (item.prompt.isNotBlank() && item.caption.isNotBlank()) put("prompt", item.prompt)
+                    if (item.weight != 1.0) put("weight", item.weight)
                     if (item.label == "text") put("text", item.text)
                     put("bbox", buildJsonArray { add(kotlin.math.floor(y0 * height / 1000.0).toInt() - halfH); add(kotlin.math.floor(x0 * width / 1000.0).toInt() - halfW); add(kotlin.math.ceil(y1 * height / 1000.0).toInt() - halfH); add(kotlin.math.ceil(x1 * width / 1000.0).toInt() - halfW) })
                 })
@@ -397,9 +491,9 @@ class OkHttpImageGenClient(
         while (out.size() < 4096) { val n = stream.read(buffer, 0, minOf(buffer.size, 4096 - out.size())); if (n < 0) break; out.write(buffer, 0, n) }
         out.toString(Charsets.UTF_8.name()).take(500)
     }.orEmpty()
-    private fun readLimited(input: java.io.InputStream): ByteArray = input.use { stream ->
+    private fun readLimited(input: java.io.InputStream, maxBytes: Int = MAX_IMAGE): ByteArray = input.use { stream ->
         val out = ByteArrayOutputStream(); val buffer = ByteArray(8192)
-        while (true) { val n = stream.read(buffer); if (n < 0) break; if (out.size() + n > MAX_IMAGE) throw IOException("Image response exceeds 32 MiB"); out.write(buffer, 0, n) }
+        while (true) { val n = stream.read(buffer); if (n < 0) break; if (out.size() + n > maxBytes) throw IOException("Image response exceeds size limit"); out.write(buffer, 0, n) }
         out.toByteArray()
     }
     private fun unzipFirst(zip: ByteArray): GeneratedImage = ZipInputStream(zip.inputStream()).use { input ->
@@ -416,5 +510,5 @@ class OkHttpImageGenClient(
     }
     private fun fail(message: String, status: Int? = null) = DomainResult.Err(DomainError.LlmFailure(LlmErrorCode.PROVIDER_ERROR, status, false, false, message))
 
-    companion object { const val MAX_IMAGE = 32 * 1024 * 1024; private const val MAX_ATTEMPTS = 3; private val JSON = "application/json".toMediaType() }
+    companion object { const val MAX_IMAGE = 32 * 1024 * 1024; private val MAX_WEBUI_JSON_BYTES = MAX_IMAGE + MAX_IMAGE / 2; private const val MAX_ATTEMPTS = 3; private val JSON = "application/json".toMediaType() }
 }

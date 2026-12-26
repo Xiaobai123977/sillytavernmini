@@ -1003,6 +1003,42 @@ object WebViewBootstrapBuilder {
               window.z = {any:zSchema, unknown:zSchema, string:zSchema, number:zSchema, boolean:zSchema, object:zSchema, array:zSchema, record:zSchema, enum:zSchema, union:zSchema, literal:zSchema};
             }
             window.SillyTavern = {getContext:getSillyTavernContext, eventSource: {on: eventOn, once: eventOnce, emit: eventEmit, removeListener: eventRemoveListener, clearAll: eventClearAll}, event_types: api.tavern_events};
+            const externalBridge = (typeof window !== "undefined" && window.__stminiBridge && typeof window.__stminiBridge === "object") ? window.__stminiBridge : null;
+            const hasDirectHostPort = !!(typeof window !== "undefined" && (window.__STMINI_INIT__ || typeof window.parent !== "undefined" && window.parent !== window));
+            const baibaiBridge = externalBridge || {
+              request: (method, params) => request(method, params || {}),
+            };
+            const callBaibaiBridge = (method, payload) => new Promise((resolve, reject) => {
+              try {
+                if (baibaiBridge === externalBridge && typeof baibaiBridge.request === "function") {
+                  Promise.resolve(baibaiBridge.request(method, payload || {})).then(resolve, reject);
+                } else if (baibaiBridge === externalBridge && typeof baibaiBridge.postMessage === "function") {
+                  Promise.resolve(baibaiBridge.postMessage({type: "stmini:baibai-image", method: method, params: payload || {}})).then(resolve, reject);
+                } else if (baibaiBridge === externalBridge) {
+                  reject(Object.assign(new Error("STBaiBaiImage bridge does not expose request/postMessage"), {code: "STBAIBAI_UNAVAILABLE"}));
+                } else {
+                  Promise.resolve(request(method, payload || {})).then(resolve, reject);
+                }
+              } catch (error) { reject(error); }
+            });
+            const requireBaibaiHost = (method, payload) => {
+              if (!externalBridge && !hasDirectHostPort) {
+                return Promise.reject(Object.assign(new Error("STBaiBaiImage host bridge is unavailable"), {code: "STBAIBAI_UNAVAILABLE"}));
+              }
+              return callBaibaiBridge(method, payload);
+            };
+            globalThis.STBaiBaiImage = {
+              version: "1.0.0",
+              isAvailable: () => !!(externalBridge || hasDirectHostPort),
+              planFloor: (options) => requireBaibaiHost("baibai.image.planFloor", options || {}),
+              planFocusedExcerpt: (options) => requireBaibaiHost("baibai.image.planFocusedExcerpt", options || {}),
+              generateImage: (options) => requireBaibaiHost("baibai.image.generateImage", options || {}),
+              listFloorImages: (chatId, messageId) => {
+                const opts = (chatId && typeof chatId === "object") ? chatId : {chatId: chatId, messageId: messageId};
+                return requireBaibaiHost("baibai.image.listFloorImages", opts);
+              },
+              getAppearance: (name) => requireBaibaiHost("baibai.image.getAppearance", {name: String(name == null ? "" : name)}),
+            };
             window.XiaobaiX = {call:(method, params, eventId) => request(method, {...params, eventId})};
           }
     """

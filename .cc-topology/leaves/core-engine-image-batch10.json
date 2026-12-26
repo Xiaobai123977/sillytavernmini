@@ -1,0 +1,39 @@
+{
+  "parent": "core-engine-image-group",
+  "nodes": [
+    {
+      "id": "core-engine-image-group-baibai-parity-helpers",
+      "name": "BaiBai Image Parity Helpers",
+      "kind": "component",
+      "summary": "百百图（ST-BaiBai-Image）对齐工具：片段锚点三层重定位、MOSS 分镜网格规范化与智绘姬 JSON 只读解析。",
+      "description": "BaiBaiImageParityHelpers.relocateAnchors 按精确子串（优先原偏移）→ KMP 非空白字符归一匹配 → 滑窗 token 重叠兜底三层确定性算法迁移锚点偏移；buildMossGridLayout 与 normalizeComicLayout 生成/规范化带 rows、cols、bbox(yxyx 0-1000)、prompt、caption、weight 的 MOSS 漫画网格，并负责 parseComicLayout 的宽容协议解析；importZhihuijiJson 以纯函数只读解析常见智绘姬 JSON 中的角色外貌、画师串预设与正负面词模板，不修改已有用户数据。",
+      "constraints": [
+        "纯 JVM object，无 Android 与 File 依赖，仅使用 ICU4C 安全正则",
+        "relocateAnchors 对空文本、短文本、空锚点安全返回，绝不抛异常",
+        "MOSS bbox 规范化为 0..1000 且缺失时按行列自动计算，避免 buildMossPrompt 崩溃",
+        "importZhihuijiJson 不修改任何输入对象或外部可变状态"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/image/BaiBaiImageParityHelpers.kt",
+          "symbols": [
+            "BaiBaiImageParityHelpers",
+            "BaiBaiImageParityHelpers.relocateAnchors",
+            "BaiBaiImageParityHelpers.buildMossGridLayout",
+            "BaiBaiImageParityHelpers.normalizeComicLayout",
+            "BaiBaiImageParityHelpers.parseComicLayout",
+            "BaiBaiImageParityHelpers.importZhihuijiJson"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-image-group-baibai-parity-helpers",
+      "to": "core-model-llm",
+      "label": "FloorImageRecord/ComicItem/ComicLayout/CharAppearanceEntry/ArtistPreset/ZhihuijiImportResult 模型",
+      "direction": "oneway"
+    }
+  ]
+}
