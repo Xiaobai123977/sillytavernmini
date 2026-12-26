@@ -1,5 +1,66 @@
 {
-  "nodes": {},
-  "checks": [],
+  "nodes": {
+    "core-engine-prompt-macro": {
+      "status": "probed",
+      "note": "Batch 1 (P0-02): Macro System 2.0 10-file modular engine verified via MacroEngineTest (5/5) + MacroSystem2Test (12/12) + AndroidIcuRegexGuardTest."
+    },
+    "core-engine-text-worldinfo-decorator-parser": {
+      "status": "probed",
+      "note": "Batch 1 (P0-05a): CCv3 @@ decorators & @@@ fallback chains verified via WorldInfoDecoratorParserTest (6/6)."
+    },
+    "core-engine-text-worldinfo-parser": {
+      "status": "probed",
+      "note": "Batch 1 (P0-05a): CCv3 lorebook_v3 / use_regex / raw-preserving decorator strip verified via WorldInfoDecoratorParserTest + WorldInfoParityTest."
+    },
+    "core-engine-text-worldinfo-buffer": {
+      "status": "probed",
+      "note": "Batch 1 (P0-05a): matchingKeys & empty-regex edge fix verified via WorldInfoEngineTest (20/20) + WorldInfoParityTest (9/9)."
+    },
+    "core-engine-text-worldinfo-engine": {
+      "status": "probed",
+      "note": "Batch 1 (P0-05a): 4-state activation machine, minActivations, useGroupScoring, timedEffects rollback/recompute & Activation Trace verified via WorldInfoEngineTest (20/20) + WorldInfoParityTest (9/9)."
+    },
+    "app-webview-smart-theme": {
+      "status": "probed",
+      "note": "Batch 1 (P0-11a): --SmartTheme* palette mapping & contrast math verified via SmartThemeCssTokensTest (4/4)."
+    },
+    "app-webview-third-party-preloads": {
+      "status": "probed",
+      "note": "Batch 1 (P1-02a): Offline globalThis.YAML, globalThis.z (Zod), enhanced $/jQuery verified via Node v24 vm sandbox + WebViewRuntimeFoundationTest (4/4)."
+    },
+    "app-webview-runtime-helpers": {
+      "status": "probed",
+      "note": "Batch 1 (P0-11a): Viewport adapter, cleanup protector, console/error forwarding verified via Node v24 vm sandbox + WebViewRuntimeFoundationTest (4/4)."
+    },
+    "app-webview-console-log-buffer": {
+      "status": "probed",
+      "note": "Batch 1 (P0-11a): Bounded 500-entry ring buffer with frame/floor/chat cleanup verified via WebViewConsoleLogBufferTest (5/5)."
+    },
+    "app-webview-bootstrap-builder": {
+      "status": "probed",
+      "note": "Batch 1 (P0-11a+P1-02a): cardHtml & host bootstrap verified via :app:testDebugUnitTest (55/55) + Node v24 syntax/runtime checks."
+    },
+    "app-webview-host": {
+      "status": "probed",
+      "note": "Batch 1 (P0-11a): Dynamic theme broadcast & stmini:console host capture verified via :app:testDebugUnitTest + :app:assembleDebug."
+    }
+  },
+  "checks": [
+    {
+      "name": "gradle-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 1 full verification: :core-model:test, :core-storage:test, :core-llm:test, :core-engine:test (186/186), :core-runtime:test, :app:testDebugUnitTest (55/55), :app:assembleDebug all passed (BUILD SUCCESSFUL)."
+    },
+    {
+      "name": "topology-coverage",
+      "status": "passed",
+      "note": "topology(mode=coverage): 209/209 owned_files, 0 unowned_files, 0 gaps."
+    },
+    {
+      "name": "node-v24-webview-js-sandbox",
+      "status": "passed",
+      "note": "Verified syntax & runtime behavior of YAML, Zod, jQuery, CardHelpers, HostBootstrap, CardBootstrap in isolated Node v24 vm sandbox."
+    }
+  ],
   "passes": {}
 }

@@ -44,7 +44,7 @@ object WebViewBootstrapBuilder {
               const message = event.data;
               if (!entry.binding) return;
               try {
-                if (message?.kind !== 'request' && message?.kind !== 'stmini:height') throw new TypeError('Invalid card message');
+                if (message?.kind !== 'request' && message?.kind !== 'stmini:height' && message?.kind !== 'stmini:console') throw new TypeError('Invalid card message');
                 if (message?.kind === 'stmini:height') {
                   const h = Math.max(80, Number(message.request?.height) || 80);
                   entry.frame.style.height = h + 'px';
@@ -79,6 +79,7 @@ object WebViewBootstrapBuilder {
               if (!live(frameId, entry) || entry.loaded) return;
               entry.loaded = true;
               activate(frameId, entry);
+              try { entry.contentWindow.postMessage({type:'TH_UPDATE_VIEWPORT_HEIGHT', height:window.innerHeight, width:window.innerWidth}, HOST_ORIGIN); } catch (_) {}
             });
             frame.src = url.href;
             root.appendChild(frame);
@@ -143,6 +144,13 @@ object WebViewBootstrapBuilder {
                     entry.channel.postMessage({kind:'event', eventId, sequence:message.sequence, name:message.name, payload:message.payload});
                   }
                   break;
+                case 'theme':
+                  for (const [liveFrameId, liveEntry] of frames) {
+                    if (live(liveFrameId, liveEntry) && liveEntry.channel) {
+                      liveEntry.channel.postMessage({kind:'theme', theme:message.theme});
+                    }
+                  }
+                  break;
                 case 'response':
                   if (message.documentId == null) hosts.receive(message.response);
                   else if (entry && live(frameId, entry) && entry.documentId === message.documentId) entry.channel.postMessage(message.response);
@@ -164,13 +172,23 @@ object WebViewBootstrapBuilder {
             }
             });
           window.postMessage('stmini:host-origin', HOST_ORIGIN);
+          ${WebViewRuntimeHelpers.buildHostViewportScript()}
           installApi(hosts);
           $clientApi
         })();
     """.trimIndent()
 
-    internal fun cardHtml(frameId: String, documentId: String, html: String, scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())): String = """
-        <!doctype html><meta charset="utf-8"><script>
+    internal fun cardHtml(
+        frameId: String,
+        documentId: String,
+        html: String,
+        scripts: List<String> = emptyList(),
+        initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+        themeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
+    ): String = """
+        <!doctype html><meta charset="utf-8">${WebViewRuntimeHelpers.VIEWPORT_META_TAG}
+        ${themeTokens.toStyleTag()}
+        <script>
         (() => {
           'use strict';
           document.currentScript.remove();
@@ -186,6 +204,8 @@ object WebViewBootstrapBuilder {
           let heightDirty = false;
           let settleTimer;
           const queuedRequests = [];
+          const queuedLogs = [];
+          const MAX_QUEUED_LOGS = 64;
           // Capture the DOM methods before card code runs. The public API never exposes the port.
           const call = Function.prototype.call.bind(Function.prototype.call);
           const listen = EventTarget.prototype.addEventListener;
@@ -199,11 +219,21 @@ object WebViewBootstrapBuilder {
           const eventData = readEvent('data');
           const eventPorts = readEvent('ports');
           const parentWindow = window.parent;
+          const nativeSetTimeout = window.setTimeout.bind(window);
+          const nativeClearTimeout = window.clearTimeout.bind(window);
           const nativeReplaceChild = Node.prototype.replaceChild;
           Node.prototype.replaceChild = function(next, previous) {
             if (next && previous && next.tagName === 'SCRIPT' && previous.tagName === 'SCRIPT' &&
                 next.type === 'module' && !next.textContent && previous.src) next.src = previous.src;
             return nativeReplaceChild.call(this, next, previous);
+          };
+          const emitConsole = entry => {
+            if (!binding || !port) {
+              if (queuedLogs.length >= MAX_QUEUED_LOGS) queuedLogs.shift();
+              queuedLogs.push(entry);
+              return;
+            }
+            try { call(postPort, port, {kind:'stmini:console', request:entry}); } catch (_) {}
           };
           const client = createClient(request => {
             if (!binding) { if (queuedRequests.length < 64) queuedRequests.push(request); else throw new Error('Bridge queue is full'); return; }
@@ -226,8 +256,8 @@ object WebViewBootstrapBuilder {
             call(postPort, port, {kind:'stmini:height', request:{height, sequence:++sequence, contentRevision}});
           };
           const scheduleSettle = () => {
-            if (settleTimer !== undefined) clearTimeout(settleTimer);
-            settleTimer = setTimeout(() => {
+            if (settleTimer !== undefined) nativeClearTimeout(settleTimer);
+            settleTimer = nativeSetTimeout(() => {
               settleTimer = undefined;
               emitHeight();
             }, 140);
@@ -239,7 +269,7 @@ object WebViewBootstrapBuilder {
               return;
             }
             heightDirty = false;
-            heightTimer = setTimeout(() => {
+            heightTimer = nativeSetTimeout(() => {
               heightTimer = undefined;
               emitHeight();
               if (heightDirty) {
@@ -264,36 +294,45 @@ object WebViewBootstrapBuilder {
               if (!binding && message?.kind === 'binding' && message.auth?.frameId === frameId) {
                 binding = message.auth;
                 report();
+                while (queuedLogs.length) {
+                  try { call(postPort, port, {kind:'stmini:console', request:queuedLogs.shift()}); } catch (_) { break; }
+                }
                 while (queuedRequests.length) call(postPort, port, {kind:'request', request:queuedRequests.shift()});
                 window.dispatchEvent(new Event('stmini:ready'));
               } else if (message?.kind === 'init') {
                 window.__STMINI_INIT__ = message.context || {};
                 window.dispatchEvent(new CustomEvent('stmini:init', {detail:window.__STMINI_INIT__}));
+              } else if (message?.kind === 'theme') {
+                applySmartThemeUpdate(message.theme);
+                window.dispatchEvent(new CustomEvent('stmini:theme', {detail:message.theme}));
               } else if (binding) client.receive(message);
             });
             call(startPort, port);
           }
           window.addEventListener('message', acceptInit, true);
+          ${WebViewThirdPartyPreloads.buildAllPreloadsScript()}
           installApi(client);
-          new MutationObserver(() => { ++contentRevision; report(); }).observe(document.documentElement,
-            {subtree:true, childList:true, attributes:true, characterData:true});
+          const mo = new MutationObserver(() => { ++contentRevision; report(); });
+          mo.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
           const ro = new ResizeObserver(report);
           ro.observe(document.documentElement);
           window.addEventListener('DOMContentLoaded', () => { if (document.body) ro.observe(document.body); report(); });
           if (document.fonts && document.fonts.ready) { document.fonts.ready.then(report).catch(() => {}); }
           window.addEventListener('load', () => { if (document.body) ro.observe(document.body); report(); });
           window.addEventListener('pagehide', () => {
-            if (heightTimer !== undefined) clearTimeout(heightTimer);
-            if (settleTimer !== undefined) clearTimeout(settleTimer);
+            if (heightTimer !== undefined) nativeClearTimeout(heightTimer);
+            if (settleTimer !== undefined) nativeClearTimeout(settleTimer);
+            try { mo.disconnect(); } catch (_) {}
+            try { ro.disconnect(); } catch (_) {}
             if (port) call(closePort, port);
           }, {once:true});
+          ${WebViewRuntimeHelpers.buildCardHelpersScript()}
+          installRuntimeHelpers(frameId, emitConsole);
           window.parent.postMessage({type:'stmini:ready', frameId, documentId}, HOST_ORIGIN);
           $clientApi
         })();
         </script>
         <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/zod@3.22.4/lib/index.umd.min.js"></script>
-        <script>if (window.Zod && window.Zod.z) window.z = window.Zod.z; window.zod = window.z; if (window.z && window.z.object) { const _zo = window.z.object.bind(window.z); window.z.object = (...a) => { const o = _zo(...a); if (!o.loose) o.loose = () => o; return o; }; }</script>
         $html
         ${scripts.filter(String::isNotBlank).joinToString("\n") { script ->
             val type = if (script.trimStart().startsWith("import ") || script.contains("\nimport ")) " type=\"module\"" else ""
@@ -460,6 +499,7 @@ object WebViewBootstrapBuilder {
             const eventOnce = (name, fn) => { const off = eventOn(name, (...args) => { off(); fn(...args); }); return off; };
             const eventEmit = (name, payload) => { (eventListeners.get(name) || []).forEach(fn => { try { fn(payload); } catch (e) { console.error(e); } }); window.dispatchEvent(new CustomEvent(name, {detail:payload})); };
             const eventRemoveListener = (name, fn) => eventListeners.get(name)?.delete(fn);
+            const eventClearAll = () => eventListeners.clear();
             window.addEventListener('xiaobai:event', e => { const d = e.detail || {}; eventEmit(d.name, d.payload); });
 
             const generate = options => {
@@ -527,35 +567,38 @@ object WebViewBootstrapBuilder {
             window.eventOnce = eventOnce;
             window.eventEmit = eventEmit;
             window.eventRemoveListener = eventRemoveListener;
-            window.tavern_events = {on:eventOn, once:eventOnce, emit:eventEmit, removeListener:eventRemoveListener};
+            window.eventClearAll = eventClearAll;
+            window.tavern_events = {on:eventOn, once:eventOnce, emit:eventEmit, removeListener:eventRemoveListener, clearAll:eventClearAll};
             window.iframe_events = window.tavern_events;
             window.Mvu = {emit:(method, params) => request('tavern.mvu.' + method, params)};
-            const jq = selector => {
-              const nodes = typeof selector === 'string' ? Array.from(document.querySelectorAll(selector)) : [selector].filter(Boolean);
-              return {length:nodes.length, 0:nodes[0], load(url, cb) {
-                return fetch(url).then(r => r.text()).then(async text => {
-                  for (const node of nodes) {
-                    node.innerHTML = text;
-                    if (!window.Vue) {
-                      try { const vueCode = await fetch('https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js').then(r => r.text()); (0,eval)(vueCode); }
-                      catch (e) { console.error('Vue preload failed', e); }
+            if (!window.$) {
+              const jq = selector => {
+                const nodes = typeof selector === 'string' ? Array.from(document.querySelectorAll(selector)) : [selector].filter(Boolean);
+                return {length:nodes.length, 0:nodes[0], load(url, cb) {
+                  return fetch(url).then(r => r.text()).then(async text => {
+                    for (const node of nodes) {
+                      node.innerHTML = text;
+                      if (!window.Vue) {
+                        try { const vueCode = await fetch('https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js').then(r => r.text()); (0,eval)(vueCode); }
+                        catch (e) { console.error('Vue preload failed', e); }
+                      }
+                      for (const s of Array.from(node.querySelectorAll('script'))) {
+                        if (s.src) { const code = await fetch(s.src).then(r => r.text()); (0,eval)(code); }
+                        else if (s.type === 'module') { await import(URL.createObjectURL(new Blob([s.textContent], {type:'text/javascript'}))); }
+                        else { try { (0,eval)(s.textContent); } catch (e) { console.error(e); } }
+                      }
+                      if (cb) cb.call(node, text, 'success', null);
                     }
-                    for (const s of Array.from(node.querySelectorAll('script'))) {
-                      if (s.src) { const code = await fetch(s.src).then(r => r.text()); (0,eval)(code); }
-                      else if (s.type === 'module') { await import(URL.createObjectURL(new Blob([s.textContent], {type:'text/javascript'}))); }
-                      else { try { (0,eval)(s.textContent); } catch (e) { console.error(e); } }
-                    }
-                    if (cb) cb.call(node, text, 'success', null);
-                  }
-                  return text;
-                });
-              }, html(value) { if (value === undefined) return nodes[0]?.innerHTML; nodes.forEach(n => n.innerHTML = value); return this; },
-              text(value) { if (value === undefined) return nodes[0]?.textContent; nodes.forEach(n => n.textContent = value); return this; },
-              on(name, fn) { nodes.forEach(n => n.addEventListener(name, fn)); return this; },
-              append(value) { nodes.forEach(n => n.insertAdjacentHTML('beforeend', String(value))); return this; }};
-            };
-            jq.get = url => fetch(url).then(r => r.text());
-            window.$ = window.jQuery = jq;
+                    return text;
+                  });
+                }, html(value) { if (value === undefined) return nodes[0]?.innerHTML; nodes.forEach(n => n.innerHTML = value); return this; },
+                text(value) { if (value === undefined) return nodes[0]?.textContent; nodes.forEach(n => n.textContent = value); return this; },
+                on(name, fn) { nodes.forEach(n => n.addEventListener(name, fn)); return this; },
+                append(value) { nodes.forEach(n => n.insertAdjacentHTML('beforeend', String(value))); return this; }};
+              };
+              jq.get = url => fetch(url).then(r => r.text());
+              window.$ = window.jQuery = jq;
+            }
             window._ = window._ || {get:(o,p,d) => String(p).split('.').reduce((v,k) => v == null ? undefined : v[k], o) ?? d,
               set:(o,p,v) => { const a=String(p).split('.'); let x=o; a.slice(0,-1).forEach(k => x=x[k] ||= {}); x[a[a.length-1]]=v; return o; },
               assign:Object.assign, merge:(a,...bs)=>Object.assign(a,...bs), cloneDeep:o=>clone(o), isEmpty:o=>!o || (Array.isArray(o) ? !o.length : !Object.keys(o).length),

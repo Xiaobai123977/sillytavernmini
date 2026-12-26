@@ -6,7 +6,7 @@
       "name": "StminiWebViewHost",
       "kind": "component",
       "summary": "单 Activity 作用域 WebView 宿主：托管可信 shell 页与卡片 iframe，分发桥接请求并管理生命周期。",
-      "description": "StminiWebViewHost 在主线程运行，配置 WebViewClient/WebChromeClient 与 WebSettings 策略，通过 WebMessagePort 与可信 shell 通信；接收 ready/activate/drop/host-request/request/height 消息，注册并激活帧、挂载/退役卡片、转发桥接请求与响应、节流刷新卡片高度，处理渲染进程退出与关闭时 epoch 撤销和 WebView 销毁。",
+      "description": "StminiWebViewHost 在主线程运行，配置 WebViewClient/WebChromeClient 与 WebSettings 策略，通过 WebMessagePort 与可信 shell 通信；接收 ready/activate/drop/host-request/request/height/console 消息，注册并激活帧、挂载/退役卡片、透传并动态更新 SmartTheme 主题变量、收集有界卡片控制台日志、转发桥接请求与响应、节流刷新卡片高度，处理渲染进程退出与关闭时 epoch 撤销和 WebView 销毁。",
       "constraints": [
         "所有生命周期与传输回调必须在主线程（checkMain）",
         "卡片 html 长度 <= 16 MiB、summary <= 4096",
@@ -27,7 +27,7 @@
       "name": "WebViewHostCoordinator",
       "kind": "coordinator",
       "summary": "WebView 宿主代次协调器：管理 attach/detach、重建串行化、渲染请求缓冲与卡片高度状态。",
-      "description": "WebViewHostCoordinator 跟踪当前组合的宿主实例与 generation，提供 attach/detach、submitRenderRequest（未 READY 时暂存）、requestRebuild（Mutex + CompletableDeferred 串行重建并递增 generation）、removeCard 与 onCardHeight，暴露 hostGeneration/status/cardHeightsDp StateFlow，并定义 HostLifecycleState、WebViewHostStatus、WebViewRenderRequest。",
+      "description": "WebViewHostCoordinator 跟踪当前组合的宿主实例与 generation，提供 attach/detach、submitRenderRequest（未 READY 时暂存）、updateThemeTokens、consoleLogBuffer/clearConsoleLogsForFrame/clearConsoleLogsForChat、requestRebuild（Mutex + CompletableDeferred 串行重建并递增 generation）、removeCard 与 onCardHeight，暴露 hostGeneration/status/cardHeightsDp/consoleLogs StateFlow，并定义 HostLifecycleState、WebViewHostStatus、WebViewRenderRequest。",
       "constraints": [
         "同一时间仅允许一个重建进行中，并发调用等待同一 in-flight 结果",
         "generation 不匹配的宿主在 attach 时直接关闭",
@@ -72,7 +72,7 @@
       "name": "WebViewBootstrapBuilder",
       "kind": "component",
       "summary": "生成可信宿主页 bootstrap JS 与卡片 iframe 文档 HTML，隔离宿主与卡片代码。",
-      "description": "WebViewBootstrapBuilder 提供 build() 生成宿主页脚本（创建 MessageChannel、iframe 管理、请求转发、高度同步、tavern_helper/变量 API 兼容层），以及 cardHtml() 生成卡片文档：校验卡片 URL 为 HOST_ORIGIN/card/<documentId>，注入 __STMINI_INIT__ 上下文与启用脚本。",
+      "description": "WebViewBootstrapBuilder 提供 build() 生成宿主页脚本（创建 MessageChannel、iframe 管理、请求/控制台日志转发、高度与视口同步、动态主题广播、tavern_helper/变量 API 兼容层），以及 cardHtml() 生成卡片文档：校验卡片 URL 为 HOST_ORIGIN/card/<documentId>，在 <head> 顶部注入移动视口与 --SmartTheme* 样式变量、离线同步挂载 YAML/Zod/jQuery 预加载脚本、运行期辅助与日志捕获、__STMINI_INIT__ 上下文与启用脚本。",
       "constraints": [
         "卡片代码永不运行在可信 shell 中",
         "卡片 URL 必须匹配 HOST_ORIGIN + /card/<documentId> 且无 query/hash",
@@ -207,6 +207,93 @@
           "path": "app/src/main/kotlin/com/stmini/app/webview/HeightReportTracker.kt",
           "symbols": [
             "HeightReportTracker"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-smart-theme-tokens",
+      "name": "SmartThemeCssTokens",
+      "kind": "component",
+      "summary": "SillyTavern 标准 --SmartTheme* CSS 变量模型、深浅色与字号映射及对比文本色计算。",
+      "description": "SmartThemeCssTokens 将 STmini StminiPalette 与字号偏好映射为 SillyTavern 兼容的 --SmartTheme* CSS 自定义属性与 color-scheme，内置 SmartThemeColorMath（gamma 校正亮度、rgb2gray、对比文本色与 rgb/rgba/hex 解析），提供 toStyleTag()/toRootCss()/toJsonObject() 供卡片首屏注入与动态主题刷新。",
+      "constraints": [
+        "字号夹紧在 10..32px，模糊强度夹紧在 0..64px",
+        "输出 CSS 值剔除 </ 与换行，防止破坏 style 标签"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/SmartThemeCssTokens.kt",
+          "symbols": [
+            "SmartThemeCssTokens",
+            "SmartThemeColorMath",
+            "RgbaColor"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-third-party-preloads",
+      "name": "WebViewThirdPartyPreloads",
+      "kind": "component",
+      "summary": "离线零网络依赖同步挂载的 YAML、Zod（z）与增强版 $/jQuery 卡片预加载脚本生成器。",
+      "description": "WebViewThirdPartyPreloads 生成在任何卡片脚本之前同步执行的纯 JS 预加载模块：globalThis.YAML（parse/stringify/parseDocument，支持块标量、流集合、引号与注释及深度/循环保护）、globalThis.z/zod/Zod（常用类型、coerce 与链式校验/不可变组合 API）及增强版 $/jQuery（DOM 遍历、样式/CSS 变量、事件委托、$.extend/$.ajax/$.get/$.getJSON 及 $(sel).load）。",
+      "constraints": [
+        "完全离线同步挂载，不发起任何外部 CDN 请求",
+        "YAML 解析与序列化限制最大深度并检测循环引用"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewThirdPartyPreloads.kt",
+          "symbols": [
+            "WebViewThirdPartyPreloads",
+            "buildAllPreloadsScript",
+            "buildYamlScript",
+            "buildZodScript",
+            "buildJQueryScript"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-runtime-helpers",
+      "name": "WebViewRuntimeHelpers",
+      "kind": "component",
+      "summary": "卡片移动视口适配、pagehide 清理保护、iframe 控制台/异常捕获与动态主题更新脚本。",
+      "description": "WebViewRuntimeHelpers 提供移动 viewport meta 标签、宿主页视口变更广播脚本及卡片内辅助运行时：维护 --TH-viewport-height/--stmini-viewport-*，在 pagehide 时自动清理卡片注册的定时器/rAF/Observer 与事件监听，并钩住 console.*、window.onerror 与 unhandledrejection 保留原输出同时向宿主转发有界日志。",
+      "constraints": [
+        "控制台捕获必须保留原始 console.* 输出并防止重入死循环",
+        "单条日志消息截断至 4096 字符，追踪句柄集合有界防泄漏"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewRuntimeHelpers.kt",
+          "symbols": [
+            "WebViewRuntimeHelpers",
+            "VIEWPORT_META_TAG",
+            "buildCardHelpersScript",
+            "buildHostViewportScript"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "app-webview-console-log-buffer",
+      "name": "WebViewConsoleLogBuffer",
+      "kind": "service",
+      "summary": "宿主侧有界环形 iframe 控制台日志缓冲区（最多 500 条），支持 StateFlow 与按帧/会话清理。",
+      "description": "WebViewConsoleLogBuffer 以线程安全有界队列保存卡片 iframe 上报的 console.* 与未捕获错误日志（默认最多 500 条、单条消息截断 4096 字符），通过 StateFlow 暴露快照，并提供 entriesForFrame/entriesForChat/clearFrame/clearFloor/clearChat/clearAll 接口。",
+      "constraints": [
+        "默认上限 500 条，超限时 FIFO 淘汰最旧条目防 OOM",
+        "单条消息长度有界截断（默认 4096 字符）"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/webview/WebViewConsoleLogBuffer.kt",
+          "symbols": [
+            "WebViewConsoleLogBuffer",
+            "WebViewConsoleLogEntry",
+            "ConsoleLogLevel"
           ]
         }
       ]
@@ -367,6 +454,48 @@
       "from": "app-webview-coordinator",
       "to": "core-model-assets",
       "label": "WebViewRenderRequest 使用 ChatId/MessageId",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-bootstrap-builder",
+      "to": "app-webview-smart-theme-tokens",
+      "label": "cardHtml 注入 --SmartTheme* CSS 样式块",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-bootstrap-builder",
+      "to": "app-webview-third-party-preloads",
+      "label": "cardHtml 同步注入离线 YAML/Zod/jQuery 预加载脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-bootstrap-builder",
+      "to": "app-webview-runtime-helpers",
+      "label": "注入移动视口、清理保护、日志捕获与主题更新辅助脚本",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-console-log-buffer",
+      "label": "记录校验通过的卡片 iframe 控制台与错误日志",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-host",
+      "to": "app-webview-smart-theme-tokens",
+      "label": "持有并动态推送当前主题变量到卡片 iframe",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-coordinator",
+      "to": "app-webview-console-log-buffer",
+      "label": "汇聚宿主日志快照并提供按帧/会话清理能力",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-webview-coordinator",
+      "to": "app-webview-smart-theme-tokens",
+      "label": "透传并更新卡片主题变量",
       "direction": "oneway"
     }
   ]

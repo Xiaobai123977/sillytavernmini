@@ -49,6 +49,7 @@ import com.stmini.app.theme.StminiThemeTokens
 import kotlin.math.roundToInt
 import com.stmini.app.ui.*
 import com.stmini.app.webview.HostLifecycleState
+import com.stmini.app.webview.SmartThemeCssTokens
 import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.app.webview.WebViewHostStatus
 import com.stmini.app.webview.WebViewRenderRequest
@@ -115,6 +116,11 @@ fun ChatRoomScreen(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val palette = StminiThemeTokens.palette
+    val voiceStyle = StminiThemeTokens.voiceStyle
+    val cardThemeTokens = remember(palette, voiceStyle.fontSize) {
+        val fontSizeSp = voiceStyle.fontSize.value.takeIf { it.isFinite() && it > 0f } ?: 15f
+        SmartThemeCssTokens.fromPalette(palette, fontSizeSp = fontSizeSp)
+    }
     val vm = remember(container) { ChatViewModel(container) }
     val vmState by vm.state.collectAsState()
     val sessions by container.chatFacade.sessions.collectAsState()
@@ -248,6 +254,9 @@ fun ChatRoomScreen(
     DisposableEffect(host, generation) {
         container.webViewHostCoordinator.attach(generation, host)
         onDispose { container.webViewHostCoordinator.detach(generation, host) }
+    }
+    LaunchedEffect(host, cardThemeTokens) {
+        container.webViewHostCoordinator.updateThemeTokens(cardThemeTokens)
     }
     DisposableEffect(container, chatId) {
         onDispose { container.speechFacade.stopChat(chatId) }
@@ -401,6 +410,7 @@ fun ChatRoomScreen(
                 swipeIndex = message.activeSwipeIndex,
                 scripts = cardScripts,
                 initContext = initContext,
+                themeTokens = cardThemeTokens,
             ),
         )
     }

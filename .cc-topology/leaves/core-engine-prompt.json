@@ -81,25 +81,137 @@
     },
     {
       "id": "core-engine-prompt-macro",
-      "name": "Macro Engine",
+      "name": "Macro System 2.0 Engine",
       "kind": "component",
-      "summary": "SillyTavern 旧式 {{macro}} 宏引擎：解析嵌套宏、参数分割、变量读写、随机/确定性选择、掷骰、时间日期与消息引用。",
-      "description": "MacroEngine.evaluate 复制局部/全局变量表，调用 render 递归解析 {{...}}，支持 \\{{ 转义、嵌套括号 findEnd、宏参数分割与 \\:: 转义；resolve 实现 char/user/original/description/personality/scenario/persona/mesExamples、random/pick（基于 chatSeed+rawContent+macroOffset 的稳定 FNV 哈希）、roll（NdM±mod，上限 1000 次）、getvar/setvar/addvar/incvar/decvar 与 global 对应命令、lastmessage/lastusermessage/lastcharmessage/lastmessageid、time/date/weekday/isotime/isodate、newline/trim/reverse；未知宏原样保留；最终移除 {{trim}} 标记。",
+      "summary": "SillyTavern Macro System 2.0 与 CCv3 CBS 完整宏引擎：分层的 Lexer/Parser/AST Walker、MacroFlags、可扩展 MacroRegistry、MacroEnvBuilder 与全量内置宏（core/env/state/chat/time/variable）。",
+      "description": "MacroEngine.evaluate 复制局部/全局变量表，经由 MacroEnvBuilder 构建结构化 MacroEnv，运行核心 pre-processors（{{time_UTC±N}}、旧式 <USER>/<BOT>/<CHAR>/<GROUP>/<CHARIFNOTGROUP> 标记），由 MacroLexer 模态词法分析与 MacroParser 递归下降解析生成 AST/CST，再由 MacroWalker 执行作用域配对、嵌套宏求值、延迟求值块（{{if}}/{{else}} 与注释）、MacroFlags（!/ ?/ ~/ >/ // #）及 .x/$x 变量简写（15 种运算符含懒求值 ||/??/||=/??= 与多级 JSON 路径访问），最后运行 post-processors（{{trim}} 换行裁切与 ELSE_MARKER 清理）。内置注册 core/env/state/chat/time/variable 完整宏集并保留未知宏（含小白X xbgetvar/xbsetvar 边界）与既有 MacroEngine.evaluate/resolve 签名 100% 向后兼容。",
       "constraints": [
-        "MAX_NESTING=64 防止递归爆炸；roll 次数上限 1000",
-        "变量表每次调用复制，不共享可变状态",
-        "pick 使用稳定哈希而非随机源以保证可复现"
+        "MAX_NESTING=64 防止递归与自引用死循环；roll 骰子次数与 space/newline 重复上限 1000；JSON 数组下标写入上限 10000 防 OOM",
+        "变量表每次调用复制，不共享可变状态；未知宏（含 xbgetvar/xbsetvar）原样保留且内部嵌套宏正常展开",
+        "pick 使用基于 chatSeed+rawContent+(macroOffset+globalOffset)+rerollSeed 的稳定 FNV-1a 哈希保证可复现；所有正则字面量严格遵循 Android ICU4C 规范"
       ],
       "code_anchors": [
         {
           "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroEngine.kt",
           "symbols": [
             "MacroEngine",
+            "MacroEngine.evaluate",
+            "MacroEngine.resolve",
+            "MacroEngine.trimScopedContent",
+            "MacroEngine.addPreProcessor",
+            "MacroEngine.addPostProcessor"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroLexer.kt",
+          "symbols": [
+            "MacroLexer",
+            "MacroToken",
+            "MacroTokenType",
+            "MacroLexResult",
+            "MacroLexer.tokenize"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroParser.kt",
+          "symbols": [
+            "MacroParser",
+            "MacroDocument",
+            "MacroNode",
+            "PlaintextNode",
+            "MacroCallNode",
+            "MacroArgumentNode",
+            "VariableExprNode",
+            "ArgSeparatorKind",
+            "ScopedContentRange",
+            "MacroParser.parseDocument"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroWalker.kt",
+          "symbols": [
+            "MacroWalker",
+            "MacroWalker.evaluateDocument",
+            "MacroWalker.evaluateRawContent"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroFlags.kt",
+          "symbols": [
+            "MacroFlags",
+            "MacroFlagType",
+            "MacroFlags.parse"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroEnv.kt",
+          "symbols": [
             "MacroContext",
             "MacroMessage",
             "MacroResult",
-            "MacroEngine.evaluate",
-            "MacroEngine.resolve"
+            "MacroDynamicValue",
+            "MacroEnv",
+            "MacroEnvNames",
+            "MacroEnvCharacter",
+            "MacroEnvSystem",
+            "MacroEnvState",
+            "MacroEnvBuilder",
+            "MacroEnvProviderOrder"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroRegistry.kt",
+          "symbols": [
+            "MacroRegistry",
+            "MacroCategory",
+            "MacroValueType",
+            "MacroAliasDef",
+            "MacroArgDef",
+            "MacroListSpec",
+            "MacroDefinition",
+            "MacroExecutionContext",
+            "MacroRuntimeException"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroDefinitions.kt",
+          "symbols": [
+            "MacroDefinitions",
+            "MacroDefinitions.registerAllBuiltins",
+            "MacroDefinitions.registerCoreMacros",
+            "MacroDefinitions.registerEnvMacros",
+            "MacroDefinitions.registerStateMacros",
+            "MacroDefinitions.registerChatMacros",
+            "MacroDefinitions.registerTimeMacros",
+            "MacroDefinitions.registerVariableMacros"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroVariables.kt",
+          "symbols": [
+            "MacroVariables",
+            "MacroVariables.get",
+            "MacroVariables.set",
+            "MacroVariables.add",
+            "MacroVariables.subtract",
+            "MacroVariables.increment",
+            "MacroVariables.decrement",
+            "MacroVariables.has",
+            "MacroVariables.delete"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroTime.kt",
+          "symbols": [
+            "MacroTime",
+            "MacroTime.formatTime",
+            "MacroTime.formatDate",
+            "MacroTime.formatWeekday",
+            "MacroTime.formatIsoTime",
+            "MacroTime.formatIsoDate",
+            "MacroTime.formatMoment",
+            "MacroTime.idleDuration",
+            "MacroTime.timeDiff"
           ]
         }
       ]

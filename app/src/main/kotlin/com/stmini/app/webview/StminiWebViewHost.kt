@@ -46,6 +46,8 @@ class StminiWebViewHost internal constructor(
     private val onStatus: (Long, String, Long, HostLifecycleState) -> Unit = { _, _, _, _ -> },
     private val onRendererGone: (Long) -> Unit = {},
     private val onCardHeightDp: (Long, String, Int) -> Unit = { _, _, _ -> },
+    val consoleLogs: WebViewConsoleLogBuffer = WebViewConsoleLogBuffer(),
+    initialThemeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
@@ -66,6 +68,8 @@ class StminiWebViewHost internal constructor(
     private val floors = FloorWindowPolicy()
     private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
+    internal var onConsoleLog: ((WebViewConsoleLogEntry) -> Unit)? = null
+    private var currentThemeTokens: SmartThemeCssTokens = initialThemeTokens
     private val pendingHeightFlushes = mutableSetOf<String>()
     private var nativePort: WebMessagePort? = null
     private var hostFrame: NativeFrameSession.Frame? = null
@@ -143,13 +147,26 @@ class StminiWebViewHost internal constructor(
         view.loadUrl(HOST_PAGE)
     }
 
+    fun updateThemeTokens(tokens: SmartThemeCssTokens) {
+        checkMain()
+        currentThemeTokens = tokens
+        if (!closing && hostFrame != null) {
+            send(buildJsonObject {
+                put("kind", "theme")
+                put("theme", tokens.toJsonObject())
+            })
+        }
+    }
+
     fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet(),
                 chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null,
-                scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())) {
+                scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+                themeTokens: SmartThemeCssTokens = currentThemeTokens) {
         checkMain()
         check(!closing)
         require(floorId.isNotBlank() && floorId != "host")
         require(html.length <= 16 * 1024 * 1024 && summary.length <= 4096)
+        currentThemeTokens = themeTokens
         val grants = capabilities.toSet()
         val trustedChatId = chatId ?: currentChatId()
         lifecycle {
@@ -165,7 +182,7 @@ class StminiWebViewHost internal constructor(
             session[id]?.let { session.installDocument(it, documentId) }
             val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId, scripts, initContext)
             resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
-                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext))
+                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext, themeTokens))
             cards[id] = card
             if (hostFrame != null) mount(card)
         }
@@ -255,18 +272,25 @@ class StminiWebViewHost internal constructor(
             }
             "drop" -> lifecycle { val card = cardFor(message) ?: return@lifecycle; floors.remove(card.id.substringAfter(":card:")); retire(card.id.substringAfter(":card:")) }
             "host-request" -> { val frame = hostFrame ?: return invalid("Shell is not registered"); val origin = message.string("sourceOrigin") ?: return invalid("Missing shell origin"); request(frame, null, JsonObject(frame.binding() + ("sourceOrigin" to JsonPrimitive(origin))), message.obj("request")) }
-            "request", "stmini:height" -> {
+            "request", "stmini:height", "stmini:console" -> {
                 val card = cardFor(message) ?: return; val frame = card.frame ?: return invalid("Card is not registered", card)
                 val binding = message.obj("auth") ?: return invalid("Missing card binding", card); val body = message.obj("request")
-                if (message.string("kind") == "request") request(frame, card, binding, body)
-                else {
-                    val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
-                    if (auth == null || body == null) return invalid("Invalid height authorization", card)
-                    val height = session.height(auth, body)
-                    if (height != null) {
-                        applyCardHeight(card, height)
-                    } else {
-                        scheduleHeightFlush(card)
+                when (message.string("kind")) {
+                    "request" -> request(frame, card, binding, body)
+                    "stmini:height" -> {
+                        val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
+                        if (auth == null || body == null) return invalid("Invalid height authorization", card)
+                        val height = session.height(auth, body)
+                        if (height != null) {
+                            applyCardHeight(card, height)
+                        } else {
+                            scheduleHeightFlush(card)
+                        }
+                    }
+                    "stmini:console" -> {
+                        val auth = session.verifiedAuth(frame, binding.string("sourceOrigin").orEmpty(), binding)
+                        if (auth == null || body == null) return
+                        recordConsoleLog(card, frame, body)
                     }
                 }
             }
@@ -279,6 +303,28 @@ class StminiWebViewHost internal constructor(
         scope.launch { val reply = session.request(frame, auth, body)
             if (!closing && session[frame.id] === frame && frame.handle.tokenGeneration == tokenGeneration && (card == null || cards[frame.id] === card)) respond(card, reply) }
     }
+    private fun recordConsoleLog(card: Card, frame: NativeFrameSession.Frame, body: JsonObject) {
+        val level = ConsoleLogLevel.fromWire(body.string("level"))
+        val msg = body.string("message").orEmpty()
+        val source = body.string("source")
+        val line = body.number("line")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
+        val column = body.number("column")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
+        val timestampMs = body.number("timestamp") ?: System.currentTimeMillis()
+        val floorId = card.id.substringAfter(":card:")
+        val entry = consoleLogs.append(
+            frameId = frame.id,
+            floorId = floorId,
+            chatId = frame.registration.chatId ?: card.chatId,
+            level = level,
+            message = msg,
+            source = source,
+            line = line,
+            column = column,
+            timestampMs = timestampMs,
+        )
+        onConsoleLog?.invoke(entry)
+    }
+
     private fun applyCardHeight(card: Card, height: HeightReportTracker.Report) {
         val floorId = card.id.substringAfter(":card:")
         // In Android WebView default viewport scaling (no wide viewport), 1 CSS px maps to 1 dp.

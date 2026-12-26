@@ -28,6 +28,8 @@ data class WebViewRenderRequest(
     val scripts: List<String> = emptyList(),
     /** Lossless initial context snapshot exposed as window.__STMINI_INIT__. */
     val initContext: JsonObject = JsonObject(emptyMap()),
+    /** Standard SillyTavern `--SmartTheme*` CSS tokens injected into card `<head>`. */
+    val themeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
 )
 
 /** Tracks the currently composed host without retaining a host after its screen detaches. */
@@ -46,6 +48,9 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     val status: StateFlow<WebViewHostStatus> = statusMutable.asStateFlow()
     private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
+    val consoleLogBuffer: WebViewConsoleLogBuffer = WebViewConsoleLogBuffer()
+    val consoleLogs: StateFlow<List<WebViewConsoleLogEntry>> get() = consoleLogBuffer.entries
+    private var currentThemeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default
 
     fun attach(generation: Long, host: StminiWebViewHost) {
         if (generation != generationMutable.value) {
@@ -53,8 +58,26 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
             return
         }
         attachedHost = host
+        host.onConsoleLog = { entry -> consoleLogBuffer.appendEntry(entry) }
+        host.updateThemeTokens(currentThemeTokens)
         host.loadHostPage()
     }
+
+    fun updateThemeTokens(tokens: SmartThemeCssTokens) {
+        currentThemeTokens = tokens
+        val active = attachedHost ?: return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch {
+                if (attachedHost === active) active.updateThemeTokens(tokens)
+            }
+        } else {
+            active.updateThemeTokens(tokens)
+        }
+    }
+
+    fun clearConsoleLogsForFrame(frameId: String): Int = consoleLogBuffer.clearFrame(frameId)
+
+    fun clearConsoleLogsForChat(chatId: ChatId): Int = consoleLogBuffer.clearChat(chatId)
 
     fun detach(generation: Long, host: StminiWebViewHost) {
         if (generation == generationMutable.value && attachedHost === host) {
@@ -159,6 +182,7 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
             extensionId = request.extensionId,
             scripts = request.scripts,
             initContext = request.initContext,
+            themeTokens = request.themeTokens,
         )
     }
 }

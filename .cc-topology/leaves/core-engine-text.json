@@ -2,16 +2,43 @@
   "parent": "core-engine-text",
   "nodes": [
     {
+      "id": "core-engine-text-worldinfo-decorator-parser",
+      "name": "World Info Decorator Parser",
+      "kind": "component",
+      "summary": "CCv3 @@ 装饰器与 @@@ Fallback 链解析器：提取条目顶部激活/位置/角色装饰器并剥离得到干净正文。",
+      "description": "WorldInfoDecoratorParser.parse 解析条目 content 顶部连续的 @@... 与 @@@... 装饰器行，支持全部 CCv3 激活控制装饰器（@@activate、@@dont_activate、@@activate_only_after、@@activate_only_every、@@keep_activate_after_match、@@dont_activate_after_match、@@additional_keys、@@exclude_keys、@@exclude_keys_all、@@is_greeting、@@ignore_on_max_context、@@scan_depth、@@reverse_depth、@@instruct_depth）及位置/角色装饰器（@@depth、@@role、@@position）；当主装饰器未知或参数非法时进入 fallback 模式并依次尝试紧随的 @@@ 装饰器链，任一命中后忽略同链后续 @@@；支持 @@additional_keys 多次叠加与其余装饰器首条生效规则，剥离装饰器块与分隔空行并保留未知装饰器列表。",
+      "constraints": [
+        "未知装饰器或参数非法时记录到 unknownDecorators 并触发紧随的 @@@ fallback 链",
+        "已识别且合法的装饰器忽略其后的 @@@ fallback 行，孤立 @@@ 行不生效",
+        "仅解析正文顶部连续 @@ 块；非装饰器正文原样保留不做裁剪",
+        "@@additional_keys 允许重复出现并按子句累积，其余单值装饰器保留首个合法声明"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/worldinfo/WorldInfoDecoratorParser.kt",
+          "symbols": [
+            "WorldInfoDecoratorParser",
+            "WorldInfoDecoratorParser.parse",
+            "WorldInfoDecoratorParser.stripDecorators",
+            "WorldInfoDecoratorParser.isKnownDecoratorName",
+            "WorldInfoDecorators",
+            "WorldInfoDecoratorParseResult"
+          ]
+        }
+      ]
+    },
+    {
       "id": "core-engine-text-worldinfo-parser",
       "name": "World Info Parser",
       "kind": "component",
-      "summary": "世界书解析器：兼容独立世界书与 V2/V3 角色卡 character_book，归一化条目字段并保留原始 JSON。",
-      "description": "WorldInfoParser.parse 读取 RawJsonDocument 根对象，优先解析顶层 entries，否则解析 character_book.entries；parseEntries 支持对象映射与数组两种条目容器，并通过 pick 同时兼容顶层字段与 extensions 内字段（camelCase/snake_case 双写）；解析 key/keysecondary、constant/selective/selectiveLogic、order、position、depth、role、disabled、probability、递归/定时/分组/匹配范围与触发器等全部 SillyTavern 世界书字段；WorldInfoPosition.parse 将数字与多种字符串别名归一化为枚举；每条条目保留原始 JsonObject 与 source。",
+      "summary": "世界书解析器：兼容独立世界书、CCv3 lorebook_v3 与 V2/V3 角色卡 character_book，解析 CCv3 装饰器并保留原始 JSON。",
+      "description": "WorldInfoParser.parse 读取 RawJsonDocument 根对象，依次兼容顶层 entries、character_book.entries 与 CCv3 独立 lorebook_v3（data.entries）；parseEntries 支持对象映射与数组两种条目容器，并通过忽略 JsonNull 的 pick 同时兼容 extensions 内字段与顶层字段（camelCase/snake_case 双写）；解析 key/keysecondary、constant/selective/selectiveLogic、order、position、depth、role、disabled、probability、useRegex、priority、automationId、vectorized、displayIndex、prioritizeInclusion/groupOverride、递归/定时/分组/匹配范围与触发器等全部 SillyTavern 与 CCv3 世界书字段；调用 WorldInfoDecoratorParser.parse 剥离正文装饰器并填充 decorators 字段，同时每条 WorldInfoEntry 保留未修改的 raw JsonObject。",
       "constraints": [
-        "字段缺失时采用 SillyTavern 兼容默认值（position=BEFORE_CHAR、depth=4、role=system、probability=100）",
+        "字段缺失时采用 SillyTavern 兼容默认值（position=BEFORE_CHAR、depth=4、role=system、probability=100、useRegex=true）",
+        "extensions 中为 JsonNull 时自动回退到顶层字段，避免覆盖有效字段",
         "disabled 优先读取 disable，其次读取 enabled 取反",
         "delayUntilRecursion 同时接受布尔值（true 映射为 1）与整数值",
-        "每条 WorldInfoEntry 保留 raw JsonObject 以支持无损回写"
+        "每条 WorldInfoEntry 保留原始未剥离的 raw JsonObject 以支持无损回写"
       ],
       "code_anchors": [
         {
@@ -21,7 +48,8 @@
             "WorldInfoParser.parse",
             "WorldInfoEntry",
             "WorldInfoPosition",
-            "WorldInfoPosition.parse"
+            "WorldInfoPosition.parse",
+            "WorldInfoPosition.parseOrNull"
           ]
         }
       ]
@@ -30,14 +58,15 @@
       "id": "core-engine-text-worldinfo-engine",
       "name": "World Info Engine",
       "kind": "component",
-      "summary": "世界书激活引擎：按扫描深度、关键词/次关键词、递归、分组、概率、token 预算与定时状态确定性激活条目并分桶。",
-      "description": "WorldInfoEngine.activate 按 order 降序排序条目，循环执行多轮激活：每轮根据 scanDepth 与可选附加文本（Persona/角色描述、性格、场景、作者注释等）构建扫描缓冲，过滤已激活、禁用、延迟、冷却、递归排除及延迟递归条目；WorldInfoBuffer 匹配主关键词并按 selectiveLogic 校验次关键词；支持 minActivations 深度递增、delayUntilRecursion 分层、递归扫描缓冲、分组互斥（组内计分或权重随机/groupOverride 优先）、概率失败记忆、token 预算与 ignoreBudget；最终经 applyTimedEffects 维护 sticky/cooldown/delay 状态，并由 makeBuckets 按位置输出 beforeChar/afterChar/AN/EM/atDepth/outlets 分桶。",
+      "summary": "世界书激活引擎：1:1 对齐 SillyTavern 状态机与 CCv3 装饰器语义，支持 minActivations、分组评分/权重、跨轮 timedEffects 回滚重算与激活溯源。",
+      "description": "WorldInfoEngine.activate 基于 INITIAL/RECURSION/MIN_ACTIVATIONS/NONE 四态扫描状态机，按 order 降序评估条目并完整执行 CCv3 装饰器（@@activate/@@dont_activate/@@activate_only_after/@@activate_only_every/@@keep_activate_after_match/@@dont_activate_after_match/@@additional_keys/@@exclude_keys/@@exclude_keys_all/@@is_greeting/@@ignore_on_max_context/@@scan_depth/@@depth/@@reverse_depth/@@role/@@position）；支持 minActivations 深度递增（非递归与部分激活后亦可回溯且隔离递归缓冲）、delayUntilRecursion 分层、可选 keyTransformer/contentTransformer 宏替换钩子、分组互斥（sticky 优先 -> useGroupScoring 按全组成员打分 -> groupOverride/prioritizeInclusion -> groupWeight 权重随机）、概率失败记忆与 token 预算控制；提供可序列化 WorldInfoTimedState（toJson/fromJson/KSerializer）及 rollbackForRegenerate/rollbackToTurn/pruneExpired/recomputeTimedState 纯函数接口，支持 sticky 不自延长、sticky 到期转 protected cooldown、isDryRun 无副作用及 chatMessageCount 初始 delay；最终按 ST unshift / CCv3 升序 order 分桶并输出 WorldInfoActivationTrace 激活溯源明细。",
       "constraints": [
-        "maxRecursionSteps<=0 时最多执行 100 轮",
+        "maxRecursionSteps<=0 时最多执行 100 轮，严格防死循环",
         "已激活条目不会重复激活；概率失败条目在同次调用内不再重试",
-        "预算耗尽时忽略 ignoreBudget 的条目仍可激活",
-        "sticky 条目在到期前不检查冷却与递归排除",
-        "TimedState 需由调用方跨轮持久化以保持 sticky/cooldown/delay 语义"
+        "MIN_ACTIVATIONS 轮次不混入递归缓冲，且不越过 chat.size 与 minActivationsDepthMax",
+        "同组存在 sticky 条目时优先淘汰非 sticky 成员并跳过评分与权重随机",
+        "sticky 持续期间不自延长；到期后若配置 cooldown 则立即生成 protected cooldown",
+        "isDryRun=true 时不修改 timedState；重生成自动回滚当前轮未保护定时状态"
       ],
       "code_anchors": [
         {
@@ -45,13 +74,20 @@
           "symbols": [
             "WorldInfoEngine",
             "WorldInfoEngine.activate",
+            "WorldInfoEngine.recomputeTimedState",
             "WorldInfoEngine.filterGroups",
             "WorldInfoEngine.applyTimedEffects",
             "WorldInfoActivationRequest",
             "WorldInfoSettings",
             "WorldInfoResult",
+            "WorldInfoActivationReason",
+            "WorldInfoActivationTrace",
             "WorldInfoBuckets",
-            "WorldInfoTimedState"
+            "WorldInfoDepthBucket",
+            "WorldInfoTimedState",
+            "WorldInfoTimedEffectRecord",
+            "WorldInfoTimedStateSerializer",
+            "TokenCounter"
           ]
         }
       ]
@@ -60,10 +96,11 @@
       "id": "core-engine-text-worldinfo-buffer",
       "name": "World Info Buffer",
       "kind": "component",
-      "summary": "世界书扫描缓冲：对扫描文本执行字面量或 /pattern/flags 正则关键词匹配，支持大小写与整词边界。",
-      "description": "WorldInfoBuffer.matches 判断关键词是否为 /pattern/flags 正则字面量，是则通过 JsRegexTranslator 转换后用 Regex 匹配；否则按条目级或全局大小写设置做包含匹配；整词匹配时对不含空白的词使用非 ASCII 字母数字下划线边界正则（模拟上游 JS \\W 语义，CJK 视为边界）；matchingKeyCount 统计关键词列表命中数量。",
+      "summary": "世界书扫描缓冲：对扫描文本执行字面量或 /pattern/flags 正则关键词匹配，支持 useRegex、大小写与整词边界并返回命中列表。",
+      "description": "WorldInfoBuffer.matches 在 entry.useRegex 为 true 且关键词为有效 /pattern/flags 正则字面量时通过 JsRegexTranslator 转换后用 Regex 匹配；否则按条目级或全局大小写设置做字面量包含匹配；整词匹配时对不含空白的词使用非 ASCII 字母数字下划线边界正则（模拟上游 JS \\W 语义，CJK 视为边界）；matchingKeys 返回实际命中的关键词列表供溯源与计数复用。",
       "constraints": [
-        "正则关键词仅接受 gimsuyd 标志，非法模式匹配失败返回 false 而不抛异常",
+        "entry.useRegex=false 时不解析 /pattern/flags，按纯文本匹配",
+        "正则关键词仅接受非空模式与 gimsuyd 标志，非法模式匹配失败返回 false 而不抛异常",
         "整词边界仅以 [A-Za-z0-9_] 为词字符，CJK 字符按边界处理",
         "含空白的关键词在整词模式下退化为普通包含匹配"
       ],
@@ -73,6 +110,7 @@
           "symbols": [
             "WorldInfoBuffer",
             "WorldInfoBuffer.matches",
+            "WorldInfoBuffer.matchingKeys",
             "WorldInfoBuffer.matchingKeyCount"
           ]
         }
@@ -134,9 +172,21 @@
   ],
   "edges": [
     {
+      "from": "core-engine-text-worldinfo-parser",
+      "to": "core-engine-text-worldinfo-decorator-parser",
+      "label": "解析并剥离条目正文顶部的 CCv3 @@ / @@@ 装饰器",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-worldinfo-engine",
+      "to": "core-engine-text-worldinfo-decorator-parser",
+      "label": "幂等解析直接构造条目中的 CCv3 装饰器",
+      "direction": "oneway"
+    },
+    {
       "from": "core-engine-text-worldinfo-engine",
       "to": "core-engine-text-worldinfo-buffer",
-      "label": "构建扫描缓冲并匹配关键词/次关键词",
+      "label": "构建扫描缓冲并匹配关键词/次关键词与附加/排除关键词",
       "direction": "oneway"
     },
     {
@@ -166,7 +216,7 @@
     {
       "from": "core-engine-text-worldinfo-engine",
       "to": "external",
-      "label": "可注入随机源与 TokenCounter 用于概率与预算控制",
+      "label": "可注入随机源、TokenCounter 与宏转换钩子用于概率、预算与键/正文替换",
       "direction": "oneway"
     }
   ]

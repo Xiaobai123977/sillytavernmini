@@ -1,23 +1,45 @@
 package com.stmini.core.engine.macro
 
-import java.time.Clock
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.random.Random
+/**
+ * SillyTavern Macro System 2.0 compatible evaluation engine.
+ *
+ * Preserves 100% backward compatibility with legacy `MacroEngine.evaluate(...)` and `MacroEngine.resolve(...)`,
+ * while adding a modular Lexer/Parser/AST Walker, [MacroRegistry], [MacroEnvBuilder], [MacroFlags],
+ * scoped macros, delayed evaluation (`{{if}}`/`{{else}}`), variable shorthand (`.x`/`$x`),
+ * JSON multi-level variable access, and CCv3 CBS support.
+ */
+class MacroEngine(
+    val registry: MacroRegistry = MacroRegistry.createDefault(),
+    val envBuilder: MacroEnvBuilder = MacroEnvBuilder(),
+) {
+    private data class Processor(
+        val priority: Int,
+        val source: String,
+        val handler: (String, MacroEnv) -> String,
+    )
 
-/** Macro input fields supplied by a prompt-generation caller. */
-data class MacroContext(
-    val char: String = "", val user: String = "", val original: String = "",
-    val description: String = "", val personality: String = "", val scenario: String = "",
-    val persona: String = "", val mesExamples: String = "", val messages: List<MacroMessage> = emptyList(),
-    val clock: Clock = Clock.systemDefaultZone(), val random: Random = Random.Default,
-    val chatSeed: String = "", val macroOffset: Int = 0,
-)
-data class MacroMessage(val text: String, val isUser: Boolean, val isSystem: Boolean = false)
-data class MacroResult(val text: String, val localVariables: Map<String, String>, val globalVariables: Map<String, String>)
+    private val preProcessors = mutableListOf<Processor>()
+    private val postProcessors = mutableListOf<Processor>()
 
-/** Parses and evaluates the legacy SillyTavern {{macro}} forms. Variable maps are copied per call. */
-class MacroEngine {
+    init {
+        registerCorePreProcessors()
+        registerCorePostProcessors()
+    }
+
+    fun addPreProcessor(priority: Int = 100, source: String = "custom", handler: (String, MacroEnv) -> String) {
+        preProcessors += Processor(priority, source, handler)
+        preProcessors.sortBy { it.priority }
+    }
+
+    fun addPostProcessor(priority: Int = 100, source: String = "custom", handler: (String, MacroEnv) -> String) {
+        postProcessors += Processor(priority, source, handler)
+        postProcessors.sortBy { it.priority }
+    }
+
+    /**
+     * Evaluates all macros in [source] with copied local/global variable maps.
+     * Input variable maps are never mutated in place.
+     */
     fun evaluate(
         source: String,
         context: MacroContext = MacroContext(),
@@ -26,155 +48,173 @@ class MacroEngine {
     ): MacroResult {
         val local = localVariables.toMutableMap()
         val global = globalVariables.toMutableMap()
-        val output = render(source, context, local, global, 0, source, context.macroOffset).replace(TRIM_MACRO_REGEX, "")
+        if (source.isEmpty()) {
+            return MacroResult("", local.toMap(), global.toMap())
+        }
+
+        val env = envBuilder.build(source, context, local, global)
+        val preProcessed = runPreProcessors(source, env)
+        val doc = MacroParser.parseDocument(preProcessed)
+        val walker = MacroWalker(
+            registry = registry,
+            resolveMacro = ::resolveInvocation,
+            trimContent = ::trimScopedContent,
+            maxNesting = MAX_NESTING,
+        )
+        val evaluated = walker.evaluateDocument(
+            text = preProcessed,
+            doc = doc,
+            contextOffset = 0,
+            env = env,
+            depth = 0,
+        )
+        val output = runPostProcessors(evaluated, env)
         return MacroResult(output, local.toMap(), global.toMap())
     }
 
-    private fun render(
-        source: String,
-        c: MacroContext,
-        local: MutableMap<String, String>,
-        global: MutableMap<String, String>,
-        depth: Int,
-        rawContent: String,
-        baseOffset: Int,
-    ): String {
-        if (depth > MAX_NESTING) return source
-        val out = StringBuilder()
-        var i = 0
-        while (i < source.length) {
-            if (source.startsWith("\\{{", i)) { out.append("{{"); i += 3; continue }
-            if (!source.startsWith("{{", i)) { out.append(source[i++]); continue }
-            val end = findEnd(source, i + 2)
-            if (end < 0) { out.append(source.substring(i)); break }
-            val body = source.substring(i + 2, end)
-            out.append(resolve(body, c, local, global, depth + 1, rawContent, baseOffset + i))
-            i = end + 2
-        }
-        return out.toString()
-    }
-
-    private fun findEnd(source: String, start: Int): Int {
-        var nested = 0
-        var i = start
-        while (i < source.length - 1) {
-            when {
-                source.startsWith("\\{{", i) -> i += 3
-                source.startsWith("{{", i) -> { nested++; i += 2 }
-                source.startsWith("}}", i) -> if (nested == 0) return i else { nested--; i += 2 }
-                else -> i++
-            }
-        }
-        return -1
-    }
-
-    private fun resolve(
+    /**
+     * Evaluates a single macro body (without surrounding `{{` and `}}`), returning its resolved string.
+     */
+    fun resolve(
         body: String,
-        c: MacroContext,
-        local: MutableMap<String, String>,
-        global: MutableMap<String, String>,
-        depth: Int,
-        rawContent: String,
-        macroOffset: Int,
-    ): String {
-        if (body.startsWith("//")) return ""
-        val parts = splitArguments(body)
-        val name = parts.firstOrNull()?.trim()?.substringBefore(':')?.lowercase().orEmpty()
-        val args = parts.drop(1).map { render(it, c, local, global, depth, rawContent, macroOffset) }
-        val list = randomList(args)
-        val clock = c.clock
-        return when (name) {
-            "char" -> c.char
-            "user" -> c.user
-            "original" -> c.original
-            "description" -> c.description
-            "personality" -> c.personality
-            "scenario" -> c.scenario
-            "persona" -> c.persona
-            "mesexamples" -> c.mesExamples
-            "random" -> list.getOrNull(c.random.nextInt(list.size.coerceAtLeast(1))) ?: ""
-            "pick" -> list.getOrNull(stableIndex(c, rawContent, macroOffset, list.size)) ?: ""
-            "roll" -> roll(body.substringAfter(':', ""), c.random)
-            "getvar" -> local[args.getOrNull(0).orEmpty()] ?: ""
-            "setvar" -> { if (args.size >= 2) local[args[0]] = args[1]; "" }
-            "addvar" -> { if (args.size >= 2) local[args[0]] = add(local[args[0]], args[1]); "" }
-            "incvar" -> increment(local, args.getOrNull(0), 1)
-            "decvar" -> increment(local, args.getOrNull(0), -1)
-            "getglobalvar" -> global[args.getOrNull(0).orEmpty()] ?: ""
-            "setglobalvar" -> { if (args.size >= 2) global[args[0]] = args[1]; "" }
-            "addglobalvar" -> { if (args.size >= 2) global[args[0]] = add(global[args[0]], args[1]); "" }
-            "incglobalvar" -> increment(global, args.getOrNull(0), 1)
-            "decglobalvar" -> increment(global, args.getOrNull(0), -1)
-            "lastmessage" -> c.messages.lastOrNull()?.text ?: ""
-            "lastusermessage" -> c.messages.lastOrNull { it.isUser && !it.isSystem }?.text ?: ""
-            "lastcharmessage" -> c.messages.lastOrNull { !it.isUser && !it.isSystem }?.text ?: ""
-            "lastmessageid" -> c.messages.lastIndex.takeIf { it >= 0 }?.toString() ?: ""
-            "time" -> DateTimeFormatter.ofPattern("h:mm a", Locale.US).format(clock.instant().atZone(clock.zone))
-            "date" -> DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US).format(clock.instant().atZone(clock.zone))
-            "weekday" -> DateTimeFormatter.ofPattern("EEEE", Locale.US).format(clock.instant().atZone(clock.zone))
-            "isotime" -> DateTimeFormatter.ISO_OFFSET_TIME.format(clock.instant().atZone(clock.zone))
-            "isodate" -> DateTimeFormatter.ISO_LOCAL_DATE.format(clock.instant().atZone(clock.zone))
-            "newline" -> "\n"
-            "trim" -> "{{trim}}"
-            "reverse" -> args.joinToString("::").reversed()
-            else -> "{{$body}}"
+        context: MacroContext = MacroContext(),
+        localVariables: Map<String, String> = emptyMap(),
+        globalVariables: Map<String, String> = emptyMap(),
+    ): String = evaluate("{{$body}}", context, localVariables, globalVariables).text
+
+    private fun resolveInvocation(call: MacroWalker.MacroCallInvocation, depth: Int): String {
+        val raw = "{{${call.rawInner}}}"
+        if (call.name.isEmpty() || depth > MAX_NESTING) return raw
+
+        val defOverride = resolveDynamicOverride(call.name, call.env)
+        if (defOverride == null && !registry.hasMacro(call.name)) {
+            return raw
+        }
+
+        return try {
+            val result = registry.executeMacro(
+                name = call.name,
+                args = call.args,
+                flags = call.flags,
+                isScoped = call.isScoped,
+                rawInner = call.rawInner,
+                rawWithBraces = call.rawWithBraces,
+                rawArgs = call.rawArgs,
+                range = call.range,
+                globalOffset = call.globalOffset,
+                env = call.env,
+                defOverride = defOverride,
+                resolveFn = call.resolveSubText,
+                trimContentFn = ::trimScopedContent,
+            )
+            runCatching { call.env.postProcess(result) }.getOrDefault(result)
+        } catch (_: MacroRuntimeException) {
+            raw
         }
     }
 
-    private fun splitArguments(body: String): List<String> {
-        val result = mutableListOf<String>(); var depth = 0; var start = 0; var i = 0
-        while (i < body.length) {
-            when {
-                body.startsWith("\\::", i) -> i += 3
-                body.startsWith("{{", i) -> { depth++; i += 2 }
-                body.startsWith("}}", i) && depth > 0 -> { depth--; i += 2 }
-                body.startsWith("::", i) && depth == 0 -> { result += body.substring(start, i).replace("\\::", "::"); i += 2; start = i }
-                else -> i++
-            }
+    private fun resolveDynamicOverride(name: String, env: MacroEnv): MacroDefinition? {
+        val dynamic = env.dynamicMacros[name.lowercase()] ?: return null
+        return when (dynamic) {
+            is MacroDynamicValue.Text -> MacroDefinition(
+                name = name,
+                category = MacroCategory.MISC,
+                handler = { dynamic.value },
+            )
+            is MacroDynamicValue.Handler -> MacroDefinition(
+                name = name,
+                category = MacroCategory.MISC,
+                handler = dynamic.handler,
+            )
+            is MacroDynamicValue.Definition -> dynamic.definition
         }
-        result += body.substring(start).replace("\\::", "::")
+    }
+
+    private fun runPreProcessors(text: String, env: MacroEnv): String {
+        var result = text
+        for (processor in preProcessors) {
+            result = processor.handler(result, env)
+        }
         return result
     }
 
-    private fun randomList(args: List<String>): List<String> {
-        if (args.size != 1) return args.map(::unescapeComma)
-        val value = args[0]
-        if (value.contains("::")) return value.split("::").map { it.trim() }.map(::unescapeComma)
-        if (!value.contains(',')) return listOf(unescapeComma(value).trim())
-        val marker = "\u0000"
-        return value.replace("\\,", marker).split(',').map { it.trim().replace(marker, ",") }
+    private fun runPostProcessors(text: String, env: MacroEnv): String {
+        var result = text
+        for (processor in postProcessors) {
+            result = processor.handler(result, env)
+        }
+        return result
     }
 
-    private fun unescapeComma(value: String): String = value.replace("\\,", ",")
+    private fun registerCorePreProcessors() {
+        // Legacy {{time_UTC+2}} / {{time_UTC-10}} -> {{time::UTC+2}}
+        addPreProcessor(priority = 10, source = "core:legacy-time-syntax") { text, _ ->
+            if (!text.contains("time_", ignoreCase = true)) text
+            else LEGACY_TIME_UTC_REGEX.replace(text) { match -> "{{time::${match.groupValues[1]}}}" }
+        }
 
-    private fun stableIndex(c: MacroContext, rawContent: String, macroOffset: Int, size: Int): Int {
-        if (size <= 0) return 0
-        var hash = -3750763034362895579L
-        val seed = "${c.chatSeed}\u0000$rawContent\u0000$macroOffset"
-        for (character in seed) hash = (hash xor character.code.toLong()) * 1099511628211L
-        return Math.floorMod(hash, size.toLong()).toInt()
+        // Legacy non-curly markers (<USER>, <BOT>, <CHAR>, <GROUP>, <CHARIFNOTGROUP>)
+        addPreProcessor(priority = 20, source = "core:legacy-markers") { text, _ ->
+            if ('<' !in text) text
+            else text
+                .replace(LEGACY_USER_MARKER, "{{user}}")
+                .replace(LEGACY_BOT_MARKER, "{{char}}")
+                .replace(LEGACY_CHAR_MARKER, "{{char}}")
+                .replace(LEGACY_GROUP_MARKER, "{{group}}")
+                .replace(LEGACY_CHAR_IF_NOT_GROUP_MARKER, "{{charIfNotGroup}}")
+        }
     }
-    private fun add(old: String?, value: String): String {
-        val a = old?.toDoubleOrNull(); val b = value.toDoubleOrNull()
-        return if (a != null && b != null) formatNumber(a + b) else (old.orEmpty() + value)
+
+    private fun registerCorePostProcessors() {
+        // Legacy {{trim}} strips surrounding newlines
+        addPostProcessor(priority = 20, source = "core:legacy-trim") { text, _ ->
+            if (!text.contains("trim", ignoreCase = true)) text
+            else TRIM_MACRO_REGEX.replace(text, "")
+        }
+
+        // Clean up any stray {{else}} marker outside {{if}}
+        addPostProcessor(priority = 30, source = "core:cleanup-else-marker") { text, _ ->
+            if (MacroDefinitions.ELSE_MARKER !in text) text
+            else text.replace(MacroDefinitions.ELSE_MARKER, "")
+        }
     }
-    private fun increment(map: MutableMap<String, String>, key: String?, amount: Int): String {
-        if (key == null) return ""
-        val value = (map[key]?.toDoubleOrNull() ?: 0.0) + amount
-        val formatted = formatNumber(value); map[key] = formatted; return formatted
+
+    /**
+     * Trims scoped content with optional indentation dedent, mirroring SillyTavern's `trimScopedContent`.
+     */
+    fun trimScopedContent(content: String, trimIndent: Boolean = true): String {
+        if (content.isEmpty()) return ""
+        if (!trimIndent) return content.trim()
+
+        val lines = content.split('\n')
+        var baseIndent = 0
+        for (line in lines) {
+            if (line.trim().isNotEmpty()) {
+                var i = 0
+                while (i < line.length && (line[i] == ' ' || line[i] == '\t')) i++
+                baseIndent = i
+                break
+            }
+        }
+        if (baseIndent == 0) return content.trim()
+
+        val dedented = lines.map { line ->
+            var indent = 0
+            while (indent < line.length && (line[indent] == ' ' || line[indent] == '\t')) indent++
+            if (indent >= baseIndent) line.substring(baseIndent) else line.trimStart()
+        }
+        return dedented.joinToString("\n").trim()
     }
-    private fun formatNumber(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
-    private fun roll(spec: String, random: Random): String {
-        val match = ROLL_SPEC_REGEX.matchEntire(spec.trim()) ?: return ""
-        val count = match.groupValues[1].toIntOrNull()?.coerceIn(0, 1000) ?: return ""
-        val sides = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: return ""
-        val modifier = match.groupValues[3].toIntOrNull() ?: 0
-        return (repeat(count) { random.nextInt(1, sides + 1) }.sum() + modifier).toString()
-    }
-    private fun repeat(count: Int, block: () -> Int): List<Int> = List(count) { block() }
-    private companion object {
-        const val MAX_NESTING = 64
-        val TRIM_MACRO_REGEX = Regex("(?:\\r?\\n)*\\{\\{trim\\}\\}(?:\\r?\\n)*", RegexOption.IGNORE_CASE)
-        val ROLL_SPEC_REGEX = Regex("^(\\d+)[dD](\\d+)([+-]\\d+)?$")
+
+    companion object {
+        const val MAX_NESTING: Int = 64
+
+        private val TRIM_MACRO_REGEX = Regex("""(?:\r?\n)*\{\{trim\}\}(?:\r?\n)*""", RegexOption.IGNORE_CASE)
+        private val LEGACY_TIME_UTC_REGEX = Regex("""\{\{time_(UTC[+-]\d+(?::?\d{2})?)\}\}""", RegexOption.IGNORE_CASE)
+        private val LEGACY_USER_MARKER = Regex("""<USER>""", RegexOption.IGNORE_CASE)
+        private val LEGACY_BOT_MARKER = Regex("""<BOT>""", RegexOption.IGNORE_CASE)
+        private val LEGACY_CHAR_MARKER = Regex("""<CHAR>""", RegexOption.IGNORE_CASE)
+        private val LEGACY_GROUP_MARKER = Regex("""<GROUP>""", RegexOption.IGNORE_CASE)
+        private val LEGACY_CHAR_IF_NOT_GROUP_MARKER = Regex("""<CHARIFNOTGROUP>""", RegexOption.IGNORE_CASE)
     }
 }
