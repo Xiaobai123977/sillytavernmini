@@ -475,6 +475,11 @@
       "name": "batch7b-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files 256, owned_files 256, unowned_files 0, gaps 0. Registered new files in core-model-assets.json, core-storage-repository.json, core-engine-facade.json, app-feature-manage.json leaves (2-space UTF-8 JSON)."
+    },
+    {
+      "name": "batch7b-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 7B (P2-02) coordinator final verification: 760/760 unit tests passed (core-model 30, core-storage 115, core-llm 67, core-engine 325, core-runtime 103, app 120), :app:assembleDebug passed (20.61 MB, 0 new deps), topology coverage 256/256 (0 gaps)."
     }
   ],
   "passes": {}

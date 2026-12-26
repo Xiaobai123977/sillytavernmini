@@ -29,7 +29,7 @@ import kotlinx.serialization.json.longOrNull
 /** Tag/文件夹仓储：RecoverableBlobStore 单键原子持久化（自动进入整库备份）。 */
 class JvmTagAndDataMaidStore(private val blobStore: RecoverableBlobStore) : TagStorePort {
     private val json = Json { ignoreUnknownKeys = true }
-    private val mutex = Object()
+    private val mutex = Any()
     private val _state = MutableStateFlow(loadState())
     override val state: StateFlow<AssetTagState> = _state.asStateFlow()
 
