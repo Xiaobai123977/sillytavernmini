@@ -1,6 +1,9 @@
 package com.stmini.core.engine.prompt
 
+import com.stmini.core.model.AnthropicPromptCachingConfig
+import com.stmini.core.model.LlmToolDefinition
 import com.stmini.core.model.PromptPostProcessingMode
+import com.stmini.core.model.ToolChoiceMode
 import java.util.UUID
 import kotlinx.serialization.json.*
 
@@ -24,7 +27,18 @@ data class PromptNames(
 }
 
 data class ClaudePrompt(val messages: List<PromptMessage>, val systemPrompt: List<JsonObject>)
-data class GooglePrompt(val contents: List<JsonObject>, val systemInstruction: JsonObject)
+data class GooglePrompt(
+    val contents: List<JsonObject>,
+    val systemInstruction: JsonObject,
+    val tools: JsonArray = JsonArray(emptyList()),
+    val toolConfig: JsonObject? = null,
+) {
+    /** Function declarations flattened from [tools] for convenient inspection by callers. */
+    val functionDeclarations: List<JsonObject>
+        get() = tools.flatMap { entry ->
+            ((entry as? JsonObject)?.get("functionDeclarations") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        }
+}
 
 object PromptConverters {
     const val PLACEHOLDER = "Let's get started."
@@ -122,7 +136,8 @@ object PromptConverters {
 
     /** Anthropic Messages API conversion, ported from upstream convertClaudeMessages. */
     fun convertClaudeMessages(input: List<PromptMessage>, prefill: String = "", useSystemPrompt: Boolean = false,
-                              useTools: Boolean = false, names: PromptNames = PromptNames()): ClaudePrompt {
+                              useTools: Boolean = false, names: PromptNames = PromptNames(),
+                              caching: AnthropicPromptCachingConfig = AnthropicPromptCachingConfig()): ClaudePrompt {
         val messages = input.toMutableList()
         val system = mutableListOf<JsonObject>()
         if (useSystemPrompt) {
@@ -195,11 +210,93 @@ object PromptConverters {
         if (prefill.isNotEmpty()) converted += "assistant" to mutableListOf(buildJsonObject { put("type", "text"); put("text", prefill.trimEnd()) })
         val merged = mutableListOf<Pair<String, MutableList<JsonElement>>>()
         for ((role, parts) in converted) if (merged.lastOrNull()?.first == role) merged.last().second += parts else merged += role to parts
-        return ClaudePrompt(merged.map { (role, parts) -> PromptMessage(role, JsonArray(parts)) }, system)
+        val prompt = ClaudePrompt(merged.map { (role, parts) -> PromptMessage(role, JsonArray(parts)) }, system)
+        return applyClaudeCaching(prompt, caching)
     }
 
-    /** Gemini contents conversion for ChatML messages, including tool calls and data URL media. */
-    fun convertGooglePrompt(input: List<PromptMessage>, model: String, useSystemPrompt: Boolean = false, names: PromptNames = PromptNames()): GooglePrompt {
+    private fun attachCacheControl(block: JsonElement, config: AnthropicPromptCachingConfig): JsonElement {
+        if (block !is JsonObject) return block
+        return JsonObject(block + ("cache_control" to config.cacheControlJson()))
+    }
+
+    /** Applies Anthropic ephemeral cache breakpoints (system prompt + history depth), never exceeding 4 total breakpoints. */
+    fun applyClaudeCaching(prompt: ClaudePrompt, caching: AnthropicPromptCachingConfig): ClaudePrompt {
+        if (!caching.enabled) return prompt
+        var used = 0
+        val nextSystem = prompt.systemPrompt.toMutableList()
+        if (caching.cacheSystemPrompt && nextSystem.isNotEmpty() && used < 4) {
+            nextSystem[nextSystem.lastIndex] = attachCacheControl(nextSystem.last(), caching).jsonObject
+            used++
+        }
+        val nextMessages = prompt.messages.toMutableList()
+        if (caching.cacheDepth >= 0 && used < 4) {
+            var passedPrefill = false
+            var depth = 0
+            var previousRole = ""
+            for (index in nextMessages.indices.reversed()) {
+                val message = nextMessages[index]
+                if (!passedPrefill && message.role == "assistant") continue
+                passedPrefill = true
+                if (message.role != previousRole) {
+                    if (depth == caching.cacheDepth || depth == caching.cacheDepth + 2) {
+                        val content = message.content
+                        if (content is JsonArray && content.isNotEmpty() && used < 4) {
+                            val last = content.last()
+                            if (last is JsonObject) {
+                                val updated = attachCacheControl(last, caching).jsonObject
+                                nextMessages[index] = message.copy(content = JsonArray(content.dropLast(1) + updated))
+                                used++
+                            }
+                        }
+                    }
+                    if (depth == caching.cacheDepth + 2) break
+                    depth++
+                    previousRole = message.role
+                }
+            }
+        }
+        return prompt.copy(messages = nextMessages, systemPrompt = nextSystem)
+    }
+
+    private fun withoutSchema(parameters: JsonObject): JsonObject =
+        if ("\$schema" in parameters) JsonObject(parameters - "\$schema") else parameters
+
+    private fun googleToolConfig(mode: ToolChoiceMode?, name: String?): JsonObject? {
+        if (mode == null) return null
+        return buildJsonObject {
+            put("functionCallingConfig", buildJsonObject {
+                when (mode) {
+                    ToolChoiceMode.AUTO -> put("mode", "AUTO")
+                    ToolChoiceMode.NONE -> put("mode", "NONE")
+                    ToolChoiceMode.REQUIRED -> put("mode", "ANY")
+                    ToolChoiceMode.NAMED -> {
+                        put("mode", "ANY")
+                        if (!name.isNullOrBlank()) put("allowedFunctionNames", JsonArray(listOf(JsonPrimitive(name))))
+                    }
+                }
+            })
+        }
+    }
+
+    private fun googleTools(tools: List<LlmToolDefinition>): JsonArray {
+        if (tools.isEmpty()) return JsonArray(emptyList())
+        return JsonArray(listOf(buildJsonObject {
+            put("functionDeclarations", buildJsonArray {
+                tools.forEach { tool ->
+                    add(buildJsonObject {
+                        put("name", tool.name)
+                        if (tool.description.isNotEmpty()) put("description", tool.description)
+                        put("parameters", withoutSchema(tool.parameters))
+                    })
+                }
+            })
+        }))
+    }
+
+    /** Gemini contents conversion for ChatML messages, including tool calls/responses, thoughtSignature, tool declarations and data URL media. */
+    fun convertGooglePrompt(input: List<PromptMessage>, model: String, useSystemPrompt: Boolean = false, names: PromptNames = PromptNames(),
+                            tools: List<LlmToolDefinition> = emptyList(), toolChoiceMode: ToolChoiceMode? = null,
+                            toolChoiceName: String? = null): GooglePrompt {
         val messages = input.toMutableList(); val system = mutableListOf<JsonElement>()
         if (useSystemPrompt) {
             val nonSystemMessages = mutableListOf<PromptMessage>()
@@ -226,9 +323,14 @@ object PromptConverters {
                 val fn = call.jsonObject["function"]?.jsonObject ?: JsonObject(emptyMap()); val id = call.jsonObject["id"]?.jsonPrimitive?.contentOrNull.orEmpty(); val arg = fn["arguments"] ?: JsonObject(emptyMap())
                 toolNames[id] = fn["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val parsed = if (arg is JsonPrimitive && arg.isString) runCatching { Json.parseToJsonElement(arg.content) }.getOrElse { arg } else arg
-                parts += buildJsonObject { put("functionCall", buildJsonObject { put("name", fn["name"] ?: JsonPrimitive("")); put("args", parsed) }) }
+                val signature = call.jsonObject["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                    ?: m.extra["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                parts += buildJsonObject {
+                    put("functionCall", buildJsonObject { put("name", fn["name"] ?: JsonPrimitive("")); put("args", parsed) })
+                    if (!signature.isNullOrBlank()) put("thoughtSignature", signature)
+                }
             } else if (m.role == "tool" && m.toolCallId != null) {
-                val n = toolNames[m.toolCallId] ?: "unknown"
+                val n = toolNames[m.toolCallId] ?: m.name ?: "unknown"
                 parts += buildJsonObject { put("functionResponse", buildJsonObject { put("name", n); put("response", buildJsonObject { put("name", n); put("content", m.content) }) }) }
             } else if (m.content is JsonArray) m.content.forEach { part ->
                 if (part is JsonObject && part["type"]?.jsonPrimitive?.contentOrNull == "image_url") {
@@ -239,7 +341,11 @@ object PromptConverters {
                 var body = text(m.content); if (m.name != null && m.name != "example_user" && m.name != "example_assistant") body = prefixed(body, m.name)
                 if (m.name == "example_user" && names.userName.isNotEmpty()) body = prefixed(body, names.userName)
                 if (m.name == "example_assistant" && names.charName.isNotEmpty() && !names.startsWithGroupName(body)) body = prefixed(body, names.charName)
-                parts += buildJsonObject { put("text", body) }
+                val signature = m.extra["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                parts += buildJsonObject {
+                    put("text", body)
+                    if (!signature.isNullOrBlank()) put("thoughtSignature", signature)
+                }
             }
             val previous = contents.lastOrNull()
             if (previous != null && previous["role"]?.jsonPrimitive?.content == role) {
@@ -257,6 +363,12 @@ object PromptConverters {
                 contents[contents.lastIndex] = buildJsonObject { put("role", role); put("parts", JsonArray(old)) }
             } else contents += buildJsonObject { put("role", role); put("parts", JsonArray(parts)) }
         }
-        return GooglePrompt(contents, buildJsonObject { put("parts", JsonArray(system.map { buildJsonObject { put("text", it) } })) })
+        val systemInstruction = buildJsonObject { put("parts", JsonArray(system.map { buildJsonObject { put("text", it) } })) }
+        return GooglePrompt(
+            contents = contents,
+            systemInstruction = systemInstruction,
+            tools = googleTools(tools),
+            toolConfig = googleToolConfig(toolChoiceMode, toolChoiceName),
+        )
     }
 }

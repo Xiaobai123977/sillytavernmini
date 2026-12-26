@@ -448,6 +448,33 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-engine-prompt-tool-loop",
+      "name": "Tool Calling Loop",
+      "kind": "component",
+      "summary": "解耦纯 JVM Tool Calling 执行循环编排器：LlmToolRegistry 管理工具定义与 suspend 执行器，ToolCallingLoop 多轮调用 LlmClient.stream、按序执行工具并回填 assistant tool_use + tool result、默认 maxIterations=8 防死循环，输出最终文本、累计思考、ToolCallTrace 与合并 LlmUsage。",
+      "description": "LlmToolRegistry 以 LinkedHashMap 管理 LlmToolDefinition 与挂起执行器，未知工具和单工具异常转换为结构化 JSON 错误回传模型且不吞 CancellationException；ToolCallingLoop 收集流式 TextDelta/ThinkingDelta/ToolCallDelta，按 index 拼装碎片化 tool_calls，逐轮追加 assistant toolCalls 与 role=tool 消息，合并多轮 LlmUsage（含缓存读写 token），支持 ToolCallingOptions 覆盖 toolChoice、流式事件透传与 SamplingConfig.toolCallingEnabled 开关，为 Batch 5 酒馆助手 generate_compat 与 Batch 6 小白X State 3 模型工具提供纯 JVM 可复用引擎。",
+      "constraints": [
+        "默认最大迭代 8 轮（DEFAULT_MAX_ITERATIONS=8），严格执行上限防止无限工具调用循环",
+        "单工具异常与未知工具统一转为结构化错误文本回传模型，不崩溃且不吞 CancellationException",
+        "纯 Kotlin 协程 + core-model，零 Android/File 依赖，不改变 6 模块拓扑"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tool/ToolCallingLoop.kt",
+          "symbols": [
+            "LlmToolRegistry",
+            "ToolCallingOptions",
+            "ToolCallTrace",
+            "ToolCallingResult",
+            "ToolCallingLoop",
+            "ToolCallingLoop.execute",
+            "LlmToolRegistry.register",
+            "LlmToolRegistry.execute"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -515,6 +542,12 @@
       "from": "core-engine-prompt-tokenizer",
       "to": "core-engine-text-worldinfo-engine",
       "label": "提供 asWorldInfoTokenCounter 适配世界书 TokenCounter",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-tool-loop",
+      "to": "core-model-llm",
+      "label": "使用 LlmClient/LlmRequest/LlmStreamEvent/LlmToolCall/LlmUsage 驱动工具调用循环",
       "direction": "oneway"
     }
   ]

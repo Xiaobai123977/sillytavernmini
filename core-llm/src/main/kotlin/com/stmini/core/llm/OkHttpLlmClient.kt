@@ -215,7 +215,23 @@ class OkHttpLlmClient(
 
     private suspend fun prepareRequest(target: ResolvedExecutionTarget, request: LlmRequest): Request {
         val admitted = AttachmentBudgetAdmission.admit(request.messages, target.capabilities, mediaAttachmentStore)
-        val preparedRequest = LlmRequest.of(request.sessionKey, admitted, request.samplingOverride, request.stream)
+        // AttachmentBudgetAdmission rebuilds LlmMessage without tool metadata; restore it positionally for tool calling.
+        val admittedWithTools = admitted.mapIndexed { index, message ->
+            val original = request.messages.getOrNull(index)
+            if (original == null || (original.toolCalls.isEmpty() && original.toolCallId == null && original.thoughtSignature == null)) {
+                message
+            } else {
+                message.copy(
+                    toolCalls = original.toolCalls,
+                    toolCallId = original.toolCallId,
+                    thoughtSignature = original.thoughtSignature,
+                )
+            }
+        }
+        val preparedRequest = LlmRequest.of(
+            request.sessionKey, admittedWithTools, request.samplingOverride, request.stream,
+            request.tools, request.toolChoiceMode, request.toolChoiceName, request.reasoningEffort,
+        )
         val url = when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> endpoint(target.baseUrl, "v1", if (target.apiWireMode == OpenAiWireMode.RESPONSES) "responses" else "chat/completions")
             ProviderKind.ANTHROPIC -> endpoint(target.baseUrl, "v1", "messages")
@@ -233,7 +249,24 @@ class OkHttpLlmClient(
             ProviderKind.GEMINI -> geminiBody(target, preparedRequest)
         }
         val requestBuilder = Request.Builder().url(url).post(body).headers(headers(target, target.apiKey.unsafeReveal(), includeAuth = true))
-        if (target.providerKind == ProviderKind.ANTHROPIC) requestBuilder.header("anthropic-version", "2023-06-01")
+        if (target.providerKind == ProviderKind.ANTHROPIC) {
+            requestBuilder.header("anthropic-version", "2023-06-01")
+            val caching = target.sampling.anthropicPromptCaching
+            if (caching.enabled) {
+                val betaHeaders = mutableListOf("prompt-caching-2024-07-31")
+                if (caching.normalizedTtl == "1h") betaHeaders += "extended-cache-ttl-2025-04-11"
+                val existing = target.headers.entries
+                    .filter { it.key.equals("anthropic-beta", ignoreCase = true) }
+                    .flatMap { it.value.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val merged = (existing + betaHeaders).distinct().joinToString(",")
+                if (merged.isNotEmpty()) {
+                    requestBuilder.removeHeader("anthropic-beta")
+                    requestBuilder.header("anthropic-beta", merged)
+                }
+            }
+        }
         return requestBuilder.build()
     }
 
@@ -248,6 +281,7 @@ class OkHttpLlmClient(
             ProviderKind.OPENAI_COMPATIBLE -> {
                 if (target.apiWireMode == OpenAiWireMode.RESPONSES) {
                     val events = mutableListOf<LlmStreamEvent>()
+                    var toolIndex = 0
                     obj.arrayOrNull("output")?.forEach { item ->
                         val outputItem = item.objOrNull() ?: return@forEach
                         when (outputItem.stringOrNull("type")) {
@@ -258,24 +292,24 @@ class OkHttpLlmClient(
                                     "reasoning_text", "summary_text" -> events += LlmStreamEvent.ThinkingDelta(content.stringOrNull("text").orEmpty())
                                 }
                             }
-                            "function_call" -> events += LlmStreamEvent.ToolCallDelta(0, outputItem.stringOrNull("call_id") ?: outputItem.stringOrNull("id"), outputItem.stringOrNull("name"), outputItem.stringOrNull("arguments").orEmpty())
+                            "function_call" -> events += LlmStreamEvent.ToolCallDelta(toolIndex++, outputItem.stringOrNull("call_id") ?: outputItem.stringOrNull("id"), outputItem.stringOrNull("name"), outputItem.stringOrNull("arguments").orEmpty())
                         }
                     }
-                    val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
+                    val usage = parseOpenAiResponsesUsage(obj.objOrNull("usage"))
                     Parsed(events, true, obj.stringOrNull("status"), usage)
                 } else {
                     val choice = obj.arrayOrNull("choices")?.firstOrNull().objOrNull()
                     val message = choice?.objOrNull("message")
                     val events = mutableListOf<LlmStreamEvent>()
                     message?.stringOrNull("content")?.let { events += LlmStreamEvent.TextDelta(it) }
-                    message?.stringOrNull("reasoning_content")?.let { events += LlmStreamEvent.ThinkingDelta(it) }
-                    message?.arrayOrNull("tool_calls")?.forEach { call ->
-                        val c = call.objOrNull() ?: return@forEach
+                    (message?.stringOrNull("reasoning_content") ?: message?.stringOrNull("reasoning"))?.let { events += LlmStreamEvent.ThinkingDelta(it) }
+                    message?.arrayOrNull("tool_calls")?.forEachIndexed { index, call ->
+                        val c = call.objOrNull() ?: return@forEachIndexed
                         val fn = c.objOrNull("function")
-                        events += LlmStreamEvent.ToolCallDelta(0, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
+                        events += LlmStreamEvent.ToolCallDelta(index, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
                     }
-                    val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
-                    Parsed(events, true, choice?.stringOrNull("finish_reason"), usage)
+                    val usage = parseOpenAiUsage(obj.objOrNull("usage"))
+                    Parsed(events, true, choice?.stringOrNull("finish_reason"), usage, parseOpenAiLogprobs(choice?.objOrNull("logprobs")))
                 }
             }
             ProviderKind.ANTHROPIC -> {
@@ -288,13 +322,13 @@ class OkHttpLlmClient(
                         else -> emptyList()
                     }
                 }
-                val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), null) }
+                val usage = parseAnthropicUsage(obj.objOrNull("usage"))
                 Parsed(events, true, obj.stringOrNull("stop_reason"), usage)
             }
             ProviderKind.GEMINI -> parseGemini(target, root).copy(completed = true)
         }
         for (event in parsed.events) emitEvent(event)
-        return LlmStreamEvent.Completed(target.providerId, target.poolEntryId, target.modelId, parsed.finishReason, parsed.usage)
+        return LlmStreamEvent.Completed(target.providerId, target.poolEntryId, target.modelId, parsed.finishReason, parsed.usage, parsed.logprobs)
     }
 
     private suspend fun parseStream(target: ResolvedExecutionTarget, response: Response, emitEvent: suspend (LlmStreamEvent) -> Unit): LlmStreamEvent? {
@@ -303,22 +337,31 @@ class OkHttpLlmClient(
         var finishReason: String? = null
         var usage: TokenUsage? = null
         var streamFailure: LlmStreamEvent.Failed? = null
+        val logprobs = ArrayList<LlmTokenLogprob>()
         val anthropicToolBlocks = HashMap<Int, AnthropicToolBlock>()
+        val geminiToolIndex = intArrayOf(0)
         source.bufferedReader().useLines { lines ->
             var eventName: String? = null
             val data = StringBuilder()
             suspend fun flush() {
                 if (data.isEmpty()) return
                 val raw = data.toString()
-                val result = parseEvent(target, eventName, raw, anthropicToolBlocks)
+                val result = parseEvent(target, eventName, raw, anthropicToolBlocks, geminiToolIndex)
                 if (result.completed) {
                     completed = true
                     if (result.finishReason != null) finishReason = result.finishReason
                 }
                 result.usage?.let { current ->
                     val previous = usage
-                    usage = TokenUsage(current.promptTokens ?: previous?.promptTokens, current.completionTokens ?: previous?.completionTokens, current.totalTokens ?: previous?.totalTokens)
+                    usage = TokenUsage(
+                        current.promptTokens ?: previous?.promptTokens,
+                        current.completionTokens ?: previous?.completionTokens,
+                        current.totalTokens ?: previous?.totalTokens,
+                        current.cacheCreationInputTokens ?: previous?.cacheCreationInputTokens,
+                        current.cacheReadInputTokens ?: previous?.cacheReadInputTokens,
+                    )
                 }
+                if (result.logprobs.isNotEmpty()) logprobs.addAll(result.logprobs)
                 result.events.forEach {
                     if (it is LlmStreamEvent.Failed) streamFailure = it else emitEvent(it)
                 }
@@ -336,13 +379,87 @@ class OkHttpLlmClient(
         }
         if (streamFailure != null) return streamFailure
         if (!completed) return failed(LlmErrorCode.INCOMPLETE_STREAM, "Provider stream ended before completion", true)
-        return LlmStreamEvent.Completed(target.providerId, target.poolEntryId, target.modelId, finishReason, usage)
+        return LlmStreamEvent.Completed(target.providerId, target.poolEntryId, target.modelId, finishReason, usage, logprobs.toList())
     }
 
-    private data class Parsed(val events: List<LlmStreamEvent>, val completed: Boolean = false, val finishReason: String? = null, val usage: TokenUsage? = null)
+    private data class Parsed(
+        val events: List<LlmStreamEvent>,
+        val completed: Boolean = false,
+        val finishReason: String? = null,
+        val usage: TokenUsage? = null,
+        val logprobs: List<LlmTokenLogprob> = emptyList(),
+    )
     private data class AnthropicToolBlock(val id: String?, val name: String?)
 
-    private fun parseEvent(target: ResolvedExecutionTarget, eventName: String?, rawData: String, anthropicToolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
+    private fun parseOpenAiUsage(usage: JsonObject?): TokenUsage? {
+        if (usage == null) return null
+        val cached = usage.objOrNull("prompt_tokens_details")?.intOrNull("cached_tokens")
+            ?: usage.intOrNull("prompt_cache_hit_tokens")
+        return TokenUsage(
+            usage.intOrNull("prompt_tokens"),
+            usage.intOrNull("completion_tokens"),
+            usage.intOrNull("total_tokens"),
+            cacheReadInputTokens = cached,
+        )
+    }
+
+    private fun parseOpenAiResponsesUsage(usage: JsonObject?): TokenUsage? {
+        if (usage == null) return null
+        val cached = usage.objOrNull("input_tokens_details")?.intOrNull("cached_tokens")
+        return TokenUsage(
+            usage.intOrNull("input_tokens"),
+            usage.intOrNull("output_tokens"),
+            usage.intOrNull("total_tokens"),
+            cacheReadInputTokens = cached,
+        )
+    }
+
+    private fun parseAnthropicUsage(usage: JsonObject?): TokenUsage? {
+        if (usage == null) return null
+        return TokenUsage(
+            usage.intOrNull("input_tokens"),
+            usage.intOrNull("output_tokens"),
+            null,
+            cacheCreationInputTokens = usage.intOrNull("cache_creation_input_tokens"),
+            cacheReadInputTokens = usage.intOrNull("cache_read_input_tokens"),
+        )
+    }
+
+    private fun parseGeminiUsage(usage: JsonObject?): TokenUsage? {
+        if (usage == null) return null
+        return TokenUsage(
+            usage.intOrNull("promptTokenCount"),
+            usage.intOrNull("candidatesTokenCount"),
+            usage.intOrNull("totalTokenCount"),
+            cacheReadInputTokens = usage.intOrNull("cachedContentTokenCount"),
+        )
+    }
+
+    private fun parseOpenAiLogprobs(element: JsonElement?): List<LlmTokenLogprob> {
+        val content = (element as? JsonObject)?.arrayOrNull("content") ?: return emptyList()
+        return content.mapNotNull { entry ->
+            val obj = entry.objOrNull() ?: return@mapNotNull null
+            val token = obj.stringOrNull("token") ?: return@mapNotNull null
+            val logprob = (obj["logprob"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+            val bytes = obj.arrayOrNull("bytes")?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+            val top = obj.arrayOrNull("top_logprobs").orEmpty().mapNotNull { topEntry ->
+                val topObj = topEntry.objOrNull() ?: return@mapNotNull null
+                val topToken = topObj.stringOrNull("token") ?: return@mapNotNull null
+                val topLogprob = (topObj["logprob"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+                val topBytes = topObj.arrayOrNull("bytes")?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+                LlmTopLogprob(topToken, topLogprob, topBytes)
+            }
+            LlmTokenLogprob(token, logprob, bytes, top)
+        }
+    }
+
+    private fun parseEvent(
+        target: ResolvedExecutionTarget,
+        eventName: String?,
+        rawData: String,
+        anthropicToolBlocks: MutableMap<Int, AnthropicToolBlock>,
+        geminiToolIndex: IntArray,
+    ): Parsed {
         val data = rawData.trim()
         if (data == "[DONE]") return Parsed(emptyList(), true)
         val element = runCatching { json.parseToJsonElement(data) }.getOrElse { error -> return Parsed(listOf(failed(LlmErrorCode.PROTOCOL_ERROR, "Malformed SSE payload: ${error.message ?: data.take(200)}", false))) }
@@ -353,7 +470,7 @@ class OkHttpLlmClient(
         return when (target.providerKind) {
             ProviderKind.OPENAI_COMPATIBLE -> parseOpenAi(target, eventName, element)
             ProviderKind.ANTHROPIC -> parseAnthropic(target, eventName, element, anthropicToolBlocks)
-            ProviderKind.GEMINI -> parseGemini(target, element)
+            ProviderKind.GEMINI -> parseGemini(target, element, geminiToolIndex)
         }
     }
 
@@ -374,7 +491,7 @@ class OkHttpLlmClient(
                 "response.function_call_arguments.delta" -> Parsed(listOf(LlmStreamEvent.ToolCallDelta(0, obj.stringOrNull("item_id"), obj.stringOrNull("name"), obj.stringOrNull("delta").orEmpty())))
                 "response.completed" -> {
                     val response = obj.objOrNull("response")
-                    val usage = response?.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), it.intOrNull("output_tokens"), it.intOrNull("total_tokens")) }
+                    val usage = parseOpenAiResponsesUsage(response?.objOrNull("usage"))
                     Parsed(emptyList(), true, response?.stringOrNull("status"), usage)
                 }
                 "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)))
@@ -392,8 +509,9 @@ class OkHttpLlmClient(
             val fn = c.objOrNull("function")
             events += LlmStreamEvent.ToolCallDelta(c.intOrNull("index") ?: 0, c.stringOrNull("id"), fn?.stringOrNull("name"), fn?.stringOrNull("arguments").orEmpty())
         }
-        val usage = obj.objOrNull("usage")?.let { TokenUsage(it.intOrNull("prompt_tokens"), it.intOrNull("completion_tokens"), it.intOrNull("total_tokens")) }
-        return Parsed(events, choice?.stringOrNull("finish_reason") != null, choice?.stringOrNull("finish_reason"), usage)
+        val usage = parseOpenAiUsage(obj.objOrNull("usage"))
+        val logprobs = parseOpenAiLogprobs(choice?.objOrNull("logprobs"))
+        return Parsed(events, choice?.stringOrNull("finish_reason") != null, choice?.stringOrNull("finish_reason"), usage, logprobs)
     }
 
     private fun parseAnthropic(target: ResolvedExecutionTarget, event: String?, root: JsonElement, toolBlocks: MutableMap<Int, AnthropicToolBlock>): Parsed {
@@ -423,26 +541,45 @@ class OkHttpLlmClient(
             }
             "message_delta" -> {
                 val delta = obj.objOrNull("delta")
-                val usage = obj.objOrNull("usage")?.let { TokenUsage(null, it.intOrNull("output_tokens"), null) }
+                val usage = obj.objOrNull("usage")?.let {
+                    TokenUsage(
+                        it.intOrNull("input_tokens"),
+                        it.intOrNull("output_tokens"),
+                        null,
+                        cacheCreationInputTokens = it.intOrNull("cache_creation_input_tokens"),
+                        cacheReadInputTokens = it.intOrNull("cache_read_input_tokens"),
+                    )
+                }
                 Parsed(emptyList(), true, delta?.stringOrNull("stop_reason"), usage)
             }
             "message_stop" -> Parsed(emptyList(), true)
-            "message_start" -> Parsed(emptyList(), false, usage = obj.objOrNull("message")?.objOrNull("usage")?.let { TokenUsage(it.intOrNull("input_tokens"), null, null) })
+            "message_start" -> Parsed(emptyList(), false, usage = parseAnthropicUsage(obj.objOrNull("message")?.objOrNull("usage")))
             "error" -> Parsed(listOf(failed(LlmErrorCode.PROVIDER_ERROR, formatProviderError(obj), false)))
             else -> Parsed(emptyList())
         }
     }
 
-    private fun parseGemini(target: ResolvedExecutionTarget, root: JsonElement): Parsed {
+    private fun parseGemini(target: ResolvedExecutionTarget, root: JsonElement, toolIndex: IntArray = intArrayOf(0)): Parsed {
         val obj = root.objOrNull() ?: return Parsed(emptyList())
         val events = ArrayList<LlmStreamEvent>()
         val candidate = obj.arrayOrNull("candidates")?.firstOrNull().objOrNull()
         candidate?.objOrNull("content")?.arrayOrNull("parts")?.forEach { part ->
             val p = part.objOrNull() ?: return@forEach
             p.stringOrNull("text")?.let { text -> if (p.boolOrNull("thought") == true) events += LlmStreamEvent.ThinkingDelta(text) else events += LlmStreamEvent.TextDelta(text) }
-            p.objOrNull("functionCall")?.let { fn -> events += LlmStreamEvent.ToolCallDelta(0, fn.stringOrNull("id"), fn.stringOrNull("name"), fn["args"]?.toString().orEmpty()) }
+            p.objOrNull("functionCall")?.let { fn ->
+                val index = toolIndex[0]++
+                val args = fn["args"]?.takeIf { it !is JsonNull }?.toString() ?: "{}"
+                val signature = p.stringOrNull("thoughtSignature") ?: fn.stringOrNull("thoughtSignature")
+                events += LlmStreamEvent.ToolCallDelta(
+                    index,
+                    fn.stringOrNull("id") ?: "gemini_call_$index",
+                    fn.stringOrNull("name"),
+                    args,
+                    signature,
+                )
+            }
         }
-        val usage = obj.objOrNull("usageMetadata")?.let { TokenUsage(it.intOrNull("promptTokenCount"), it.intOrNull("candidatesTokenCount"), it.intOrNull("totalTokenCount")) }
+        val usage = parseGeminiUsage(obj.objOrNull("usageMetadata"))
         val finish = candidate?.stringOrNull("finishReason")
         return Parsed(events, finish != null, finish, usage)
     }
@@ -517,18 +654,83 @@ class OkHttpLlmClient(
         }
     }
 
+    private fun activeTools(target: ResolvedExecutionTarget, request: LlmRequest): List<LlmToolDefinition> =
+        if (target.sampling.toolCallingEnabled) request.tools else emptyList()
+
+    private fun openAiToolChoice(mode: ToolChoiceMode, name: String?): JsonElement = when (mode) {
+        ToolChoiceMode.AUTO -> JsonPrimitive("auto")
+        ToolChoiceMode.NONE -> JsonPrimitive("none")
+        ToolChoiceMode.REQUIRED -> JsonPrimitive("required")
+        ToolChoiceMode.NAMED -> buildJsonObject {
+            put("type", "function")
+            put("function", buildJsonObject { put("name", name.orEmpty()) })
+        }
+    }
+
     private fun openAiChatBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
-        val messages = buildJsonArray { request.messages.forEach { message -> add(buildJsonObject {
-            put("role", message.role)
-            sanitizeOpenAiName(message.name)?.let { put("name", it) }
-            if (message.attachments.isEmpty()) put("content", message.content) else put("content", buildJsonArray {
-                if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
-                message.attachments.forEach { part -> add(attachmentJson(part, responses = false)) }
-            })
-        }) } }
+        val messages = buildJsonArray {
+            request.messages.forEach { message ->
+                add(buildJsonObject {
+                    put("role", message.role)
+                    sanitizeOpenAiName(message.name)?.let { put("name", it) }
+                    when {
+                        message.role == "tool" -> {
+                            put("tool_call_id", message.toolCallId ?: "")
+                            put("content", message.content)
+                        }
+                        message.toolCalls.isNotEmpty() -> {
+                            if (message.content.isNotEmpty()) put("content", message.content) else put("content", JsonNull)
+                            put("tool_calls", buildJsonArray {
+                                message.toolCalls.forEach { call ->
+                                    add(buildJsonObject {
+                                        put("id", call.id)
+                                        put("type", "function")
+                                        put("function", buildJsonObject {
+                                            put("name", call.name)
+                                            put("arguments", call.arguments)
+                                        })
+                                    })
+                                }
+                            })
+                        }
+                        message.attachments.isEmpty() -> put("content", message.content)
+                        else -> put("content", buildJsonArray {
+                            if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
+                            message.attachments.forEach { part -> add(attachmentJson(part, responses = false)) }
+                        })
+                    }
+                })
+            }
+        }
+        val sampling = target.sampling
+        val tools = activeTools(target, request)
         return buildJsonObject {
             put("model", target.modelId); put("messages", messages); put("stream", request.stream)
-            samplingJson(target.sampling).forEach { (key, value) -> put(key, value) }
+            samplingJson(sampling).forEach { (key, value) -> put(key, value) }
+            if (tools.isNotEmpty()) {
+                put("tools", buildJsonArray {
+                    tools.forEach { tool ->
+                        add(buildJsonObject {
+                            put("type", "function")
+                            put("function", buildJsonObject {
+                                put("name", tool.name)
+                                put("description", tool.description)
+                                put("parameters", tool.parameters)
+                                tool.strict?.let { put("strict", it) }
+                            })
+                        })
+                    }
+                })
+                put("tool_choice", openAiToolChoice(request.toolChoiceMode ?: ToolChoiceMode.AUTO, request.toolChoiceName))
+            }
+            if (sampling.logitBias.isNotEmpty()) {
+                put("logit_bias", buildJsonObject { sampling.logitBias.forEach { (token, bias) -> put(token, JsonPrimitive(bias.coerceIn(-100.0, 100.0))) } })
+            }
+            if (sampling.logprobs || sampling.topLogprobs != null) {
+                put("logprobs", true)
+                sampling.topLogprobs?.let { put("top_logprobs", it.coerceIn(0, 20)) }
+            }
+            (request.reasoningEffort ?: sampling.reasoningEffort)?.let { put("reasoning_effort", it) }
             if (request.stream) put("stream_options", buildJsonObject { put("include_usage", true) })
         }.toString().toRequestBody(JSON)
     }
@@ -540,6 +742,31 @@ class OkHttpLlmClient(
             message.attachments.forEach { add(attachmentJson(it, responses = true)) }
         }) }) } })
         samplingJson(target.sampling).forEach { (key, value) -> put(key.replace("max_tokens", "max_output_tokens"), value) }
+        val tools = activeTools(target, request)
+        if (tools.isNotEmpty()) {
+            put("tools", buildJsonArray {
+                tools.forEach { tool ->
+                    add(buildJsonObject {
+                        put("type", "function")
+                        put("name", tool.name)
+                        put("description", tool.description)
+                        put("parameters", tool.parameters)
+                        tool.strict?.let { put("strict", it) }
+                    })
+                }
+            })
+            request.toolChoiceMode?.let { mode ->
+                when (mode) {
+                    ToolChoiceMode.AUTO -> put("tool_choice", "auto")
+                    ToolChoiceMode.NONE -> put("tool_choice", "none")
+                    ToolChoiceMode.REQUIRED -> put("tool_choice", "required")
+                    ToolChoiceMode.NAMED -> put("tool_choice", buildJsonObject { put("type", "function"); put("name", request.toolChoiceName.orEmpty()) })
+                }
+            }
+        }
+        (request.reasoningEffort ?: target.sampling.reasoningEffort)?.let { effort ->
+            put("reasoning", buildJsonObject { put("effort", effort) })
+        }
     }.toString().toRequestBody(JSON)
 
     private fun attachmentJson(part: LlmAttachmentPart, responses: Boolean): JsonObject = when (part.kind) {
@@ -554,78 +781,383 @@ class OkHttpLlmClient(
         AttachmentKind.DOCUMENT_TEXT -> buildJsonObject { put("type", if (responses) "input_text" else "text"); put("text", part.fallbackText) }
     }
 
+    private data class AnthropicTurnDraft(
+        val role: String,
+        val blocks: MutableList<JsonElement> = mutableListOf(),
+        val texts: MutableList<String> = mutableListOf(),
+        var structured: Boolean = false,
+    )
+
+    private data class GeminiTurnDraft(
+        val role: String,
+        val parts: MutableList<JsonElement> = mutableListOf(),
+        var plain: Boolean = true,
+    )
+
+    private fun parseToolArguments(arguments: String): JsonObject {
+        val trimmed = arguments.trim()
+        if (trimmed.isEmpty()) return JsonObject(emptyMap())
+        val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull()
+        return parsed as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    private fun withoutSchema(parameters: JsonObject): JsonObject =
+        if ("$" + "schema" in parameters) JsonObject(parameters - ("$" + "schema")) else parameters
+
     private fun anthropicBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
-        if (request.messages.none { it.attachments.isNotEmpty() }) {
-            val systems = request.messages.filter { it.role == "system" }.map { it.content }
-            val turns = mutableListOf<Pair<String, String>>()
-            request.messages.filterNot { it.role == "system" }.forEach { message ->
-                val role = if (message.role == "assistant") "assistant" else "user"
-                val previous = turns.lastOrNull()
-                if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}" else turns += role to message.content
-            }
-            if (turns.isEmpty()) turns += "user" to "\\u200b" else if (turns.first().first == "assistant") turns.add(0, "user" to "\\u200b")
-            return buildJsonObject {
-                put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
-                put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content.ifEmpty { "\\u200b" }) }) } })
-                if (systems.isNotEmpty()) put("system", systems.joinToString("\n\n"))
-                target.sampling.temperature?.let { put("temperature", it) }
-            }.toString().toRequestBody(JSON)
-        }
+        val sampling = target.sampling
+        val caching = sampling.anthropicPromptCaching
+        val forceBlocks = caching.enabled
+        val effectiveTools = if (request.toolChoiceMode == ToolChoiceMode.NONE) emptyList() else activeTools(target, request)
+        val cacheControl = caching.cacheControlJson()
         val systems = request.messages.filter { it.role == "system" }.map { it.content }
-        val turns = mutableListOf<Pair<String, JsonArray>>()
+        val turns = mutableListOf<AnthropicTurnDraft>()
+        val toolNamesById = HashMap<String, String>()
         request.messages.filterNot { it.role == "system" }.forEach { message ->
             val role = if (message.role == "assistant") "assistant" else "user"
-            val blocks = buildJsonArray {
-                if (message.content.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.content) })
-                message.attachments.forEach { part -> when (part.kind) {
-                    AttachmentKind.IMAGE -> add(buildJsonObject { put("type", "image"); put("source", buildJsonObject { put("type", "base64"); put("media_type", part.mimeType); put("data", part.base64Data.orEmpty()) }) })
-                    AttachmentKind.PDF -> add(buildJsonObject { put("type", "document"); put("source", buildJsonObject { put("type", "base64"); put("media_type", "application/pdf"); put("data", part.base64Data.orEmpty()) }) })
-                    AttachmentKind.DOCUMENT_TEXT -> add(buildJsonObject { put("type", "text"); put("text", part.fallbackText) })
-                } }
+            val messageBlocks = mutableListOf<JsonElement>()
+            val messageTexts = mutableListOf<String>()
+            var structured = forceBlocks
+            when {
+                message.role == "assistant" && message.toolCalls.isNotEmpty() -> {
+                    structured = true
+                    if (message.content.isNotEmpty()) {
+                        messageBlocks += buildJsonObject { put("type", "text"); put("text", message.content) }
+                        messageTexts += message.content
+                    }
+                    message.toolCalls.forEach { call ->
+                        toolNamesById[call.id] = call.name
+                        messageBlocks += buildJsonObject {
+                            put("type", "tool_use")
+                            put("id", call.id)
+                            put("name", call.name)
+                            put("input", parseToolArguments(call.arguments))
+                        }
+                    }
+                }
+                message.role == "tool" -> {
+                    structured = true
+                    messageBlocks += buildJsonObject {
+                        put("type", "tool_result")
+                        put("tool_use_id", message.toolCallId ?: "")
+                        put("content", message.content)
+                    }
+                }
+                message.attachments.isNotEmpty() -> {
+                    structured = true
+                    if (message.content.isNotEmpty()) {
+                        messageBlocks += buildJsonObject { put("type", "text"); put("text", message.content) }
+                        messageTexts += message.content
+                    }
+                    message.attachments.forEach { part ->
+                        when (part.kind) {
+                            AttachmentKind.IMAGE -> messageBlocks += buildJsonObject {
+                                put("type", "image")
+                                put("source", buildJsonObject {
+                                    put("type", "base64")
+                                    put("media_type", part.mimeType)
+                                    put("data", part.base64Data.orEmpty())
+                                })
+                            }
+                            AttachmentKind.PDF -> messageBlocks += buildJsonObject {
+                                put("type", "document")
+                                put("source", buildJsonObject {
+                                    put("type", "base64")
+                                    put("media_type", "application/pdf")
+                                    put("data", part.base64Data.orEmpty())
+                                })
+                            }
+                            AttachmentKind.DOCUMENT_TEXT -> messageBlocks += buildJsonObject { put("type", "text"); put("text", part.fallbackText) }
+                        }
+                    }
+                }
+                else -> {
+                    val textForBlock = if (message.content.isEmpty()) "\u200b" else message.content
+                    if (message.content.isNotEmpty() || forceBlocks) {
+                        messageBlocks += buildJsonObject { put("type", "text"); put("text", textForBlock) }
+                    }
+                    messageTexts += message.content
+                }
             }
-            val previous = turns.lastOrNull()
-            if (previous?.first == role) turns[turns.lastIndex] = role to buildJsonArray { previous.second.forEach { add(it) }; blocks.forEach { add(it) } } else turns += role to blocks
+            val last = turns.lastOrNull()
+            if (last != null && last.role == role) {
+                if (structured) {
+                    if (!last.structured) {
+                        val combined = last.texts.joinToString("\n\n")
+                        last.blocks.clear()
+                        if (combined.isNotEmpty()) last.blocks += buildJsonObject { put("type", "text"); put("text", combined) }
+                        last.structured = true
+                    }
+                    last.blocks += messageBlocks
+                } else if (last.structured) {
+                    last.blocks += messageBlocks
+                } else {
+                    last.texts += messageTexts
+                    last.blocks += messageBlocks
+                }
+            } else {
+                turns += AnthropicTurnDraft(role, messageBlocks.toMutableList(), messageTexts.toMutableList(), structured)
+            }
         }
-        if (turns.isEmpty()) turns += "user" to buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", "\\u200b") }) }
-        else if (turns.first().first == "assistant") turns.add(0, "user" to buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", "\\u200b") }) })
+        if (turns.isEmpty()) {
+            turns += AnthropicTurnDraft("user", mutableListOf(buildJsonObject { put("type", "text"); put("text", "\u200b") }), mutableListOf(""), true)
+        } else if (turns.first().role == "assistant") {
+            turns.add(0, AnthropicTurnDraft("user", mutableListOf(buildJsonObject { put("type", "text"); put("text", "\u200b") }), mutableListOf(""), true))
+        }
+
+        var usedBreakpoints = 0
+        val toolsJson = if (effectiveTools.isEmpty()) null else buildJsonArray {
+            effectiveTools.forEachIndexed { index, tool ->
+                add(buildJsonObject {
+                    put("name", tool.name)
+                    if (tool.description.isNotEmpty()) put("description", tool.description)
+                    put("input_schema", withoutSchema(tool.parameters))
+                    if (caching.enabled && caching.cacheSystemPrompt && index == effectiveTools.lastIndex) {
+                        put("cache_control", cacheControl)
+                    }
+                })
+            }
+        }
+        if (toolsJson != null && caching.enabled && caching.cacheSystemPrompt) usedBreakpoints++
+
+        val systemJson: JsonElement? = if (systems.isEmpty()) null else if (!caching.enabled) {
+            JsonPrimitive(systems.joinToString("\n\n"))
+        } else {
+            var systemCached = false
+            val blocks = buildJsonArray {
+                systems.forEachIndexed { index, system ->
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", system)
+                        if (caching.cacheSystemPrompt && index == systems.lastIndex && usedBreakpoints < 4) {
+                            put("cache_control", cacheControl)
+                            systemCached = true
+                        }
+                    })
+                }
+            }
+            if (systemCached) usedBreakpoints++
+            blocks
+        }
+
+        if (caching.enabled && caching.cacheDepth >= 0 && usedBreakpoints < 4) {
+            var passedPrefill = false
+            var depth = 0
+            var previousRole = ""
+            for (index in turns.indices.reversed()) {
+                val turn = turns[index]
+                if (!passedPrefill && turn.role == "assistant") continue
+                passedPrefill = true
+                if (turn.role != previousRole) {
+                    if ((depth == caching.cacheDepth || depth == caching.cacheDepth + 2) && usedBreakpoints < 4) {
+                        val blockIndex = turn.blocks.indexOfLast { it is JsonObject }
+                        if (blockIndex >= 0) {
+                            val block = turn.blocks[blockIndex] as JsonObject
+                            turn.blocks[blockIndex] = JsonObject(block + ("cache_control" to cacheControl))
+                            usedBreakpoints++
+                        }
+                    }
+                    if (depth == caching.cacheDepth + 2) break
+                    depth++
+                    previousRole = turn.role
+                }
+            }
+        }
+
         return buildJsonObject {
-            put("model", target.modelId); put("stream", request.stream); put("max_tokens", target.sampling.maxOutputTokens ?: 1024)
-            put("messages", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content) }) } })
-            if (systems.isNotEmpty()) put("system", systems.joinToString("\n\n"))
-            target.sampling.temperature?.let { put("temperature", it) }
+            put("model", target.modelId)
+            put("stream", request.stream)
+            put("max_tokens", sampling.maxOutputTokens ?: 1024)
+            put("messages", buildJsonArray {
+                turns.forEach { turn ->
+                    add(buildJsonObject {
+                        put("role", turn.role)
+                        if (turn.structured) {
+                            put("content", JsonArray(turn.blocks))
+                        } else {
+                            put("content", turn.texts.joinToString("\n\n").ifEmpty { "\u200b" })
+                        }
+                    })
+                }
+            })
+            systemJson?.let { put("system", it) }
+            toolsJson?.let { put("tools", it) }
+            if (effectiveTools.isNotEmpty()) {
+                val mode = request.toolChoiceMode ?: ToolChoiceMode.AUTO
+                when (mode) {
+                    ToolChoiceMode.AUTO -> put("tool_choice", buildJsonObject { put("type", "auto") })
+                    ToolChoiceMode.REQUIRED -> put("tool_choice", buildJsonObject { put("type", "any") })
+                    ToolChoiceMode.NAMED -> put("tool_choice", buildJsonObject { put("type", "tool"); put("name", request.toolChoiceName.orEmpty()) })
+                    ToolChoiceMode.NONE -> Unit
+                }
+            }
+            sampling.temperature?.let { put("temperature", it) }
+            sampling.topP?.let { put("top_p", it) }
+            sampling.topK?.let { put("top_k", it) }
+            if (sampling.stopSequences is OptionalField.Explicit) {
+                put("stop_sequences", Json.encodeToJsonElement((sampling.stopSequences as OptionalField.Explicit<List<String>>).value))
+            }
         }.toString().toRequestBody(JSON)
     }
 
     private fun geminiBody(target: ResolvedExecutionTarget, request: LlmRequest): okhttp3.RequestBody {
-        if (request.messages.none { it.attachments.isNotEmpty() }) {
-            val systems = request.messages.filter { it.role == "system" }.map { it.content }
-            val turns = mutableListOf<Pair<String, String>>()
-            request.messages.filterNot { it.role == "system" }.forEach { message ->
-                val role = if (message.role == "assistant") "model" else "user"
-                val previous = turns.lastOrNull()
-                if (previous?.first == role) turns[turns.lastIndex] = role to "${previous.second}\n\n${message.content}" else turns += role to message.content
-            }
-            if (turns.isEmpty()) turns += "user" to "\\u200b" else if (turns.first().first == "model") turns.add(0, "user" to "\\u200b")
-            return buildJsonObject {
-                put("contents", buildJsonArray { turns.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("parts", buildJsonArray { add(buildJsonObject { put("text", content) }) }) }) } })
-                if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systems.joinToString("\n\n")) }) }) })
-                put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
-            }.toString().toRequestBody(JSON)
-        }
+        val sampling = target.sampling
         val systems = request.messages.filter { it.role == "system" }.map { it.content }
+        val tools = activeTools(target, request)
+        val toolNamesById = HashMap<String, String>()
+        val turns = mutableListOf<GeminiTurnDraft>()
+        request.messages.filterNot { it.role == "system" }.forEach { message ->
+            val role = if (message.role == "assistant") "model" else "user"
+            val parts = mutableListOf<JsonElement>()
+            var plain = false
+            when {
+                message.role == "assistant" && message.toolCalls.isNotEmpty() -> {
+                    if (message.content.isNotEmpty()) {
+                        parts += buildJsonObject {
+                            put("text", message.content)
+                            message.thoughtSignature?.takeIf { it.isNotBlank() }?.let { put("thoughtSignature", it) }
+                        }
+                    }
+                    message.toolCalls.forEach { call ->
+                        toolNamesById[call.id] = call.name
+                        parts += buildJsonObject {
+                            put("functionCall", buildJsonObject {
+                                put("name", call.name)
+                                put("args", parseToolArguments(call.arguments))
+                            })
+                            val signature = call.thoughtSignature ?: message.thoughtSignature
+                            if (!signature.isNullOrBlank()) put("thoughtSignature", signature)
+                        }
+                    }
+                }
+                message.role == "tool" -> {
+                    val toolName = message.name?.takeIf { it.isNotBlank() } ?: toolNamesById[message.toolCallId] ?: "unknown"
+                    parts += buildJsonObject {
+                        put("functionResponse", buildJsonObject {
+                            put("name", toolName)
+                            put("response", buildJsonObject {
+                                put("name", toolName)
+                                put("content", message.content)
+                            })
+                        })
+                    }
+                }
+                message.content.isNotEmpty() || message.attachments.isNotEmpty() -> {
+                    if (message.content.isNotEmpty()) {
+                        parts += buildJsonObject {
+                            put("text", message.content)
+                            if (message.role == "assistant") {
+                                message.thoughtSignature?.takeIf { it.isNotBlank() }?.let { put("thoughtSignature", it) }
+                            }
+                        }
+                    }
+                    message.attachments.forEach { part ->
+                        when (part.kind) {
+                            AttachmentKind.IMAGE, AttachmentKind.PDF -> parts += buildJsonObject {
+                                put("inlineData", buildJsonObject {
+                                    put("mimeType", if (part.kind == AttachmentKind.PDF) "application/pdf" else part.mimeType)
+                                    put("data", part.base64Data.orEmpty())
+                                })
+                            }
+                            AttachmentKind.DOCUMENT_TEXT -> parts += buildJsonObject { put("text", part.fallbackText) }
+                        }
+                    }
+                    plain = message.attachments.isEmpty()
+                }
+                else -> {
+                    parts += buildJsonObject { put("text", "") }
+                    plain = true
+                }
+            }
+            val last = turns.lastOrNull()
+            if (last != null && last.role == role) {
+                val firstPart = parts.firstOrNull() as? JsonObject
+                val firstText = firstPart?.stringOrNull("text")
+                if (last.plain && plain && parts.size == 1 && firstText != null && last.parts.isNotEmpty()) {
+                    val textIndex = last.parts.indexOfLast { it is JsonObject && it["text"] != null }
+                    if (textIndex >= 0) {
+                        val old = last.parts[textIndex] as JsonObject
+                        val oldText = old["text"]!!.jsonPrimitive.content
+                        last.parts[textIndex] = JsonObject(old + ("text" to JsonPrimitive(oldText + "\n\n" + firstText)))
+                    } else {
+                        last.parts += parts
+                    }
+                } else {
+                    last.parts += parts
+                    last.plain = false
+                }
+            } else {
+                turns += GeminiTurnDraft(role, parts.toMutableList(), plain)
+            }
+        }
+        if (turns.isEmpty()) {
+            turns += GeminiTurnDraft("user", mutableListOf(buildJsonObject { put("text", "\u200b") }), false)
+        } else if (turns.first().role == "model") {
+            turns.add(0, GeminiTurnDraft("user", mutableListOf(buildJsonObject { put("text", "\u200b") }), false))
+        }
+
         return buildJsonObject {
-            put("contents", buildJsonArray { request.messages.filterNot { it.role == "system" }.forEach { message -> add(buildJsonObject {
-                put("role", if (message.role == "assistant") "model" else "user")
-                put("parts", buildJsonArray {
-                    if (message.content.isNotEmpty()) add(buildJsonObject { put("text", message.content) })
-                    message.attachments.forEach { part -> when (part.kind) {
-                        AttachmentKind.IMAGE, AttachmentKind.PDF -> add(buildJsonObject { put("inlineData", buildJsonObject { put("mimeType", if (part.kind == AttachmentKind.PDF) "application/pdf" else part.mimeType); put("data", part.base64Data.orEmpty()) }) })
-                        AttachmentKind.DOCUMENT_TEXT -> add(buildJsonObject { put("text", part.fallbackText) })
-                    } }
+            put("contents", buildJsonArray {
+                turns.forEach { turn ->
+                    add(buildJsonObject {
+                        put("role", turn.role)
+                        put("parts", JsonArray(turn.parts))
+                    })
+                }
+            })
+            if (systems.isNotEmpty()) {
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray { add(buildJsonObject { put("text", systems.joinToString("\n\n")) }) })
                 })
-            }) } })
-            if (systems.isNotEmpty()) put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { systems.forEach { add(buildJsonObject { put("text", it) }) } }) })
-            put("generationConfig", buildJsonObject { target.sampling.temperature?.let { put("temperature", it) }; target.sampling.topP?.let { put("topP", it) }; target.sampling.maxOutputTokens?.let { put("maxOutputTokens", it) } })
+            }
+            put("generationConfig", buildJsonObject {
+                sampling.temperature?.let { put("temperature", it) }
+                sampling.topP?.let { put("topP", it) }
+                sampling.topK?.let { put("topK", it) }
+                sampling.maxOutputTokens?.let { put("maxOutputTokens", it) }
+                sampling.presencePenalty?.let { put("presencePenalty", it) }
+                sampling.frequencyPenalty?.let { put("frequencyPenalty", it) }
+                if (sampling.stopSequences is OptionalField.Explicit) {
+                    put("stopSequences", Json.encodeToJsonElement((sampling.stopSequences as OptionalField.Explicit<List<String>>).value))
+                }
+            })
+            put("safetySettings", buildJsonArray {
+                sampling.geminiSafety.resolvedThresholds().forEach { (category, level) ->
+                    add(buildJsonObject {
+                        put("category", category.wireName)
+                        put("threshold", level.wireName)
+                    })
+                }
+            })
+            if (tools.isNotEmpty()) {
+                put("tools", buildJsonArray {
+                    add(buildJsonObject {
+                        put("functionDeclarations", buildJsonArray {
+                            tools.forEach { tool ->
+                                add(buildJsonObject {
+                                    put("name", tool.name)
+                                    if (tool.description.isNotEmpty()) put("description", tool.description)
+                                    put("parameters", withoutSchema(tool.parameters))
+                                })
+                            }
+                        })
+                    })
+                })
+                val mode = request.toolChoiceMode ?: ToolChoiceMode.AUTO
+                put("toolConfig", buildJsonObject {
+                    put("functionCallingConfig", buildJsonObject {
+                        when (mode) {
+                            ToolChoiceMode.AUTO -> put("mode", "AUTO")
+                            ToolChoiceMode.NONE -> put("mode", "NONE")
+                            ToolChoiceMode.REQUIRED -> put("mode", "ANY")
+                            ToolChoiceMode.NAMED -> {
+                                put("mode", "ANY")
+                                request.toolChoiceName?.takeIf { it.isNotBlank() }?.let { put("allowedFunctionNames", JsonArray(listOf(JsonPrimitive(it)))) }
+                            }
+                        }
+                    })
+                })
+            }
         }.toString().toRequestBody(JSON)
     }
 

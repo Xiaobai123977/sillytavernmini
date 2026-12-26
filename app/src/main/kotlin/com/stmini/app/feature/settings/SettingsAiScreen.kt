@@ -482,6 +482,7 @@ private fun AddPoolModelDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditPoolEntryDialog(
     entry: AiPoolEntry,
@@ -508,6 +509,15 @@ private fun EditPoolEntryDialog(
     var maxTok by remember(entry.id) { mutableStateOf(entry.sampling.maxOutputTokens?.toString().orEmpty()) }
     var presencePenalty by remember(entry.id) { mutableStateOf(formatDecimal(entry.sampling.presencePenalty)) }
     var frequencyPenalty by remember(entry.id) { mutableStateOf(formatDecimal(entry.sampling.frequencyPenalty)) }
+    var toolCallingEnabled by remember(entry.id) { mutableStateOf(entry.sampling.toolCallingEnabled) }
+    var anthropicCaching by remember(entry.id) { mutableStateOf(entry.sampling.anthropicPromptCaching.enabled) }
+    var anthropicCacheTtl by remember(entry.id) { mutableStateOf(entry.sampling.anthropicPromptCaching.ttl ?: "5m") }
+    var anthropicCacheDepth by remember(entry.id) { mutableStateOf(entry.sampling.anthropicPromptCaching.cacheDepth.toString()) }
+    var geminiSafety by remember(entry.id) { mutableStateOf(entry.sampling.geminiSafety.defaultLevel ?: GeminiSafetyLevel.OFF) }
+    var logprobsEnabled by remember(entry.id) { mutableStateOf(entry.sampling.logprobs || entry.sampling.topLogprobs != null) }
+    var topLogprobsText by remember(entry.id) { mutableStateOf(entry.sampling.topLogprobs?.toString().orEmpty()) }
+    var logitBiasText by remember(entry.id) { mutableStateOf(entry.sampling.logitBias.entries.joinToString(", ") { it.key + ":" + it.value }) }
+    var reasoningEffortText by remember(entry.id) { mutableStateOf(entry.sampling.reasoningEffort.orEmpty()) }
     var showSampling by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -559,6 +569,40 @@ private fun EditPoolEntryDialog(
                             EditorialTextField(presencePenalty, { presencePenalty = it }, label = "话题新颖度", modifier = Modifier.weight(1f))
                             EditorialTextField(frequencyPenalty, { frequencyPenalty = it }, label = "重复抑制", modifier = Modifier.weight(1f))
                         }
+                        HairlineDivider()
+                        EditorialSwitchRow("启用工具调用（Tool Calling）", toolCallingEnabled, { toolCallingEnabled = it })
+                        EditorialSwitchRow("Anthropic Prompt Caching", anthropicCaching, { anthropicCaching = it })
+                        if (anthropicCaching) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                EditorialTextField(anthropicCacheDepth, { anthropicCacheDepth = it }, label = "缓存历史深度", modifier = Modifier.weight(1f))
+                                SunkenSegmentedBar(
+                                    items = listOf("5m", "1h"),
+                                    selectedIndex = if (anthropicCacheTtl == "1h") 1 else 0,
+                                    onSelect = { anthropicCacheTtl = listOf("5m", "1h")[it] },
+                                )
+                            }
+                        }
+                        Text("Gemini Safety 过滤档位", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GeminiSafetyLevel.entries.forEach { level ->
+                                SunkenChip(level.wireName, selected = geminiSafety == level, onClick = { geminiSafety = level })
+                            }
+                        }
+                        EditorialSwitchRow("返回 Logprobs 概率", logprobsEnabled, { logprobsEnabled = it })
+                        if (logprobsEnabled) {
+                            EditorialTextField(topLogprobsText, { topLogprobsText = it }, label = "Top Logprobs（留空默认）")
+                        }
+                        EditorialTextField(
+                            logitBiasText,
+                            { logitBiasText = it },
+                            label = "Logit Bias（token:权重，逗号分隔，范围 -100~100）",
+                            placeholder = "例如：878:5, 1234:-10",
+                        )
+                        EditorialTextField(
+                            reasoningEffortText,
+                            { reasoningEffortText = it },
+                            label = "推理强度 reasoning_effort（可选：low/medium/high）",
+                        )
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -575,6 +619,13 @@ private fun EditPoolEntryDialog(
         confirmButton = {
             TextButton(onClick = {
                 scope.launch {
+                    val biasMap = logitBiasText.split(',', ';', '\n').mapNotNull { part ->
+                        val separator = part.lastIndexOf(':')
+                        if (separator <= 0) return@mapNotNull null
+                        val token = part.substring(0, separator).trim()
+                        val weight = part.substring(separator + 1).trim().toDoubleOrNull()
+                        if (token.isNotEmpty() && weight != null) token to weight else null
+                    }.toMap()
                     val sampling = SamplingConfig.of(
                         temperature = temp.toDoubleOrNull(),
                         topP = topP.toDoubleOrNull(),
@@ -583,6 +634,21 @@ private fun EditPoolEntryDialog(
                         presencePenalty = presencePenalty.toDoubleOrNull(),
                         frequencyPenalty = frequencyPenalty.toDoubleOrNull(),
                         stopSequences = entry.sampling.stopSequences,
+                        logitBias = biasMap,
+                        logprobs = logprobsEnabled,
+                        topLogprobs = if (logprobsEnabled) topLogprobsText.toIntOrNull() else null,
+                        reasoningEffort = reasoningEffortText.trim().takeIf { it.isNotEmpty() },
+                        anthropicPromptCaching = AnthropicPromptCachingConfig(
+                            enabled = anthropicCaching,
+                            cacheSystemPrompt = entry.sampling.anthropicPromptCaching.cacheSystemPrompt,
+                            cacheDepth = anthropicCacheDepth.toIntOrNull() ?: entry.sampling.anthropicPromptCaching.cacheDepth,
+                            ttl = anthropicCacheTtl.takeIf { anthropicCaching && it in setOf("5m", "1h") },
+                        ),
+                        geminiSafety = GeminiSafetyConfig(
+                            defaultLevel = geminiSafety,
+                            categoryThresholds = entry.sampling.geminiSafety.categoryThresholds,
+                        ),
+                        toolCallingEnabled = toolCallingEnabled,
                     )
                     val r = vm.savePoolEntry(
                         providerId = entry.providerId,

@@ -99,6 +99,10 @@ class ModelConfigResolverImpl(
     private fun mergeSampling(base: SamplingConfig, override: SamplingConfig?): SamplingConfig {
         if (override == null) return base
         val stops = if (override.stopSequences is OptionalField.Explicit) override.stopSequences else base.stopSequences
+        val caching = if (override.anthropicPromptCaching.enabled || override.anthropicPromptCaching != AnthropicPromptCachingConfig()) {
+            override.anthropicPromptCaching
+        } else base.anthropicPromptCaching
+        val geminiSafety = if (override.geminiSafety != GeminiSafetyConfig()) override.geminiSafety else base.geminiSafety
         return SamplingConfig.of(
             temperature = override.temperature ?: base.temperature,
             topP = override.topP ?: base.topP,
@@ -107,6 +111,13 @@ class ModelConfigResolverImpl(
             presencePenalty = override.presencePenalty ?: base.presencePenalty,
             frequencyPenalty = override.frequencyPenalty ?: base.frequencyPenalty,
             stopSequences = stops,
+            logitBias = base.logitBias + override.logitBias,
+            logprobs = base.logprobs || override.logprobs,
+            topLogprobs = override.topLogprobs ?: base.topLogprobs,
+            reasoningEffort = override.reasoningEffort ?: base.reasoningEffort,
+            anthropicPromptCaching = caching,
+            geminiSafety = geminiSafety,
+            toolCallingEnabled = base.toolCallingEnabled && override.toolCallingEnabled,
         )
     }
 }
