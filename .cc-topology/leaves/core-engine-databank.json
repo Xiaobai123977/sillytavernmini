@@ -1,0 +1,38 @@
+{
+  "parent": "core-engine-memory",
+  "nodes": [
+    {
+      "id": "core-engine-databank-service",
+      "name": "Data Bank Service",
+      "kind": "component",
+      "summary": "文档导入、确定性切分、可选向量嵌入与混合检索服务",
+      "description": "DataBankService 暴露 StateFlow<DataBankSnapshot> 与 restore()；addTextDocument/addDocumentFromBytes 校验并按 chunkSizeChars/chunkOverlapChars 确定性 O(N) 切分（步长 >= 1、上限 200 块、单文档 512KB）；query 按 GLOBAL/CHARACTER/CHAT 严格作用域过滤，CJK 双/三元组+拉丁词元词法得分 0.7*余弦+0.3*词法混合评分；buildPromptInjection 按 injectTemplate 与 maxInjectChars 封顶注入；向量嵌入 best-effort，绝不阻断入库与离线检索。",
+      "constraints": [
+        "聊天 A 的私有文档绝不泄漏进聊天 B",
+        "向量 API 未配置或离线时词法检索 100% 可用",
+        "deleteDocument 同时移除文本块与派生向量"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/databank/DataBankService.kt",
+          "symbols": [
+            "DataBankService",
+            "DataBankService.query",
+            "DataBankService.buildPromptInjection",
+            "DataBankService.addTextDocument",
+            "DataBankService.addDocumentFromBytes",
+            "DataBankService.deleteDocument"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-databank-service",
+      "to": "core-model-databank",
+      "label": "消费资料库模型与端口",
+      "direction": "oneway"
+    }
+  ]
+}

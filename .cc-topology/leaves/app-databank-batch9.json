@@ -1,0 +1,39 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-feature-manage-databank-section",
+      "name": "DataBankSection",
+      "kind": "screen",
+      "summary": "资料库中文编辑风格管理界面",
+      "description": "DataBankSection 提供作用域过滤 chips（全部/全局/角色/单聊）、SAF 导入文档与手动新建文本条目对话框、文档卡片（作用域徽章/块数/字数/启用开关/预览/删除）、紧凑召回配置（启用开关、Top-K、相似度阈值）与检索测试实时命中展示；DataBankHost 以 @Volatile service 持有 DataBankService，容器装配前后界面均可安全渲染。",
+      "constraints": [
+        "service 为 null 时不崩溃，渲染空状态",
+        "SAF 导入失败仅提示不崩溃"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/DataBankSection.kt",
+          "symbols": [
+            "DataBankHost",
+            "DataBankSection"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/resources/ResourcesScreen.kt",
+          "symbols": [
+            "ResourceSection.DATA_BANK"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-manage-databank-section",
+      "to": "core-engine-databank-service",
+      "label": "渲染并调用资料库服务",
+      "direction": "oneway"
+    }
+  ]
+}

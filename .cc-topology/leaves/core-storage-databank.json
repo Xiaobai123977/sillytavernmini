@@ -1,0 +1,32 @@
+{
+  "parent": "core-storage-memory",
+  "nodes": [
+    {
+      "id": "core-storage-databank-store",
+      "name": "JVM Data Bank Store",
+      "kind": "class",
+      "summary": "基于 RecoverableBlobStore 的资料库快照与派生向量原子持久化",
+      "description": "JvmDataBankStore 实现 DataBankStorePort，以 databank_state / databank_vectors 两个键把快照与向量分别原子提交到 RecoverableBlobStore；ReentrantLock 保证线程安全，损坏数据优雅回落，reloadFromStore 支持备份恢复后重载。",
+      "constraints": [
+        "快照与向量为派生数据分键原子提交",
+        "缺失/损坏 blob 回落空快照与空向量"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/databank/JvmDataBankStore.kt",
+          "symbols": [
+            "JvmDataBankStore"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-storage-databank-store",
+      "to": "core-model-databank",
+      "label": "持久化资料库模型",
+      "direction": "oneway"
+    }
+  ]
+}
