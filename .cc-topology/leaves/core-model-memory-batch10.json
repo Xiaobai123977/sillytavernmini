@@ -1,0 +1,26 @@
+{
+  "parent": "core-model-memory",
+  "nodes": [
+    {
+      "id": "core-model-memory-advanced-batch10",
+      "name": "Memory Advanced Models & Ports (Batch 10)",
+      "kind": "component",
+      "summary": "Rerank/查询改写/楼层摘要/批量补摘/结构化实体的纯 JVM 模型与端口",
+      "description": "MemoryAdvancedModels.kt 定义 RerankProviderPreset、RerankConfig（enabled/preset/baseUrl/model/secretRef/topN/blendWeight/timeoutMs）、RerankScore 与 RerankClient 端口；QueryRewriteConfig 与 MemoryQueryRewriter 端口；FloorInlineSummary、MemoryEntityCategory、MemoryStructuredEntity、BatchBackfillRequest/Progress/Result。MemoryModels.kt 追加向后兼容默认字段的 MemoryConfig（rerankConfig/queryRewriteConfig/showFloorInlineSummary）。",
+      "constraints": [
+        "RerankConfig 要求 topN >= 0、blendWeight 在 [0,1]、timeoutMs >= 0",
+        "QueryRewriteConfig 要求 maxExpandedTerms >= 0",
+        "MemoryConfig 全部字段带安全默认值，旧 JSON 缺字段时向后兼容",
+        "纯 JVM，0 Android 与 0 File/Path 导入"
+      ],
+      "code_anchors": [
+        { "path": "core-model/src/main/kotlin/com/stmini/core/model/MemoryAdvancedModels.kt", "symbols": ["RerankProviderPreset", "RerankConfig", "RerankScore", "RerankClient", "QueryRewriteConfig", "MemoryQueryRewriter", "FloorInlineSummary", "MemoryEntityCategory", "MemoryStructuredEntity", "BatchBackfillRequest", "BatchBackfillProgress", "BatchBackfillResult"] },
+        { "path": "core-model/src/main/kotlin/com/stmini/core/model/MemoryModels.kt", "symbols": ["MemoryConfig"] }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "core-model-memory-advanced-batch10", "to": "core-model-contracts", "label": "RerankClient/MemoryQueryRewriter 返回 DomainResult", "direction": "oneway" },
+    { "from": "core-model-memory-advanced-batch10", "to": "core-model-memory-atoms", "label": "FloorInlineSummary/MemoryStructuredEntity 引用 atom 概念", "direction": "oneway" }
+  ]
+}

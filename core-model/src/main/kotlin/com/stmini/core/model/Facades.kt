@@ -257,6 +257,21 @@ interface MemoryFacade : RecallMemoryFacade {
     suspend fun triggerCompaction(scopeId: String): DomainResult<CompactionReport>
     suspend fun deleteMemory(entryId: String): DomainResult<Unit>
     suspend fun updateMemoryConfig(patch: FieldPatch): DomainResult<MemoryCenterSnapshot>
+
+    /** Batch backfills floor summaries for a chat in bounded sequential chunks. */
+    suspend fun backfillSummaries(
+        chatId: ChatId,
+        messages: List<ChatMessage>,
+        batchSize: Int = 6,
+        forceReDistill: Boolean = false,
+        onProgress: suspend (BatchBackfillProgress) -> Unit = {},
+    ): DomainResult<BatchBackfillResult>
+
+    /** Floor-anchored inline summaries derived from chat-scoped recall atoms. */
+    suspend fun floorSummaries(chatId: ChatId, page: PageRequest = PageRequest(limit = 200)): DomainResult<List<FloorInlineSummary>>
+
+    /** Structured entity view over recall atoms grouped by category. */
+    suspend fun structuredEntities(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest = PageRequest(limit = 200)): DomainResult<Map<MemoryEntityCategory, List<MemoryStructuredEntity>>>
 }
 
 interface RecallMemoryFacade {

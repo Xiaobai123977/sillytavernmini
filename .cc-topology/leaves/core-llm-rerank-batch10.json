@@ -1,0 +1,27 @@
+{
+  "parent": "core-llm-clients",
+  "nodes": [
+    {
+      "id": "core-llm-clients-rerank",
+      "name": "OkHttp Rerank Client (Batch 10)",
+      "kind": "client",
+      "summary": "标准 /rerank 端点客户端：OpenAI 兼容/Cohere/Jina/硅基流动，Bearer 鉴权与 4 MiB 上限",
+      "description": "OkHttpRerankClient 实现 RerankClient.rerank，向 baseUrl+/rerank 发送 {model, query, documents, top_n}，配置 secretRef 时注入 Bearer 头；解析 results 数组并兼容 relevance_score 与 score 两种字段，丢弃越界 index 与非有限分数，按分数降序稳定排序；响应 4 MiB 上限、按 RerankConfig.timeoutMs 的 per-call 超时、协程取消时取消 OkHttp Call；HTTP 状态映射为 AUTH_FAILED/RATE_LIMITED/SERVER_ERROR/BAD_REQUEST；空查询或空文档不发起网络请求。",
+      "constraints": [
+        "响应字节上限 MAX_BYTES = 4 MiB",
+        "结果 index 必须落在 documents 范围内，非有限分数丢弃",
+        "空 query/空 documents 直接返回空列表且不发起请求",
+        "baseUrl 或 model 缺失返回 UNCONFIGURED，无网络调用",
+        "协程取消干净传播并取消底层 Call"
+      ],
+      "code_anchors": [
+        { "path": "core-llm/src/main/kotlin/com/stmini/core/llm/OkHttpRerankClient.kt", "symbols": ["OkHttpRerankClient", "OkHttpRerankClient.rerank", "OkHttpRerankClient.executeParse", "OkHttpRerankClient.MAX_BYTES"] }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "core-llm-clients-rerank", "to": "core-model-memory-advanced-batch10", "label": "实现 RerankClient 端口并消费 RerankConfig/RerankScore", "direction": "oneway" },
+    { "from": "core-llm-clients-rerank", "to": "core-model-contracts", "label": "SecretStore / DomainResult / DomainError", "direction": "oneway" },
+    { "from": "core-llm-clients-rerank", "to": "external", "label": "Rerank HTTP endpoints (OpenAI-compatible / Cohere / Jina / SiliconFlow)", "direction": "oneway" }
+  ]
+}

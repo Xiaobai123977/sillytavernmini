@@ -20,6 +20,10 @@ class MemoryFacadeImpl(
     private val compactor: (suspend (String) -> DomainResult<CompactionReport>)? = null,
     private val distiller: (suspend (ChatId, MessageId?) -> DomainResult<MemoryCheckpoint>)? = null,
     private val turnDistiller: (suspend (ChatSessionSnapshot) -> DomainResult<Unit>)? = null,
+    private val rerankClient: RerankClient? = null,
+    private val queryRewriter: MemoryQueryRewriter? = null,
+    private val rerankConfig: RerankConfig = RerankConfig(),
+    private val queryRewriteConfig: QueryRewriteConfig = QueryRewriteConfig(),
 ) : MemoryFacade, ChatMemoryHook {
     private val _summary = MutableStateFlow(MemoryCenterSnapshot(0, false, RawJsonDocument.empty()))
     override val summary: StateFlow<MemoryCenterSnapshot> = _summary.asStateFlow()
@@ -92,6 +96,70 @@ class MemoryFacadeImpl(
         val hook = turnDistiller ?: return DomainResult.Ok(Unit)
         return try { hook(snapshot) } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Throwable) {
             DomainResult.Err(DomainError.IntegrityFailed("memory_distillation_failed", failure.message ?: "Memory distillation failed"))
+        }
+    }
+
+    override suspend fun backfillSummaries(
+        chatId: ChatId,
+        messages: List<ChatMessage>,
+        batchSize: Int,
+        forceReDistill: Boolean,
+        onProgress: suspend (BatchBackfillProgress) -> Unit,
+    ): DomainResult<BatchBackfillResult> {
+        val targets = messages.filterNot { it.text.isBlank() || it.isHidden }
+        if (targets.isEmpty()) return DomainResult.Ok(BatchBackfillResult(0, 0, 0, messages.size - targets.size, 0))
+        suspend fun atomCount(): Int = when (val listed = store.list(MemoryScopeKind.CHAT, chatId.value, PageRequest(limit = 200))) {
+            is DomainResult.Ok -> listed.value.items.size
+            is DomainResult.Err -> 0
+        }
+        val engine = BatchBackfillEngine { window, force ->
+            if (distiller == null) throw IllegalStateException("Memory distillation requires a configured model provider")
+            val through = window.lastOrNull()?.first?.let { MessageId(it) }
+            val before = atomCount()
+            val checkpoint = distiller(chatId, through)
+            if (checkpoint is DomainResult.Err) throw IllegalStateException(checkpoint.error.message)
+            val after = atomCount()
+            (0 until (after - before).coerceAtLeast(0)).map { "" }
+        }
+        val result = try {
+            engine.run(
+                chatId = chatId.value,
+                messages = targets.map { it.id.value to it.text },
+                batchSize = batchSize,
+                forceReDistill = forceReDistill,
+                alreadyDistilled = { messageId -> !forceReDistill && hasFloorAtom(chatId, messageId) },
+                onProgress = onProgress,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return DomainResult.Err(DomainError.IntegrityFailed("memory_backfill_failed", failure.message ?: "Batch backfill failed"))
+        }
+        return DomainResult.Ok(result)
+    }
+
+    override suspend fun floorSummaries(chatId: ChatId, page: PageRequest): DomainResult<List<FloorInlineSummary>> {
+        return when (val result = store.list(MemoryScopeKind.CHAT, chatId.value, PageRequest(limit = 200))) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(FloorSummaryMapper.buildFloorSummaries(chatId.value, result.value.items) { clock.nowEpochMs() })
+        }
+    }
+
+    override suspend fun structuredEntities(scopeKind: MemoryScopeKind, scopeId: String, page: PageRequest): DomainResult<Map<MemoryEntityCategory, List<MemoryStructuredEntity>>> {
+        return when (val result = store.list(scopeKind, scopeId, page)) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> DomainResult.Ok(MemoryEntityExtractor.extract(result.value.items))
+        }
+    }
+
+    private suspend fun hasFloorAtom(chatId: ChatId, messageId: String): Boolean {
+        return when (val result = store.list(MemoryScopeKind.CHAT, chatId.value, PageRequest(limit = 200))) {
+            is DomainResult.Err -> false
+            is DomainResult.Ok -> result.value.items.any { atom ->
+                val extra = atom.extra.root as? JsonObject
+                extra?.get("sourceMessageId")?.jsonPrimitive?.contentOrNull == messageId ||
+                    extra?.get("messageId")?.jsonPrimitive?.contentOrNull == messageId
+            }
         }
     }
 

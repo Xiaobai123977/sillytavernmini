@@ -287,6 +287,22 @@
     "app-feature-manage-databank-section": {
       "status": "probed",
       "note": "Batch 9C (P2-07b): DataBankSection.kt (DataBankHost @Volatile, scope filter chips, SAF import, manual text dialog, doc cards with enable switch/preview/delete, compact recall config, live query test) + ResourcesScreen DATA_BANK tab; verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-model-memory-advanced-batch10": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): MemoryAdvancedModels.kt pure-JVM (RerankProviderPreset/RerankConfig/RerankScore/RerankClient, QueryRewriteConfig/MemoryQueryRewriter, FloorInlineSummary/MemoryEntityCategory/MemoryStructuredEntity, BatchBackfill*) + MemoryConfig backward-compatible defaults in MemoryModels.kt; :core-model:test green."
+    },
+    "core-llm-clients-rerank": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): OkHttpRerankClient standard /rerank endpoint (OpenAI-compatible/Cohere/Jina/SiliconFlow), relevance_score+score fields, index bounds guard, 4 MiB cap, per-call timeout, cancellation-aware Call cancel; Batch10RerankClientTest 8/8 via :core-llm:test MockWebServer (97 tests total green)."
+    },
+    "core-engine-memory-advanced-batch10": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): HeuristicMemoryQueryRewriter (CJK bigram/Latin extraction, markdown/HTML/template strip, short-query context enrichment), RecallScorer.blendWithRerank (alwaysOn priority + budget preserved), RecallCoordinator/MemoryFacadeImpl optional default-null rerank/rewrite params with silent fallback, FloorSummaryMapper (sourceMessageId/floor/id-prefix), MemoryEntityExtractor (markers + JSON extra, dedup), BatchBackfillEngine (bounded batches, cancellation propagation, failure accounting), MemoryFacadeImpl.backfillSummaries/floorSummaries/structuredEntities; Batch10MemoryAdvancedTest 22/22 + AndroidIcuRegexGuardTest green (targeted :core-engine:test)."
+    },
+    "app-feature-chat-floor-inline-summary": {
+      "status": "probed",
+      "note": "Batch 10 (P3-02): FloorInlineSummaryBar.kt collapsible Chinese chip (AnimatedVisibility, entity badges, 重摘本楼 action) + MemoryCenterSection structured entity view (时间/物品/场景/NPC关系 filter chips), query rewrite & rerank settings card, batch backfill controls with LinearProgressIndicator; :app:testDebugUnitTest 141/141 + :app:compileDebugKotlin green."
     }
   },
   "checks": [
@@ -714,6 +730,16 @@
       "name": "batch9-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 9 (P2-06 + P2-07a + P2-07b) coordinator final verification after merging all 3 parallel workers and wiring ExpressionSpriteStore/AndroidBgmAmbientPlayer/TavernAudioHostPort/slash audio/ConnectionProfileService/DataBankService/ChatFacadeImpl dataBankInjectionHook/ChatScreen sprite & audio overlays/Data Maid reference protection: 867/867 unit tests passed (core-model 30, core-storage 123, core-llm 89, core-engine 381, core-runtime 103, app 141), :app:assembleDebug passed (20.53 MB, 0 new deps), topology coverage 283/283 (0 gaps). P2 100% closed (8/8)."
+    },
+    {
+      "name": "batch10-p3-02-required-gradle-verification",
+      "status": "passed",
+      "note": "Commands: .\\gradlew.bat :core-model:test :core-llm:test --no-daemon (core-llm 97/97 incl. Batch10RerankClientTest 8/8 MockWebServer: OpenAI-compatible/Cohere/Jina/SiliconFlow parsing, timeout, HTTP error mapping, invalid index guard, unconfigured no-network); .\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.memory.*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon (Batch10MemoryAdvancedTest 22/22 + all memory suites + ICU guard green); .\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon (app 141/141). 0 new Gradle dependencies; forbidden shared files untouched; constructor signatures 100% source-compatible."
+    },
+    {
+      "name": "batch10-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files 287, owned_files 287, unowned_files 0, gaps 0. Registered 4 new batch10 leaves (core-model-memory-batch10, core-llm-rerank-batch10, core-engine-memory-batch10, app-memory-inline-batch10) with 2-space UTF-8 JSON."
     }
   ],
   "passes": {}

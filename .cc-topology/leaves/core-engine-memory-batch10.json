@@ -1,0 +1,32 @@
+{
+  "parent": "core-engine-memory",
+  "nodes": [
+    {
+      "id": "core-engine-memory-advanced-batch10",
+      "name": "Memory Advanced Engine (Batch 10)",
+      "kind": "component",
+      "summary": "查询改写启发式、Rerank 融合、楼层摘要映射、结构化实体提取与批量补摘引擎",
+      "description": "HeuristicMemoryQueryRewriter 提供离线确定性改写（CJK 二元组/拉丁词、剥离 markdown/HTML/模板占位、短查询从 recentContext 扩充）；RecallScorer.blendWithRerank 按 blendWeight 将 Rerank 分数与词法/RRF 分数融合并保持 alwaysOn 优先与字符预算；RecallCoordinator 新增可选 rerankClient/queryRewriter/rerankConfig/queryRewriteConfig 参数，启用时扩充候选池调用 Rerank，任何网络/API 错误静默回退词法结果；FloorSummaryMapper.buildFloorSummaries 按 extra.sourceMessageId/floor/messageId 与 id 前缀回映射楼层；MemoryEntityExtractor 以显式标记与 JSON extra 字段提取 TIME/ITEM/SCENE/NPC_RELATION；BatchBackfillEngine 顺序分批执行补摘并上报进度、失败计数与取消传播；MemoryFacadeImpl 新增 backfillSummaries/floorSummaries/structuredEntities。",
+      "constraints": [
+        "改写与 Rerank 任何异常静默回退，绝不阻塞聊天或阻断召回",
+        "alwaysOn 原子在融合后仍优先入选并优先消耗预算",
+        "实体提取确定性、去重并记录来源 atom id",
+        "批量补摘顺序分批（1..64 钳制）、尊重 CancellationException、失败只计批次不中断",
+        "所有新参数带默认值，既有构造签名 100% 源兼容",
+        "Android ICU4C 安全正则"
+      ],
+      "code_anchors": [
+        { "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/MemoryAdvancedHelpers.kt", "symbols": ["HeuristicMemoryQueryRewriter", "FloorSummaryMapper", "FloorSummaryMapper.buildFloorSummaries", "MemoryEntityExtractor", "MemoryEntityExtractor.extract", "BatchBackfillEngine"] },
+        { "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/RecallScorer.kt", "symbols": ["RecallScorer.blendWithRerank"] },
+        { "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/RecallCoordinator.kt", "symbols": ["RecallCoordinator.applyQueryRewrite", "RecallCoordinator.applyRerank"] },
+        { "path": "core-engine/src/main/kotlin/com/stmini/core/engine/memory/MemoryFacadeImpl.kt", "symbols": ["MemoryFacadeImpl.backfillSummaries", "MemoryFacadeImpl.floorSummaries", "MemoryFacadeImpl.structuredEntities"] }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "core-engine-memory-advanced-batch10", "to": "core-engine-memory-recall-scorer", "label": "blendWithRerank 扩展 RecallScorer", "direction": "oneway" },
+    { "from": "core-engine-memory-advanced-batch10", "to": "core-engine-memory-recall-coordinator", "label": "RecallCoordinator 可选 rerank/rewrite 管线", "direction": "oneway" },
+    { "from": "core-engine-memory-advanced-batch10", "to": "core-engine-memory-facade", "label": "MemoryFacadeImpl 新增补摘/楼层摘要/实体方法", "direction": "oneway" },
+    { "from": "core-engine-memory-advanced-batch10", "to": "core-model-memory-advanced-batch10", "label": "消费 RerankClient/MemoryQueryRewriter/FloorInlineSummary 模型", "direction": "oneway" }
+  ]
+}
