@@ -68,7 +68,9 @@ import com.stmini.core.model.*
 import com.stmini.core.runtime.tavernhelper.ResolvedScript
 import com.stmini.core.runtime.tavernhelper.ResolvedScriptButton
 import com.stmini.core.runtime.tavernhelper.ScriptTreeRepository
+import com.stmini.core.runtime.xiaobaix.tasks.XiaobaiReplyProgressSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -137,6 +139,7 @@ fun ChatRoomScreen(
     }
     val vm = remember(container) { ChatViewModel(container) }
     val vmState by vm.state.collectAsState()
+    val replyProgress by vm.replyProgress.snapshot.collectAsState()
     val sessions by container.chatFacade.sessions.collectAsState()
     val active by container.chatFacade.activeSession.collectAsState()
     val stream by container.chatFacade.streamState.collectAsState()
@@ -192,6 +195,17 @@ fun ChatRoomScreen(
 
     var input by remember(chatId) { mutableStateOf(ChatDraftStore.get(chatId)) }
     LaunchedEffect(chatId, input) { ChatDraftStore.set(chatId, input) }
+    LaunchedEffect(vm) {
+        vm.effects.collect { effect ->
+            if (effect is ChatEffect.InsertInput) {
+                input = effect.text
+                ChatDraftStore.set(chatId, effect.text)
+            }
+        }
+    }
+    DisposableEffect(container, vm) {
+        onDispose { vm.close() }
+    }
 
     var cardPanelExpanded by remember(chatId) { mutableStateOf(false) }
     var fullScreenCard by remember(chatId) { mutableStateOf(false) }
@@ -224,6 +238,7 @@ fun ChatRoomScreen(
     var visibleScriptButtons by remember(chatId) { mutableStateOf<List<ResolvedScriptButton>>(emptyList()) }
     var embeddedCharacterTrees by remember(chatId) { mutableStateOf<List<RawJsonDocument>>(emptyList()) }
     var expandedActionMsgId by remember(chatId) { mutableStateOf<MessageId?>(null) }
+    var xiaobaiToolsDialog by remember(chatId) { mutableStateOf<XiaobaiToolsDialog?>(null) }
 
     var searchOpen by remember(chatId) { mutableStateOf(false) }
     var searchQuery by remember(chatId) { mutableStateOf("") }
@@ -350,6 +365,14 @@ fun ChatRoomScreen(
         }
     }
     LaunchedEffect(stream, chatId) { vm.onStream(stream) }
+    LaunchedEffect(replyProgress.active, replyProgress.chatId, chatId) {
+        if (replyProgress.active && replyProgress.chatId == chatId) {
+            while (true) {
+                vm.replyProgress.tick(chatId)
+                delay(250L)
+            }
+        }
+    }
     LaunchedEffect(isStreaming, chatId) {
         if (isStreaming) {
             cardPanelExpanded = false
@@ -790,6 +813,9 @@ fun ChatRoomScreen(
                         }
                     }
                 },
+                onOpenScheduledTasks = { xiaobaiToolsDialog = XiaobaiToolsDialog.TASKS },
+                onOpenTemplates = { xiaobaiToolsDialog = XiaobaiToolsDialog.TEMPLATES },
+                onOpenAudioPreview = { xiaobaiToolsDialog = XiaobaiToolsDialog.AUDIO_PREVIEW },
             )
 
             ChatSearchBar(
@@ -816,6 +842,15 @@ fun ChatRoomScreen(
                 Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     StatusBanner(msg, isError = bannerError, onDismiss = { bannerText = null })
                 }
+            }
+
+            val activeProgress = replyProgress.takeIf { it.active && it.chatId == chatId }
+            if (isStreaming || activeProgress != null) {
+                ReplyProgressIndicatorStrip(
+                    snapshot = activeProgress,
+                    fallbackThinking = vmState.streamingDraftThinking.isNotBlank(),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
             }
 
             ChatMessageList(
@@ -1093,7 +1128,65 @@ fun ChatRoomScreen(
             }
         },
     )
+    XiaobaiTasksAndTemplatesHost(
+        dialog = xiaobaiToolsDialog,
+        viewModel = vm,
+        container = container,
+        chatId = chatId,
+        characterId = routeChat?.summary?.characterId ?: activeCharacter?.id,
+        presetId = activePresetId,
+        currentMessage = routeChat?.messages?.lastOrNull { it.role.equals("assistant", true) } ?: routeChat?.messages?.lastOrNull(),
+        onInsertText = { text ->
+            input = text
+            ChatDraftStore.set(chatId, text)
+        },
+        onDismiss = { xiaobaiToolsDialog = null },
+        onBanner = { msg, err -> bannerText = msg; bannerError = err },
+    )
     StscriptInteractionHost(vm)
+}
+
+@Composable
+private fun ReplyProgressIndicatorStrip(
+    snapshot: XiaobaiReplyProgressSnapshot?,
+    fallbackThinking: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = StminiThemeTokens.palette
+    val statusText = snapshot?.statusText?.takeIf { it.isNotBlank() }
+        ?: if (fallbackThinking) "思考中…" else "正在回复…"
+    val meta = buildString {
+        if (snapshot != null && snapshot.estimatedTokens > 0) {
+            append("约 ").append(snapshot.estimatedTokens).append(" tokens · ")
+        }
+        append(formatReplyProgressDuration(snapshot?.elapsedMs ?: 0L))
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(StminiShapes.Pill)
+            .background(palette.surfaceSunk.copy(alpha = 0.78f))
+            .border(1.dp, palette.hairline, StminiShapes.Pill)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.clay))
+        Text(
+            statusText,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            meta,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.tertiary,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -1125,6 +1218,9 @@ private fun ChatTopBar(
     onToggleCardPanel: () -> Unit,
     onRebuildHost: () -> Unit,
     onTriggerGroupTurn: (CharacterId?) -> Unit,
+    onOpenScheduledTasks: () -> Unit = {},
+    onOpenTemplates: () -> Unit = {},
+    onOpenAudioPreview: () -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
     var showTitleMenu by remember(chatId) { mutableStateOf(false) }
@@ -1273,6 +1369,18 @@ private fun ChatTopBar(
                         onClick = { showOverflowMenu = false; onDistillMemory() },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("循环任务") },
+                    onClick = { showOverflowMenu = false; onOpenScheduledTasks() },
+                )
+                DropdownMenuItem(
+                    text = { Text("消息模板") },
+                    onClick = { showOverflowMenu = false; onOpenTemplates() },
+                )
+                DropdownMenuItem(
+                    text = { Text("消息预览与音频") },
+                    onClick = { showOverflowMenu = false; onOpenAudioPreview() },
+                )
                 DropdownMenuItem(
                     text = { Text(if (cardPanelExpanded) "收起交互卡片" else "展开交互卡片") },
                     onClick = { showOverflowMenu = false; onToggleCardPanel() },

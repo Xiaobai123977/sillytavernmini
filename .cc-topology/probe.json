@@ -139,6 +139,26 @@
     "core-runtime-xiaobaix-varevent-engine": {
       "status": "probed",
       "note": "Batch 6 Worker 1 (P1-08): State 2/3 full engines, AI variable updater diff/commit/rollback, Varevent serialization/operators/actions, router built-ins, XiaobaiX slash commands & UI panels verified via Batch6 unit tests + full suites."
+    },
+    "core-runtime-xiaobaix-scheduled-tasks": {
+      "status": "probed",
+      "note": "Batch 6 Worker 2 (P1-09): 3-scope global/preset/character scheduled tasks CRUD, deterministic merge, floor/interval/skipFirst/maxRuns, per-chat dedupe & isolation, Mutex.tryLock re-entrancy guard, maxTasksPerTrigger cap, LittleWhiteBox-compatible JSON import/export verified via Batch6XiaobaiScheduledTasksTest 7/7."
+    },
+    "core-runtime-xiaobaix-template-engine": {
+      "status": "probed",
+      "note": "Batch 6 Worker 2 (P1-09): message/character-card template detection, ICU4C-safe placeholder extraction ([[field]]/{{field}}/<<field>>), xiaobaix_message_templates persistence, bounded content/template limits, JSON roundtrip and read-only message preview verified via Batch6XiaobaiTemplateAndProgressTest (5/5)."
+    },
+    "core-runtime-xiaobaix-reply-progress": {
+      "status": "probed",
+      "note": "Batch 6 Worker 2 (P1-09): StateFlow streaming reply progress phases/tokens/elapsed throttle, cross-chat ignore and strict idle reset on complete/cancel/fail/chat switch verified via Batch6XiaobaiTemplateAndProgressTest (5/5) + Batch6ReplyProgressAndTasksUiTest (4/4)."
+    },
+    "app-feature-chat-xiaobai-tasks-dialogs": {
+      "status": "probed",
+      "note": "Batch 6 Worker 2 (P1-09): Compose dialogs for 3-scope tasks manager, message template editor and audio preview controls + pure summary helpers verified via :app:testDebugUnitTest 105/105 + :app:compileDebugKotlin."
+    },
+    "core-storage-backup-zip": {
+      "status": "probed",
+      "note": "Batch 6 Worker 2 (P1-09): ZipBackupService routes runtime.state.* docs under runtime/ and preserves xiaobaix scheduled-tasks/message-templates/extension-documents byte-for-byte across OVERWRITE/MERGE restore with archive v1 legacy-path compatibility verified via Batch6ScheduledTasksBackupTest 2/2 + core-storage suite 105/105."
     }
   },
   "checks": [
@@ -336,6 +356,36 @@
       "name": "batch6-topology-coverage",
       "status": "passed",
       "note": "Registered core-runtime-xiaobaix-state2-engine, core-runtime-xiaobaix-state3-engine, core-runtime-xiaobaix-var-updater in .cc-topology/leaves/core-runtime-xiaobaix.json (2-space UTF-8) with router/state-service edges. worker topology --mode coverage: 246/246 owned_files, 0 unowned_files, 0 gaps."
+    },
+    {
+      "name": "batch6-p1-09-runtime-scheduled-tasks-tests",
+      "status": "passed",
+      "note": "Batch6XiaobaiScheduledTasksTest 7/7 passed: scope isolation & reload/delete, deterministic GLOBAL->PRESET->CHARACTER order, floorType/interval/skipFirst/maxRuns/per-chat dedupe & chat isolation, re-entrancy guard + maxTasksPerTrigger truncation, manual run/maxRuns, LittleWhiteBox JSON field compatibility + unknown-field roundtrip, bounded capacity."
+    },
+    {
+      "name": "batch6-p1-09-runtime-template-progress-tests",
+      "status": "passed",
+      "note": "Batch6XiaobaiTemplateAndProgressTest 5/5 passed: tagged/status/card/fenced/marker/character-card template detection, placeholder extraction/rendering, read-only message preview, template persistence/bounds/JSON roundtrip, reply progress phases/throttle/tokens/strict reset/cross-chat isolation."
+    },
+    {
+      "name": "batch6-p1-09-scheduled-tasks-backup",
+      "status": "passed",
+      "note": "Batch6ScheduledTasksBackupTest 2/2 passed: xiaobaix_scheduled_tasks_global/character_c1/preset_p1/runtime + xiaobaix_message_templates roundtrip byte-for-byte via ZIP OVERWRITE/MERGE, runtime/ archive paths, and archive v1 legacy data-path restore compatibility."
+    },
+    {
+      "name": "batch6-p1-09-app-ui-viewmodel-tests",
+      "status": "passed",
+      "note": "Batch6ReplyProgressAndTasksUiTest 4/4 passed; :app:testDebugUnitTest 105/105 tests, 0 failures; :app:compileDebugKotlin passed. Covers VM scoped task CRUD/manual run/chat-switch trigger/AFTER_USER trigger, template/preview/InsertInput effect, progress reset, audio quick summaries & BGM controls."
+    },
+    {
+      "name": "batch6-p1-09-required-gradle-verification",
+      "status": "passed",
+      "note": "Commands: .\\gradlew.bat :core-runtime:test :core-storage:test --no-daemon (core-runtime 81/81, core-storage 105/105); .\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --tests \"com.stmini.core.engine.facade.*\" --no-daemon (0 failures; guard 3/3); .\\gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon (app 105/105). Zero new Gradle dependencies."
+    },
+    {
+      "name": "batch6-p1-09-topology-coverage-and-ownership",
+      "status": "passed",
+      "note": "Created .cc-topology/leaves/core-runtime-xiaobaix-tasks.json (2-space UTF-8) and registered XiaobaiTasksAndTemplatesDialogs.kt node in app-feature-chat.json; worker topology --mode coverage: 247/247 owned_files, 0 unowned_files, 0 gaps. Only allowed production files + tests + topology/probe touched; core-runtime new files pure JVM (no Android/File/Path)."
     }
   ],
   "passes": {}

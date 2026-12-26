@@ -169,6 +169,36 @@
           ]
         }
       ]
+    },
+    {
+      "id": "app-feature-chat-xiaobai-tasks-dialogs",
+      "name": "Xiaobai Tasks & Templates Dialogs",
+      "kind": "dialog",
+      "summary": "小白X 循环任务管理、消息模板编辑器与消息预览/音频快捷控制 Compose 对话框",
+      "description": "XiaobaiTasksAndTemplatesDialogs.kt 提供 XiaobaiScheduledTasksDialog（全局/角色/预设 3 作用域循环任务列表、启停、手动运行、编辑、删除与 JSON 导入导出）、XiaobaiMessageTemplateDialog（当前消息/角色卡结构化模板识别、用户/角色模板编辑保存、字段替换预览与填入输入框）、XiaobaiAudioPreviewDialog（只读消息摘要预览、TTS 播放停止与 BGM 暂停继续停止快捷控制）以及 XiaobaiTasksAndTemplatesHost 宿主；同时导出纯函数状态摘要辅助供 ViewModel 与测试复用。",
+      "constraints": [
+        "仅通过 ChatViewModel 操作持久化数据，不直接访问存储",
+        "消息预览只读且不修改已保存消息",
+        "使用暖象牙主题令牌与通用编辑风组件"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/XiaobaiTasksAndTemplatesDialogs.kt",
+          "symbols": [
+            "XiaobaiScheduledTasksDialog",
+            "XiaobaiMessageTemplateDialog",
+            "XiaobaiAudioPreviewDialog",
+            "XiaobaiTasksAndTemplatesHost",
+            "XiaobaiToolsDialog",
+            "XiaobaiAudioQuickState",
+            "describeSpeechPlaybackState",
+            "describeBgmState",
+            "buildXiaobaiAudioQuickState",
+            "formatTaskScheduleSummary",
+            "formatReplyProgressDuration"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -458,6 +488,18 @@
       "from": "app-feature-chat-chat-draft",
       "to": "core-model-assets",
       "label": "使用 ChatId 作为草稿键",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-chat-screen",
+      "to": "app-feature-chat-xiaobai-tasks-dialogs",
+      "label": "通过 ChatTopBar 菜单与回复进度条展示并打开小白X工具对话框",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-xiaobai-tasks-dialogs",
+      "to": "app-feature-chat-chat-viewmodel",
+      "label": "调用 ViewModel 循环任务/模板/音频动作与状态",
       "direction": "oneway"
     }
   ]
