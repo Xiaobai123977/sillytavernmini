@@ -1,6 +1,8 @@
 package com.stmini.app.di
 
 import com.stmini.core.engine.facade.ChatFacadeImpl
+import com.stmini.core.engine.facade.ConnectionProfileService
+import com.stmini.core.engine.facade.ConnectionProfileHost
 import com.stmini.core.engine.prompt.OpenAiPresetParser
 import com.stmini.core.engine.prompt.PromptManager
 import com.stmini.core.engine.stscript.StscriptButtonLabel
@@ -16,6 +18,7 @@ import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.engine.stscript.StscriptUiBroker
 import com.stmini.core.engine.tokenizer.TokenizerEngine
 import com.stmini.core.engine.worldinfo.WorldInfoTraceStore
+import com.stmini.core.model.ConnectionProfileCodec
 import com.stmini.core.model.*
 import com.stmini.core.runtime.xiaobaix.*
 import kotlinx.coroutines.CancellationException
@@ -61,6 +64,7 @@ class AppStscriptHostBridge(
     private val xiaobaiVariableUpdater: XiaobaiVariableUpdater? = null,
     private val vareventEngine: VareventEngine = VareventEngine(),
     private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
+    private val connectionProfileService: ConnectionProfileService? = null,
 ) : StscriptHostBridge {
     private val rerollSeeds = ConcurrentHashMap<String, Int>()
     private val resolvedState2: XiaobaiState2Engine by lazy { xiaobaiState2Engine ?: XiaobaiState2Engine(xiaobaiStateService) }
@@ -68,6 +72,8 @@ class AppStscriptHostBridge(
     private val resolvedUpdater: XiaobaiVariableUpdater by lazy { xiaobaiVariableUpdater ?: XiaobaiVariableUpdater() }
     private val resolvedResolver: XiaobaiVarResolver?
         get() = xiaobaiVarResolver ?: xiaobaiVariableRepository?.let { XiaobaiVarResolver(it) }
+    private val resolvedProfileService: ConnectionProfileService?
+        get() = connectionProfileService ?: ConnectionProfileHost.resolveOptional()
 
     override suspend fun execute(commandName: String, context: ScriptCommandContext): DomainResult<ScriptExecutionResult> =
         execute(commandName, context, emptyMap(), emptyMap(), null)
@@ -564,6 +570,11 @@ class AppStscriptHostBridge(
             "xb-var-diff" -> handleXbVarDiff(args, named, context)
             "xb-varevent" -> handleXbVarevent(args, named, context)
             "wi-triggered" -> handleWiTriggered(args, named, context, activeChat)
+            "profile" -> handleProfile(args, named, context)
+            "profile-list" -> handleProfileList(named)
+            "profile-get" -> handleProfileGet(args, named)
+            "profile-create" -> handleProfileCreate(args, named, context)
+            "profile-update" -> handleProfileUpdate(args, named, context)
             else -> {
                 @Suppress("UNUSED_VARIABLE") val boundFacades = listOf(extensions)
                 if (name in com.stmini.core.engine.stscript.StscriptCommandNames.browserUi) unsupported(name)
@@ -626,6 +637,162 @@ class AppStscriptHostBridge(
         }
         return ok(output, RawJsonDocument.of(JsonArray(entries)))
     }
+
+    private fun profileService(): ConnectionProfileService =
+        resolvedProfileService ?: ConnectionProfileHost.resolve()
+
+    private suspend fun handleProfile(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> {
+        val service = profileService()
+        val raw = args.joinToString(" ").ifBlank { context.input.orEmpty() }.trim()
+        if (raw.isEmpty()) {
+            val name = service.activeProfileName().orEmpty()
+            return ok(name, RawJsonDocument.fromJsonObject(buildJsonObject { put("active", JsonPrimitive(name)) }))
+        }
+        if (raw.equals("None", true) || raw.equals("off", true)) {
+            when (val cleared = service.clearActiveProfile()) {
+                is DomainResult.Err -> return cleared
+                is DomainResult.Ok -> Unit
+            }
+            return ok("", RawJsonDocument.fromJsonObject(buildJsonObject { put("active", JsonNull) }))
+        }
+        return when (val applied = service.applyProfile(raw) { DomainResult.Ok(Unit) }) {
+            is DomainResult.Err -> applied
+            is DomainResult.Ok -> ok(applied.value.name, RawJsonDocument.fromJsonObject(buildJsonObject {
+                put("active", JsonPrimitive(applied.value.name))
+                put("id", JsonPrimitive(applied.value.id))
+            }))
+        }
+    }
+
+    private suspend fun handleProfileList(named: Map<String, String>): DomainResult<ScriptExecutionResult> {
+        val service = profileService()
+        val profiles = service.listProfiles()
+        val asJson = (named["format"] ?: named["return"])?.trim()?.lowercase() == "json"
+        if (asJson) {
+            val json = buildJsonObject {
+                put("active", service.activeProfileName()?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("profiles", JsonArray(profiles.map { JsonPrimitive(it.name) }))
+            }
+            return ok(JsonArray(profiles.map { JsonPrimitive(it.name) }).toString(), RawJsonDocument.of(json))
+        }
+        val output = if (profiles.isEmpty()) "" else profiles.joinToString("\n") { it.name }
+        return ok(output, RawJsonDocument.of(JsonArray(profiles.map { JsonPrimitive(it.name) })))
+    }
+
+    private suspend fun handleProfileGet(
+        args: List<String>,
+        named: Map<String, String>,
+    ): DomainResult<ScriptExecutionResult> {
+        val service = profileService()
+        val query = args.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: named["name"]?.takeIf { it.isNotBlank() }
+            ?: return validation("stscript.profile_name_required", "/profile-get 需要档案名称或 id")
+        val profile = service.findByIdOrName(query)
+            ?: return validation("stscript.profile_not_found", "连接档案不存在：$query")
+        val json = ConnectionProfileCodec.encodeProfile(profile)
+        return ok(json.toString(), RawJsonDocument.of(json))
+    }
+
+    private suspend fun handleProfileCapture(
+        args: List<String>,
+        named: Map<String, String>,
+        updateExisting: Boolean,
+    ): DomainResult<ScriptExecutionResult> {
+        val service = profileService()
+        val name = args.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: named["name"]?.takeIf { it.isNotBlank() }
+            ?: return validation("stscript.profile_name_required", "/profile-${if (updateExisting) "update" else "create"} 需要档案名称")
+        val description = args.drop(1).joinToString(" ").ifBlank { named["description"].orEmpty() }.trim()
+        val capture = currentConnectionSnapshot()
+        val result = if (updateExisting) {
+            val existing = service.findByIdOrName(name)
+                ?: return validation("stscript.profile_not_found", "连接档案不存在：$name")
+            service.saveProfile(existing.copy(
+                description = description.ifBlank { existing.description },
+                providerId = capture.providerId,
+                poolEntryId = capture.poolEntryId,
+                modelId = capture.modelId,
+                presetId = capture.presetId,
+                reasoningTemplateId = capture.reasoningTemplateId,
+                temperature = capture.temperature,
+                maxOutputTokens = capture.maxOutputTokens,
+                streamEnabled = capture.streamEnabled,
+            ))
+        } else {
+            service.captureCurrentAsProfile(
+                name = name,
+                description = description,
+                currentProviderId = capture.providerId,
+                currentPoolEntryId = capture.poolEntryId,
+                currentModelId = capture.modelId,
+                currentPresetId = capture.presetId,
+                currentReasoningTemplateId = capture.reasoningTemplateId,
+                currentTemp = capture.temperature,
+                currentMaxTokens = capture.maxOutputTokens,
+                currentStream = capture.streamEnabled,
+            )
+        }
+        return when (result) {
+            is DomainResult.Err -> result
+            is DomainResult.Ok -> ok(result.value.name, RawJsonDocument.of(ConnectionProfileCodec.encodeProfile(result.value)))
+        }
+    }
+
+    private suspend fun handleProfileCreate(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> = handleProfileCapture(args, named, updateExisting = false)
+
+    private suspend fun handleProfileUpdate(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> = handleProfileCapture(args, named, updateExisting = true)
+
+    /** 采集当前 AI 连接快照：优先用协调者注入的回调，否则退化为服务商/模型 + 激活预设。 */
+    private suspend fun currentConnectionSnapshot(): ProfileCapture {
+        val hostCapture = ConnectionProfileHost.currentSetupProvider?.invoke()
+        if (hostCapture != null) {
+            return ProfileCapture(
+                providerId = hostCapture.providerId,
+                poolEntryId = hostCapture.poolEntryId,
+                modelId = hostCapture.modelId,
+                presetId = hostCapture.presetId,
+                reasoningTemplateId = hostCapture.reasoningTemplateId,
+                temperature = hostCapture.temperature,
+                maxOutputTokens = hostCapture.maxOutputTokens,
+                streamEnabled = hostCapture.streamEnabled,
+            )
+        }
+        val target = ((chat as? ChatFacadeImpl)?.resolveCurrentModelTarget(chat.activeSession.value?.summary?.id) as? DomainResult.Ok)?.value
+        return ProfileCapture(
+            providerId = target?.providerId,
+            poolEntryId = null,
+            modelId = target?.modelId,
+            presetId = resources.activePresetId.value?.value,
+            reasoningTemplateId = null,
+            temperature = null,
+            maxOutputTokens = null,
+            streamEnabled = null,
+        )
+    }
+
+    private data class ProfileCapture(
+        val providerId: String?,
+        val poolEntryId: String?,
+        val modelId: String?,
+        val presetId: String?,
+        val reasoningTemplateId: String?,
+        val temperature: Double?,
+        val maxOutputTokens: Int?,
+        val streamEnabled: Boolean?,
+    )
+
     private suspend fun handleGroupMember(name: String, args: List<String>, activeChat: ChatId?): DomainResult<ScriptExecutionResult> {
         val groupId = chat.activeSession.value?.summary?.groupId
             ?: return validation("stscript.group_chat_required", "/$name requires an active group chat")

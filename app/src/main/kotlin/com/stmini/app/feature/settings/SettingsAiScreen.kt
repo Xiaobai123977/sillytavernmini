@@ -20,6 +20,8 @@ import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
+import com.stmini.core.engine.preset.ModernDefaultPresetCatalog
+import com.stmini.core.engine.preset.ModernDefaultPresetSeed
 import com.stmini.core.model.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -49,10 +51,14 @@ fun SettingsAiScreen(
     container: StminiAppContainer,
     onBack: () -> Unit,
     onOpenProvider: (ProviderId) -> Unit = {},
+    connectionProfileService: com.stmini.core.engine.facade.ConnectionProfileService? = null,
 ) {
     val scope = rememberCoroutineScope()
     val palette = StminiThemeTokens.palette
     val vm = rememberSettingsViewModel(container)
+    val profileService = remember(connectionProfileService) {
+        connectionProfileService ?: com.stmini.core.engine.facade.ConnectionProfileHost.resolve()
+    }
     val providers by container.aiGatewayFacade.providers.collectAsState()
     val poolEntries by container.aiGatewayFacade.poolEntries.collectAsState()
     val routing by container.aiGatewayFacade.routingConfig.collectAsState()
@@ -68,6 +74,16 @@ fun SettingsAiScreen(
     var showAddPoolDialog by remember { mutableStateOf(false) }
     var editingPool by remember { mutableStateOf<AiPoolEntry?>(null) }
     var showTimeoutSettings by remember { mutableStateOf(false) }
+    var showProfileManager by remember { mutableStateOf(false) }
+    var showModernPresets by remember { mutableStateOf(false) }
+    var profileStateSnapshot by remember { mutableStateOf(com.stmini.core.model.ConnectionProfilesState()) }
+    val profiles = profileStateSnapshot.profiles
+    val activeProfileId = profileStateSnapshot.activeProfileId
+    val activeProfile = profiles.firstOrNull { it.id == activeProfileId }
+    LaunchedEffect(profileService) {
+        profileService.restore()
+        profileService.state.collect { profileStateSnapshot = it }
+    }
 
     var embedProviderId by remember(embeddingSel) { mutableStateOf(embeddingSel.providerId) }
     var embedModelId by remember(embeddingSel) { mutableStateOf(embeddingSel.modelId) }
@@ -174,6 +190,38 @@ fun SettingsAiScreen(
                                 IconButton(onClick = { scope.launch { vm.deletePoolEntry(entry.id); notify("已移出模型池", false) } }, modifier = Modifier.size(30.dp)) {
                                     Icon(StminiIcons.Trash, contentDescription = "移出模型池", tint = palette.tertiary, modifier = Modifier.size(15.dp))
                                 }
+                            }
+                        }
+                    }
+                }
+
+                EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("一键连接档案", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                            Text(
+                                activeProfile?.let { "当前档案：${it.name}" } ?: "未激活档案 · 保存当前 AI 配置后一键切换",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryOutlineButton("管理档案", onClick = { showProfileManager = true })
+                            SecondaryOutlineButton("现代默认预设", onClick = { showModernPresets = true })
+                        }
+                    }
+                    if (profiles.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            profiles.take(4).forEach { profile ->
+                                SunkenChip(profile.name, selected = profile.id == activeProfileId, onClick = {
+                                    scope.launch {
+                                        when (val r = profileService.applyProfile(profile.id) { DomainResult.Ok(Unit) }) {
+                                            is DomainResult.Ok -> notify("已切换到「${r.value.name}」", false)
+                                            is DomainResult.Err -> notify(r.error.message, true)
+                                        }
+                                    }
+                                })
                             }
                         }
                     }
@@ -381,6 +429,49 @@ fun SettingsAiScreen(
             onError = { notify(it, true) },
         )
     }
+
+    if (showProfileManager) {
+        ConnectionProfileManagerDialog(
+            service = profileService,
+            onDismiss = { showProfileManager = false },
+            onNotify = { msg, isErr -> notify(msg, isErr) },
+        )
+    }
+    if (showModernPresets) {
+        ModernDefaultPresetsDialog(
+            importSeed = { seed -> importModernSeed(container, seed) },
+            seedAllMissing = { seedAllMissingModernPresets(container) },
+            onDismiss = { showModernPresets = false },
+            onNotify = { msg, isErr -> notify(msg, isErr) },
+        )
+    }
+}
+
+/** 导入单个现代默认预设种子（幂等：同名预设已存在时跳过）。 */
+private suspend fun importModernSeed(
+    container: StminiAppContainer,
+    seed: ModernDefaultPresetSeed,
+): DomainResult<Unit> {
+    val existingNames = container.resourceFacade.presets.value.map { it.name }.toSet()
+    if (seed.name.trim() in existingNames.map { it.trim() }) return DomainResult.Ok(Unit)
+    return when (val r = container.resourceFacade.importPreset(seed.rawJson.root.toString(), PresetKind.OPENAI)) {
+        is DomainResult.Ok -> DomainResult.Ok(Unit)
+        is DomainResult.Err -> DomainResult.Err(r.error)
+    }
+}
+
+/** 一键补全全部缺失的默认预设，返回导入数量。 */
+private suspend fun seedAllMissingModernPresets(container: StminiAppContainer): DomainResult<Int> {
+    val existingNames = container.resourceFacade.presets.value.map { it.name }.toSet()
+    val importedIds = mutableListOf<PresetId>()
+    for (seed in ModernDefaultPresetCatalog.seeds) {
+        if (seed.name.trim() in existingNames.map { it.trim() }) continue
+        when (val imported = container.resourceFacade.importPreset(seed.rawJson.root.toString(), PresetKind.OPENAI)) {
+            is DomainResult.Ok -> importedIds += imported.value.summary.id
+            is DomainResult.Err -> return DomainResult.Err(imported.error)
+        }
+    }
+    return DomainResult.Ok(importedIds.size)
 }
 
 @Composable

@@ -1,0 +1,37 @@
+{
+  "parent": "core-model-llm",
+  "nodes": [
+    {
+      "id": "core-model-llm-connection-profiles",
+      "name": "Connection Profile Models & Codec",
+      "kind": "component",
+      "summary": "连接档案（AI 连接配置快照）数据模型、集合状态、存储端口与纯 JVM JSON 编解码。",
+      "description": "ConnectionProfileModels.kt 定义 ConnectionProfile（id/name/description/providerId/poolEntryId/modelId/presetId/reasoningTemplateId/temperature/maxOutputTokens/streamEnabled/updatedAtEpochMs）、ConnectionProfilesState（activeProfileId + profiles）、ConnectionProfileStorePort（read/write 字符串持久化边界）与 InMemoryConnectionProfileStore 进程内实现；ConnectionProfileCodec 提供 encode/decode 与单档案 encodeProfile，损坏或缺失字段按向后兼容默认值优雅回退。",
+      "constraints": [
+        "core-model 纯 JVM：0 Android 依赖、0 File/Path 导入",
+        "decode 对损坏 JSON 返回空状态，activeProfileId 指向不存在档案时被丢弃",
+        "缺失 id/name 的档案条目在解码时被过滤"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-model/src/main/kotlin/com/stmini/core/model/ConnectionProfileModels.kt",
+          "symbols": [
+            "ConnectionProfile",
+            "ConnectionProfilesState",
+            "ConnectionProfileStorePort",
+            "InMemoryConnectionProfileStore",
+            "ConnectionProfileCodec"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-model-llm-connection-profiles",
+      "to": "core-model-llm-providers",
+      "label": "档案绑定 providerId/poolEntryId/modelId 等连接标识字符串",
+      "direction": "oneway"
+    }
+  ]
+}

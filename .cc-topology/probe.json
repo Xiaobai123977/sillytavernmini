@@ -259,6 +259,18 @@
     "zip-backup-batch9a": {
       "status": "probed",
       "note": "Batch 9A (P2-06): ZipBackupService routes char_sprite:* and audio_track:* as binary STORED blobs and includes expressions_config/audio_player_config in backup/restore; Batch9ExpressionAudioBackupTest 2/2 OVERWRITE & MERGE byte-for-byte + legacy archive compatibility."
+    },
+    "core-model-llm-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfile/ConnectionProfilesState/ConnectionProfileStorePort/InMemoryConnectionProfileStore/ConnectionProfileCodec verified via :core-model:test green (graceful fallback on malformed JSON, active-id dangling drop)."
+    },
+    "core-engine-facade-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfileService (mutex-guarded CRUD/persistence/applyProfile) + ModernDefaultPresetCatalog (4 seeds parse via OpenAiPresetParser, seedMissingPresets idempotent, never overwrites user presets) + ConnectionProfileHost verified via Batch9ConnectionProfileAndSeedsTest 7/7 + AndroidIcuRegexGuardTest green."
+    },
+    "app-feature-manage-connection-profiles": {
+      "status": "probed",
+      "note": "Batch 9B (P2-07a): ConnectionProfileManagerDialog/ModernDefaultPresetsDialog/SettingsAiScreen profile card + /profile /profile-list /profile-get /profile-create /profile-update slash commands verified via Batch9ProfileSlashCommandTest 2/2 + :app:compileDebugKotlin + full :app:testDebugUnitTest green."
     }
   },
   "checks": [
@@ -656,6 +668,11 @@
       "name": "batch9a-topology-coverage-and-boundaries",
       "status": "passed",
       "note": "worker topology --mode coverage: 274/274 owned_files, 0 unowned_files, 0 gaps. 0 new Gradle deps; forbidden parallel-worker files untouched."
+    },
+    {
+      "name": "batch9b-connection-profiles-and-seeds",
+      "status": "passed",
+      "note": "Batch 9B (P2-07a): :core-model:test green; :core-engine:test Batch9 facade (7/7) + preset.* + AndroidIcuRegexGuardTest green; :app:testDebugUnitTest + :app:compileDebugKotlin green with Batch9ProfileSlashCommandTest (2/2) covering /profile, /profile-list, /profile-get, /profile-create, /profile-update and /profile None end-to-end through AppStscriptHostBridge. 4 modern default preset seeds parse cleanly with valid promptOrder & prompts; seedMissingPresets idempotent and never overwrites same-name user presets; forbidden parallel-worker files untouched."
     }
   ],
   "passes": {}

@@ -1,0 +1,53 @@
+{
+  "parent": "app-feature-manage",
+  "nodes": [
+    {
+      "id": "app-feature-manage-connection-profiles",
+      "name": "Connection Profile Dialogs & Slash Commands",
+      "kind": "screen",
+      "summary": "设置页一键连接档案卡片、档案管理/现代预设对话框与 /profile 系列 STscript 斜杠命令。",
+      "description": "ConnectionProfileDialogs.kt 提供 ConnectionProfileManagerDialog（档案列表含激活徽标、一键切换/编辑/删除、保存当前配置为档案编辑表单）与 ModernDefaultPresetsDialog（浏览 4 个精选现代预设种子、导入所选/一键补全全部）。SettingsAiScreen 顶部新增一键连接档案卡片（当前档案徽标、最多 4 个快切芯片、管理档案与现代默认预设入口，可选注入 ConnectionProfileService 并默认回退 ConnectionProfileHost.resolve()）。AppStscriptHostBridge 注册 /profile、/profile-list、/profile-get、/profile-create、/profile-update 斜杠命令，采集当前 AI 连接快照（优先协调者注入回调，退化为服务商/模型 + 激活预设）。",
+      "constraints": [
+        "现有调用方保持可编译：connectionProfileService 为可选默认参数",
+        "预设导入幂等：同名预设已存在时跳过，绝不覆盖用户预设",
+        "斜杠命令在档案服务缺失时经 ConnectionProfileHost 回退为进程内默认实例"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/ConnectionProfileDialogs.kt",
+          "symbols": [
+            "ConnectionProfileManagerDialog",
+            "ConnectionProfileEditorDialog",
+            "ModernDefaultPresetsDialog"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/settings/SettingsAiScreen.kt",
+          "symbols": [
+            "SettingsAiScreen",
+            "importModernSeed",
+            "seedAllMissingModernPresets"
+          ]
+        },
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/di/AppStscriptHostBridge.kt",
+          "symbols": [
+            "AppStscriptHostBridge.handleProfile",
+            "AppStscriptHostBridge.handleProfileList",
+            "AppStscriptHostBridge.handleProfileGet",
+            "AppStscriptHostBridge.handleProfileCreate",
+            "AppStscriptHostBridge.handleProfileUpdate"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-feature-manage-connection-profiles",
+      "to": "core-engine-facade-connection-profiles",
+      "label": "UI 与斜杠命令调用 ConnectionProfileService 与 ModernDefaultPresetCatalog",
+      "direction": "oneway"
+    }
+  ]
+}
