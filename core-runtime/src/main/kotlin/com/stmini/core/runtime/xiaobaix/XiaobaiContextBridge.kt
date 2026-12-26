@@ -1,5 +1,10 @@
 package com.stmini.core.runtime.xiaobaix
 
+import com.stmini.core.model.ChatId
+import com.stmini.core.model.TavernContextSnapshot
+import com.stmini.core.model.TavernEvent
+import com.stmini.core.model.TavernEventType
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -26,22 +31,27 @@ class XiaobaiContextBridge(
         var recreating: Boolean = false,
         var draining: Boolean = false,
         var active: Boolean = true,
+        var chatId: ChatId? = null,
         var delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null,
         var deliveryFailure: Exception? = null,
         var job: Job? = null,
         val pending: ArrayDeque<ContextEvent> = ArrayDeque(),
     )
+    private data class ContextKey(val chatId: String, val scopeEpoch: Long)
     private val lock = Any()
     private val frames = mutableMapOf<Key, FrameState>()
+    private val contexts = mutableMapOf<ContextKey, TavernContextSnapshot>()
+    private val latestContextChatByEpoch = mutableMapOf<Long, String>()
     private val drainScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var nextSequence = 1L
     private var nextGeneration = 1L
 
     fun registerFrame(frameId: String, scopeEpoch: Long, recreating: Boolean = false,
-                      delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null): Unit {
+                      delivery: (suspend (frameId: String, event: ContextEvent) -> Unit)? = null,
+                      chatId: ChatId? = null): Unit {
         val key = Key(frameId, scopeEpoch)
         val old = synchronized(lock) {
-            frames.put(key, FrameState(nextGeneration++, recreating = recreating, delivery = delivery))
+            frames.put(key, FrameState(nextGeneration++, recreating = recreating, chatId = chatId, delivery = delivery))
         }
         old?.let {
             synchronized(lock) { it.active = false }
@@ -158,6 +168,77 @@ class XiaobaiContextBridge(
         }
     }
 
+
+    fun bindFrameChat(frameId: String, scopeEpoch: Long, chatId: ChatId?): Boolean = synchronized(lock) {
+        val state = frames[Key(frameId, scopeEpoch)] ?: return false
+        state.chatId = chatId
+        true
+    }
+
+    fun frameChatId(frameId: String, scopeEpoch: Long): ChatId? = synchronized(lock) { frames[Key(frameId, scopeEpoch)]?.chatId }
+
+    /**
+     * Dispatches a chat-scoped event only to frames bound to the same chatId; chat-agnostic
+     * events (chatId == null) only reach unbound frames. Bounded queues apply per frame until ready.
+     */
+    suspend fun dispatchEvent(event: TavernEvent, allowedFrameIds: Set<String>? = null): Int {
+        val targets = synchronized(lock) {
+            frames.filter { (key, state) ->
+                state.active && state.chatId == event.chatId && (allowedFrameIds == null || key.frameId in allowedFrameIds)
+            }.keys.toList()
+        }
+        var delivered = 0
+        for (key in targets) {
+            if (publish(key.frameId, key.epoch, event.type, event.payload, event.eventId)) delivered++
+        }
+        return delivered
+    }
+
+    /** Stores the latest realtime getContext snapshot for its chat. */
+    fun updateContext(snapshot: TavernContextSnapshot, scopeEpoch: Long = 0L) {
+        val chatKey = snapshot.chatId.orEmpty()
+        synchronized(lock) {
+            contexts[ContextKey(chatKey, scopeEpoch)] = snapshot
+            latestContextChatByEpoch[scopeEpoch] = chatKey
+        }
+    }
+
+    fun clearContext(chatId: String?, scopeEpoch: Long? = null) {
+        val chatKey = chatId.orEmpty()
+        synchronized(lock) {
+            if (scopeEpoch == null) {
+                val keys = contexts.keys.filter { it.chatId == chatKey }
+                keys.forEach(contexts::remove)
+                if (latestContextChatByEpoch.values.any { it == chatKey }) {
+                    val remaining = contexts.keys.filter { it.chatId == chatKey }
+                    if (remaining.isEmpty()) latestContextChatByEpoch.entries.removeIf { it.value == chatKey }
+                }
+            } else {
+                contexts.remove(ContextKey(chatKey, scopeEpoch))
+                if (latestContextChatByEpoch[scopeEpoch] == chatKey) latestContextChatByEpoch.remove(scopeEpoch)
+            }
+        }
+    }
+
+    /**
+     * Resolves the realtime snapshot for a frame. Frames bound to a chat can never read another
+     * chat's snapshot; unbound frames may request a chat explicitly or receive the latest one.
+     */
+    fun contextSnapshot(frameId: String, scopeEpoch: Long, requestedChatId: String? = null): TavernContextSnapshot? = synchronized(lock) {
+        val state = frames[Key(frameId, scopeEpoch)] ?: return null
+        if (!state.active) return null
+        val bound = state.chatId?.value
+        if (requestedChatId != null && bound != null && requestedChatId != bound) return null
+        val target: String = bound ?: requestedChatId ?: latestContextChatByEpoch[scopeEpoch] ?: return null
+        val snapshot = contexts[ContextKey(target, scopeEpoch)] ?: return null
+        if (bound != null && snapshot.chatId != bound) return null
+        if (snapshot.chatId != null && snapshot.chatId != target) return null
+        snapshot
+    }
+
+    fun contextJson(frameId: String, scopeEpoch: Long, requestedChatId: String? = null): JsonObject? =
+        contextSnapshot(frameId, scopeEpoch, requestedChatId)?.toJson()
+
     suspend fun publishAll(name: String, payload: Map<String, String> = emptyMap(), eventId: String? = null): Int {
         val targets = synchronized(lock) { frames.keys.toList() }
         var delivered = 0
@@ -166,6 +247,8 @@ class XiaobaiContextBridge(
     }
     fun revokeEpoch(scopeEpoch: Long): Int {
         val removed = synchronized(lock) {
+            contexts.keys.filter { it.scopeEpoch == scopeEpoch }.forEach(contexts::remove)
+            latestContextChatByEpoch.remove(scopeEpoch)
             frames.keys.filter { it.epoch == scopeEpoch }.mapNotNull { key -> frames.remove(key)?.also { it.active = false } }
         }
         removed.forEach { it.job?.cancel() }
@@ -183,6 +266,10 @@ class XiaobaiContextBridge(
     fun pendingCount(frameId: String, scopeEpoch: Long): Int = synchronized(lock) { frames[Key(frameId, scopeEpoch)]?.pending?.size ?: 0 }
 
     companion object {
-        val EVENT_NAMES = setOf("chat_created", "chat_branched", "chat_deleted", "chat_changed", "message_sent", "message_received", "message_deleted", "message_updated", "message_swiped", "variables_updated")
+        val EVENT_NAMES: Set<String> = setOf(
+            "chat_created", "chat_branched", "chat_deleted", "chat_changed", "message_sent", "message_received",
+            "message_deleted", "message_updated", "message_swiped", "message_swipe_deleted", "variables_updated",
+            "variable_updated",
+        ) + TavernEventType.ALL_SET
     }
 }

@@ -124,6 +124,9 @@ class ChatFacadeImpl(
     private val globalAuthorsNoteProvider: (() -> AuthorsNoteConfig?)? = null,
     private val injectionStore: StscriptPromptInjectionStore = StscriptPromptInjectionStore.shared,
     private val injectionFilterEvaluator: suspend (StscriptClosure) -> Boolean = { closure -> StscriptExecutor().evaluateFilter(closure) },
+    val generationInterceptors: GenerationInterceptorRegistry = GenerationInterceptorRegistry(),
+    private val eventSink: suspend (TavernEvent) -> Unit = {},
+    private val swipeDeletionHook: suspend (SwipeDeletion) -> Unit = {},
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -149,6 +152,8 @@ class ChatFacadeImpl(
         val preferences: ChatGenPreferences,
         val planResult: DomainResult<GenerationPlan>,
         val updatedChatMetadata: RawJsonDocument,
+        val worldInfoEntryIds: List<String> = emptyList(),
+        val modelId: String = "",
     )
 
     private data class ActiveWorldInfo(
@@ -180,6 +185,53 @@ class ChatFacadeImpl(
         if (_activeSession.value?.summary?.id == chatId) _activeSession.value = snapshot
     }
 
+    /** Emits a chat-scoped event to the injected runtime bridge; listener failures never break chat flow. */
+    private suspend fun emitTavernEvent(type: String, chatId: ChatId, payload: Map<String, String> = emptyMap()) {
+        try {
+            eventSink(TavernEvent.of(type, chatId, payload))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Event observers must not break generation or persistence.
+        }
+    }
+
+    private suspend fun emitSwipeDeletion(deletion: SwipeDeletion) {
+        try {
+            swipeDeletionHook(deletion)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // The persisted swipe deletion already succeeded; keep the chat state intact.
+        }
+    }
+
+    /** Assembles a realtime SillyTavern.getContext() snapshot for [chatId]. */
+    suspend fun tavernContextSnapshot(
+        chatId: ChatId,
+        model: String = "",
+        variables: RawJsonDocument = RawJsonDocument.empty(),
+        userName: String = "You",
+    ): DomainResult<TavernContextSnapshot> {
+        val snapshot = when (val result = chats.get(chatId)) {
+            is DomainResult.Err -> return result
+            is DomainResult.Ok -> result.value
+        }
+        val character = snapshot.summary.characterId?.let { id ->
+            when (val result = characters.get(id)) {
+                is DomainResult.Err -> return result
+                is DomainResult.Ok -> result.value
+            }
+        }
+        return DomainResult.Ok(TavernContextAssembler.assemble(
+            snapshot = snapshot,
+            character = character,
+            userName = userName,
+            model = model,
+            variables = variables,
+        ))
+    }
+
     override suspend fun listSessions(page: PageRequest, characterId: CharacterId?, groupId: GroupId?) = chats.listPage(page, characterId, groupId)
 
     override suspend fun createSession(characterId: CharacterId, title: String?): DomainResult<ChatSessionSnapshot> {
@@ -198,7 +250,11 @@ class ChatFacadeImpl(
         )
         return when (val saved = chats.save(initial, null)) {
             is DomainResult.Err -> saved
-            is DomainResult.Ok -> { _activeSession.value = saved.value; saved }
+            is DomainResult.Ok -> {
+                _activeSession.value = saved.value
+                emitTavernEvent(TavernEventType.CHAT_CHANGED, id, mapOf("reason" to "created", "characterId" to characterId.value))
+                saved
+            }
         }
     }
 
@@ -214,13 +270,27 @@ class ChatFacadeImpl(
         )
         return when (val saved = chats.save(initial, null)) {
             is DomainResult.Err -> saved
-            is DomainResult.Ok -> { _activeSession.value = saved.value; saved }
+            is DomainResult.Ok -> {
+                _activeSession.value = saved.value
+                emitTavernEvent(TavernEventType.CHAT_CHANGED, id, mapOf("reason" to "created", "groupId" to groupId.value))
+                saved
+            }
         }
     }
 
     override suspend fun openSession(chatId: ChatId): DomainResult<ChatSessionSnapshot> = when (val result = chats.get(chatId)) {
         is DomainResult.Err -> result
-        is DomainResult.Ok -> { _activeSession.value = result.value; result }
+        is DomainResult.Ok -> {
+            val previous = _activeSession.value?.summary?.id?.value
+            _activeSession.value = result.value
+            emitTavernEvent(TavernEventType.CHAT_CHANGED, chatId, buildMap {
+                put("reason", "opened")
+                result.value.summary.characterId?.value?.let { put("characterId", it) }
+                result.value.summary.groupId?.value?.let { put("groupId", it) }
+                previous?.let { put("previousChatId", it) }
+            })
+            result
+        }
     }
 
     override suspend fun deleteSession(chatId: ChatId): DomainResult<Unit> {
@@ -318,6 +388,8 @@ class ChatFacadeImpl(
                 if (saved is DomainResult.Err) { cleanupUnreferencedAttachments(storedIds.toSet()); return@withLock saved }
                 val snapshot = (saved as DomainResult.Ok).value
                 updateActiveSession(chatId, snapshot)
+                emitTavernEvent(TavernEventType.MESSAGE_SENT, chatId, mapOf("messageId" to message.id.value, "role" to "user"))
+                emitTavernEvent(TavernEventType.USER_MESSAGE_RENDERED, chatId, mapOf("messageId" to message.id.value))
                 launchGeneration(chatId, snapshot, null, reserved)
                 handedOff = true
                 DomainResult.Ok(message.id)
@@ -344,6 +416,8 @@ class ChatFacadeImpl(
             if (saved is DomainResult.Err) return@withLock saved
             val snapshot = (saved as DomainResult.Ok).value
             updateActiveSession(chatId, snapshot)
+            emitTavernEvent(TavernEventType.MESSAGE_SENT, chatId, mapOf("messageId" to message.id.value, "role" to "user"))
+            emitTavernEvent(TavernEventType.USER_MESSAGE_RENDERED, chatId, mapOf("messageId" to message.id.value))
             launchGeneration(chatId, snapshot, null, reserved)
             handedOff = true
             DomainResult.Ok(message.id)
@@ -384,19 +458,48 @@ class ChatFacadeImpl(
         val messages = current.messages.toMutableList().also { it[index] = updated }
         val turn = current.messages.count { it.role.equals("user", true) }
         val rolledMetadata = withTimedState(current.chatMetadata, readTimedState(current.chatMetadata).rollbackForRegenerate(turn))
-        saveSnapshot(current, messages, rolledMetadata).mapUnit { updateActiveSession(chatId, it) }
+        val saved = saveSnapshot(current, messages, rolledMetadata)
+        if (saved is DomainResult.Ok) {
+            updateActiveSession(chatId, saved.value)
+            emitTavernEvent(TavernEventType.MESSAGE_SWIPED, chatId, mapOf("messageId" to messageId.value, "swipeIndex" to swipeIndex.toString()))
+        }
+        saved.mapUnit { }
     }
 
-    override suspend fun deleteSwipe(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> = chatMutex(chatId).withLock {
-        val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
-        val index = current.messages.indexOfFirst { it.id == messageId }
-        if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
-        val updated = when (val removed = current.messages[index].withoutSwipe(swipeIndex)) {
-            is DomainResult.Err -> return@withLock removed
-            is DomainResult.Ok -> removed.value
+    override suspend fun deleteSwipe(chatId: ChatId, messageId: MessageId, swipeIndex: Int): DomainResult<Unit> {
+        var deletion: SwipeDeletion? = null
+        val result = chatMutex(chatId).withLock {
+            val current = when (val result = chats.get(chatId)) { is DomainResult.Err -> return@withLock result; is DomainResult.Ok -> result.value }
+            val index = current.messages.indexOfFirst { it.id == messageId }
+            if (index < 0) return@withLock DomainResult.Err(DomainError.NotFound("message", messageId.value, "Message not found"))
+            val original = current.messages[index]
+            val updated = when (val removed = original.withoutSwipe(swipeIndex)) {
+                is DomainResult.Err -> return@withLock removed
+                is DomainResult.Ok -> removed.value
+            }
+            val messages = current.messages.toMutableList().also { it[index] = updated }
+            when (val saved = saveSnapshot(current, messages)) {
+                is DomainResult.Err -> saved
+                is DomainResult.Ok -> {
+                    updateActiveSession(chatId, saved.value)
+                    deletion = SwipeDeletion(chatId, messageId, swipeIndex, original.swipes.size, updated.swipes.size, updated.activeSwipeIndex)
+                    DomainResult.Ok(Unit)
+                }
+            }
         }
-        val messages = current.messages.toMutableList().also { it[index] = updated }
-        saveSnapshot(current, messages).mapUnit { updateActiveSession(chatId, it) }
+        if (result is DomainResult.Ok) {
+            deletion?.let { removed ->
+                emitSwipeDeletion(removed)
+                emitTavernEvent(TavernEventType.MESSAGE_SWIPE_DELETED, chatId, mapOf(
+                    "messageId" to messageId.value,
+                    "swipeIndex" to swipeIndex.toString(),
+                    "previousSwipeCount" to removed.previousSwipeCount.toString(),
+                    "remainingSwipeCount" to removed.remainingSwipeCount.toString(),
+                    "activeSwipeIndex" to removed.activeSwipeIndex.toString(),
+                ))
+            }
+        }
+        return result
     }
 
     override suspend fun editMessage(chatId: ChatId, messageId: MessageId, baseRevision: Long, newText: String): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -407,7 +510,12 @@ class ChatFacadeImpl(
         val old = current.messages[index]
         val updated = ChatMessage.of(old.id, old.role, old.speakerName, old.speakerCharacterId, newText, listOf(newText), 0, old.isSystem, old.createdAtEpochMs, old.extra)
         val messages = current.messages.toMutableList().also { it[index] = updated }
-        saveSnapshot(current, messages).mapUnit { updateActiveSession(chatId, it) }
+        val saved = saveSnapshot(current, messages)
+        if (saved is DomainResult.Ok) {
+            updateActiveSession(chatId, saved.value)
+            emitTavernEvent(TavernEventType.MESSAGE_UPDATED, chatId, mapOf("messageId" to messageId.value))
+        }
+        saved.mapUnit { }
     }
 
     override suspend fun deleteMessage(chatId: ChatId, messageId: MessageId): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -426,6 +534,7 @@ class ChatFacadeImpl(
             is DomainResult.Ok -> {
                 updateActiveSession(chatId, saved.value)
                 cleanupUnreferencedAttachments(removedIds)
+                emitTavernEvent(TavernEventType.MESSAGE_DELETED, chatId, mapOf("messageId" to messageId.value))
                 DomainResult.Ok(Unit)
             }
         }
@@ -440,7 +549,14 @@ class ChatFacadeImpl(
             ChatSessionSummary(id, current.summary.characterId, current.summary.groupId, title?.takeIf(String::isNotBlank) ?: "${current.summary.title} (branch)", index + 1, 0L, clock.nowEpochMs()),
             current.messages.take(index + 1), current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata,
         )
-        when (val saved = chatMemoryCoordinator?.forkChatAndInvalidateMemory(chatId, fork) ?: chats.save(fork, null)) { is DomainResult.Err -> saved; is DomainResult.Ok -> { _activeSession.value = saved.value; saved } }
+        when (val saved = chatMemoryCoordinator?.forkChatAndInvalidateMemory(chatId, fork) ?: chats.save(fork, null)) {
+            is DomainResult.Err -> saved
+            is DomainResult.Ok -> {
+                _activeSession.value = saved.value
+                emitTavernEvent(TavernEventType.CHAT_CHANGED, id, mapOf("reason" to "branched", "previousChatId" to chatId.value))
+                saved
+            }
+        }
     }
 
     override suspend fun triggerGroupTurn(chatId: ChatId, forcedSpeakerId: CharacterId?): DomainResult<Unit> = chatMutex(chatId).withLock {
@@ -489,6 +605,10 @@ class ChatFacadeImpl(
         withContext(NonCancellable) {
             _streamState.value = GenerationStreamState.Cancelled(generation.requestId, chatId)
             _events.emit(ChatUiEvent.GenerationCancelled(generation.requestId, chatId))
+            emitTavernEvent(TavernEventType.GENERATION_STOPPED, chatId, mapOf(
+                "generationId" to generation.requestId,
+                "reason" to "cancelled",
+            ))
         }
     }
 
@@ -1059,10 +1179,18 @@ class ChatFacadeImpl(
         try {
             _events.emit(ChatUiEvent.GenerationStarted(generation.requestId, chatId))
             _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, "", "")
+            emitTavernEvent(TavernEventType.GENERATION_STARTED, chatId, mapOf("generationId" to generation.requestId, "source" to "chat"))
+            emitTavernEvent(TavernEventType.GENERATION_AFTER_COMMANDS, chatId, mapOf("generationId" to generation.requestId, "type" to "generate"))
             var built = when (val result = buildPrompt(snapshot, null, speakerId ?: snapshot.summary.characterId)) {
                 is DomainResult.Err -> { finishFailure(generation, chatId, result.error); return }
                 is DomainResult.Ok -> result.value
             }
+            emitTavernEvent(TavernEventType.WORLD_INFO_ACTIVATED, chatId, mapOf(
+                "generationId" to generation.requestId,
+                "worldbookIds" to built.worldbookIds.joinToString(",") { it.value },
+                "entryIds" to built.worldInfoEntryIds.joinToString(","),
+                "entryCount" to built.worldInfoEntryIds.size.toString(),
+            ))
             val query = snapshot.messages.lastOrNull { it.role.equals("user", true) }?.text.orEmpty()
             if (memoryHook != null && query.isNotBlank()) {
                 try {
@@ -1104,7 +1232,35 @@ class ChatFacadeImpl(
                 built.assembled.messages
             }
             val requestedMessages = requestedPrompt.map { it.toLlmMessage() }
-            llm.stream(plan, LlmRequest.of(chatId.value, requestedMessages, SamplingConfig.of(), built.preferences.streamEnabled)).collect { event ->
+            val resolvedModelId = plan.targets.firstOrNull()?.modelId.orEmpty()
+            val interceptorOutcome = generationInterceptors.run(GenerationInterceptorRequest(
+                chatId = chatId,
+                sessionKey = chatId.value,
+                generationId = generation.requestId,
+                messages = requestedMessages,
+                sampling = SamplingConfig.of(),
+                modelId = resolvedModelId,
+                characterId = snapshot.summary.characterId,
+                metadata = mapOf(
+                    "stream" to built.preferences.streamEnabled.toString(),
+                    "worldInfoEntryCount" to built.worldInfoEntryIds.size.toString(),
+                ),
+            ))
+            if (interceptorOutcome.aborted) {
+                finishFailure(generation, chatId, DomainError.Validation("interceptor_aborted", interceptorOutcome.abortReason ?: "Generation aborted by interceptor"))
+                return
+            }
+            val interceptedMessages = interceptorOutcome.request.messages
+            val interceptedSampling = interceptorOutcome.request.sampling
+            emitTavernEvent(TavernEventType.CHAT_COMPLETION_PROMPT_READY, chatId, mapOf(
+                "generationId" to generation.requestId,
+                "messageCount" to interceptedMessages.size.toString(),
+                "modelId" to resolvedModelId,
+                "interceptorExecuted" to interceptorOutcome.executed.toString(),
+                "interceptorFailures" to interceptorOutcome.failures.size.toString(),
+                "prompt" to formatAssembledPrompt(built.assembled).take(MAX_EVENT_PAYLOAD_CHARS),
+            ))
+            llm.stream(plan, LlmRequest.of(chatId.value, interceptedMessages, interceptedSampling, built.preferences.streamEnabled)).collect { event ->
                 when (event) {
                     is LlmStreamEvent.TextDelta -> raw.append(event.text)
                     is LlmStreamEvent.ThinkingDelta -> thinking.append(event.text)
@@ -1157,6 +1313,16 @@ class ChatFacadeImpl(
                             activeMutex.withLock { if (active[chatId] === generation) active.remove(chatId) }
                             _streamState.value = GenerationStreamState.Completed(generation.requestId, chatId, assistant.id)
                             _events.emit(ChatUiEvent.GenerationCompleted(generation.requestId, chatId, assistant.id))
+                            emitTavernEvent(TavernEventType.MESSAGE_RECEIVED, chatId, mapOf("messageId" to assistant.id.value, "role" to "assistant"))
+                            emitTavernEvent(TavernEventType.CHARACTER_MESSAGE_RENDERED, chatId, mapOf(
+                                "messageId" to assistant.id.value,
+                                "characterId" to (speaker?.summary?.id?.value ?: snapshot.summary.characterId?.value.orEmpty()),
+                            ))
+                            emitTavernEvent(TavernEventType.GENERATION_ENDED, chatId, mapOf(
+                                "generationId" to generation.requestId,
+                                "messageId" to assistant.id.value,
+                                "textLength" to text.length.toString(),
+                            ))
                             memorySnapshot = saved.value
                         }
                     }
@@ -1197,12 +1363,21 @@ class ChatFacadeImpl(
     private suspend fun finishCancelled(generation: ActiveGeneration, chatId: ChatId) {
         _streamState.value = GenerationStreamState.Cancelled(generation.requestId, chatId)
         _events.emit(ChatUiEvent.GenerationCancelled(generation.requestId, chatId))
+        emitTavernEvent(TavernEventType.GENERATION_STOPPED, chatId, mapOf(
+            "generationId" to generation.requestId,
+            "reason" to "cancelled",
+        ))
     }
 
     private suspend fun finishFailure(generation: ActiveGeneration, chatId: ChatId, error: DomainError) {
         if (!generation.terminal.compareAndSet(null, TerminalState.FAILED)) return
         _streamState.value = GenerationStreamState.Failed(generation.requestId, chatId, error)
         _events.emit(ChatUiEvent.GenerationFailed(generation.requestId, chatId, error))
+        emitTavernEvent(TavernEventType.GENERATION_STOPPED, chatId, mapOf(
+            "generationId" to generation.requestId,
+            "reason" to error.code,
+            "message" to error.message,
+        ))
     }
 
     private class GenerationFailure(val error: DomainError.LlmFailure) : RuntimeException()
@@ -1381,6 +1556,8 @@ class ChatFacadeImpl(
             assembled, worldInfo.activeIds, character, speaker,
             rawPreset.raw["squash_system_messages"]?.jsonPrimitive?.booleanOrNull == true,
             presetSampling, prefs, planResult, updatedMetadata,
+            worldInfoEntryIds = wi.activated.map { it.uid },
+            modelId = modelId,
         ))
     }
 
@@ -1844,6 +2021,7 @@ class ChatFacadeImpl(
         private const val TEMPORARY_CHAT_KEY = "stmini_temporary"
         private const val NARRATOR_NAME_KEY = "stmini_narrator_name"
         private const val MAX_ATTACHMENT_BYTES = 64L * 1024L * 1024L
+        private const val MAX_EVENT_PAYLOAD_CHARS = 2_000
     }
 }
 

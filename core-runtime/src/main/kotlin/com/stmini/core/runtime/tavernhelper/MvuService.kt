@@ -3,10 +3,11 @@ package com.stmini.core.runtime.tavernhelper
 import com.stmini.core.model.*
 import kotlinx.serialization.json.*
 
-enum class MvuLifecycle { COMMAND_PARSED, BEFORE_MESSAGE_UPDATE }
+enum class MvuLifecycle { COMMAND_PARSED, BEFORE_MESSAGE_UPDATE, SWIPE_DELETED }
 data class MvuCommand(val operation: String, val path: String, val value: JsonElement? = null, val source: String = "")
 data class MvuApplyResult(val variables: RawJsonDocument, val snapshot: ChatSessionSnapshot? = null, val commands: List<MvuCommand> = emptyList())
 data class MvuBeforeMessageUpdate(val messageId: MessageId, val swipeId: Int, val oldVariables: RawJsonDocument, val newVariables: RawJsonDocument)
+data class MvuSwipeDeletion(val chatId: ChatId, val messageId: MessageId, val swipeIndex: Int, val previousSwipeCount: Int, val remainingSwipeCount: Int = (previousSwipeCount - 1).coerceAtLeast(0))
 
 /** A small, deterministic implementation of the MVU command subset used by Tavern Helper cards. */
 object MvuService {
@@ -119,6 +120,25 @@ object MvuService {
             is DomainResult.Err -> saved
             is DomainResult.Ok -> DomainResult.Ok(applied.copy(snapshot = saved.value))
         }
+    }
+
+    /**
+     * Notifies MVU listeners that a swipe slot was removed. MVU message data lives in
+     * ChatMessage.swipesData and is shifted by withoutSwipe; listeners use this hook to
+     * drop any mirrored per-swipe indexes.
+     */
+    suspend fun onSwipeDeleted(
+        chatId: ChatId,
+        messageId: MessageId,
+        swipeIndex: Int,
+        previousSwipeCount: Int,
+    ): DomainResult<Int> {
+        if (previousSwipeCount <= 0 || swipeIndex !in 0 until previousSwipeCount) {
+            return DomainResult.Err(DomainError.Validation("invalid_swipe_index", "Swipe index is out of range"))
+        }
+        val deletion = MvuSwipeDeletion(chatId, messageId, swipeIndex, previousSwipeCount)
+        listeners[MvuLifecycle.SWIPE_DELETED].orEmpty().toList().forEach { it(deletion) }
+        return DomainResult.Ok(previousSwipeCount - 1)
     }
 
     fun extractInitVariables(card: RawJsonDocument): RawJsonDocument? {

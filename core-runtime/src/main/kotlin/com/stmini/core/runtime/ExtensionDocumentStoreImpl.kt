@@ -5,6 +5,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
+private const val SCHEMA_EXTENSION_ID = "__stmini_variable_schemas__"
+
 /** In-memory, namespace-preserving implementation. The raw document is retained verbatim between edits. */
 class ExtensionDocumentStoreImpl(private val persistence: RuntimeStatePersistencePort? = null) : ExtensionDocumentStore {
     private data class Key(val extensionId: String, val namespace: String)
@@ -103,7 +105,8 @@ class ExtensionDocumentStoreImpl(private val persistence: RuntimeStatePersistenc
 
     suspend fun revokeEpoch(scopeEpoch: Long): Int = mutex.withLock {
         revokedEpochs += scopeEpoch
-        val keys = (epochs.filterValues { it == scopeEpoch }.keys + cells.filterValues { it.epoch == scopeEpoch }.keys).toSet()
+        val keys = (epochs.filterValues { it == scopeEpoch }.keys + cells.filterValues { it.epoch == scopeEpoch }.keys)
+            .filterNot(::isSchemaKey).toSet()
         keys.forEach(epochs::remove)
         keys.size
     }
@@ -117,12 +120,75 @@ class ExtensionDocumentStoreImpl(private val persistence: RuntimeStatePersistenc
         ensureLoaded()
     }
 
+    private fun isSchemaKey(key: Key): Boolean = key.extensionId == SCHEMA_EXTENSION_ID
+
     private fun mergeObjects(existing: JsonElement?, incoming: JsonElement): JsonElement {
         if (existing !is JsonObject || incoming !is JsonObject) return incoming
         val result = LinkedHashMap(existing)
         incoming.forEach { (key, value) -> result[key] = mergeObjects(existing[key], value) }
         return JsonObject(result)
     }
+
+
+    // ---- Persisted variable JSON Schema rules (global/preset/character/chat/message) ----
+
+    suspend fun registerVariableSchema(key: VariableSchemaKey, schema: RawJsonDocument, scopeEpoch: Long = 0L): DomainResult<VariableSchemaRecord> {
+        if (schema.root !is JsonObject) {
+            return DomainResult.Err(DomainError.Validation("invalid_variable_schema", "Variable schema must be a JSON object"))
+        }
+        ensureLoaded()
+        return mutex.withLock {
+            if (scopeEpoch != 0L && scopeEpoch in revokedEpochs) {
+                return@withLock DomainResult.Err(DomainError.Conflict.of("variable_schema", key.storageKey(), setOf("scopeEpoch"), "Scope epoch was revoked"))
+            }
+            val storage = Key(SCHEMA_EXTENSION_ID, key.storageKey())
+            val nextRevision = (cells[storage]?.revision ?: 0L) + 1L
+            val copy = RawJsonDocument.of(schema.root)
+            cells[storage] = Cell(0L, nextRevision, copy)
+            persistLocked()
+            DomainResult.Ok(VariableSchemaRecord(key, copy, nextRevision))
+        }
+    }
+
+    suspend fun registerVariableSchema(scope: ScopeKey, schema: RawJsonDocument, scopeEpoch: Long = 0L): DomainResult<VariableSchemaRecord> {
+        val key = VariableSchemaKey.of(scope)
+            ?: return DomainResult.Err(DomainError.Validation("unsupported_variable_schema_scope", "Variable schemas support global/preset/character/chat/message scopes"))
+        return registerVariableSchema(key, schema, scopeEpoch)
+    }
+
+    suspend fun getVariableSchema(key: VariableSchemaKey, scopeEpoch: Long = 0L): DomainResult<VariableSchemaRecord?> {
+        ensureLoaded()
+        return mutex.withLock {
+            if (scopeEpoch != 0L && scopeEpoch in revokedEpochs) {
+                return@withLock DomainResult.Err(DomainError.Conflict.of("variable_schema", key.storageKey(), setOf("scopeEpoch"), "Scope epoch was revoked"))
+            }
+            val cell = cells[Key(SCHEMA_EXTENSION_ID, key.storageKey())]
+                ?: return@withLock DomainResult.Ok(null)
+            DomainResult.Ok(VariableSchemaRecord(key, cell.document, cell.revision))
+        }
+    }
+
+    /** Resolves the most specific persisted rule (exact owner) and falls back to the kind-level rule. */
+    suspend fun resolveVariableSchema(key: VariableSchemaKey, scopeEpoch: Long = 0L): DomainResult<VariableSchemaRecord?> =
+        when (val exact = getVariableSchema(key, scopeEpoch)) {
+            is DomainResult.Err -> exact
+            is DomainResult.Ok -> if (exact.value != null) exact else getVariableSchema(key.fallback(), scopeEpoch)
+        }
+
+    suspend fun removeVariableSchema(key: VariableSchemaKey, scopeEpoch: Long = 0L): DomainResult<Boolean> {
+        ensureLoaded()
+        return mutex.withLock {
+            if (scopeEpoch != 0L && scopeEpoch in revokedEpochs) {
+                return@withLock DomainResult.Err(DomainError.Conflict.of("variable_schema", key.storageKey(), setOf("scopeEpoch"), "Scope epoch was revoked"))
+            }
+            val removed = cells.remove(Key(SCHEMA_EXTENSION_ID, key.storageKey())) != null
+            if (removed) persistLocked()
+            DomainResult.Ok(removed)
+        }
+    }
+
+    fun validateAgainstSchema(data: RawJsonDocument, schema: RawJsonDocument): VariableSchemaValidation =
+        VariableSchemaValidator.validate(data, schema)
 
     suspend fun writeNamespace(extensionId: String, namespace: String, scopeEpoch: Long, baseRevision: Long, document: RawJsonDocument) = write(extensionId, namespace, scopeEpoch, baseRevision, document)
     suspend fun readNamespace(extensionId: String, namespace: String, scopeEpoch: Long) = read(extensionId, namespace, scopeEpoch)
