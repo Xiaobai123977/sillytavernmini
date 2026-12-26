@@ -607,6 +607,11 @@
       "name": "batch8c-non-destructive-invariants",
       "status": "passed",
       "note": "Translations stored separately keyed (chatId, messageId, swipeIndex, targetLanguage) with SHA-256 sourceHash; original ChatMessage.text and swipes never mutated; cache bounded at 500 entries with LRU eviction; clearChatTranslations strictly chatId-scoped; caption input capped at 10 MiB; coroutine cancellation propagated and timeouts configured (60s call/read)."
+    },
+    {
+      "name": "batch8-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 8 (P2-03 + P2-04 + P2-05) coordinator final verification after merging all 3 parallel workers, fixing MessageTranslateActionButton clickable, and wiring AppearanceAndThemeStore/MainActivity/StminiWebViewHost customCss/ChatBackgroundLayer/TranslateAndCaptionService/ChatFacadeImpl imageCaptionHook/StminiNavGraph: 830/830 unit tests passed (core-model 30, core-storage 117, core-llm 89, core-engine 356, core-runtime 103, app 135), :app:assembleDebug passed (19.83 MB, 0 new deps), topology coverage 269/269 (0 gaps)."
     }
   ],
   "passes": {}

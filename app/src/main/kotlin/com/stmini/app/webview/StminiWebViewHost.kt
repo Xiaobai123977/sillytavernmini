@@ -61,6 +61,7 @@ class StminiWebViewHost internal constructor(
     val consoleLogs: WebViewConsoleLogBuffer = WebViewConsoleLogBuffer(),
     initialThemeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
     private val localAssetResolver: WebViewLocalAssetResolver? = null,
+    private val customCssProvider: () -> String = { "" },
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(
@@ -297,7 +298,7 @@ class StminiWebViewHost internal constructor(
                 streamGate = StreamingHtmlUpdateGate(initialHash = stableHtmlHash64(html)),
             )
             resources[card.path] = requestInterceptor
-                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext, themeTokens))
+                .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext, themeTokens, customCss = customCssProvider()))
             cards[id] = card
             if (hostFrame != null) mount(card)
         }
@@ -329,6 +330,7 @@ class StminiWebViewHost internal constructor(
                     scripts = emptyList(),
                     initContext = card.initContext,
                     themeTokens = currentThemeTokens,
+                    customCss = customCssProvider(),
                 ),
             )
             if (hostFrame != null) {

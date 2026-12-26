@@ -252,8 +252,13 @@ fun ChatRoomScreen(
     var xiaobaiToolsDialog by remember(chatId) { mutableStateOf<XiaobaiToolsDialog?>(null) }
     var showFloorDirectory by remember(chatId) { mutableStateOf(false) }
     var showStatsBookmarks by remember(chatId) { mutableStateOf(false) }
+    var showBackgroundPicker by remember(chatId) { mutableStateOf(false) }
     var swipePickerMessageId by remember(chatId) { mutableStateOf<MessageId?>(null) }
     var chatBookmarks by remember(chatId) { mutableStateOf<List<ChatBookmark>>(emptyList()) }
+    var translations by remember(chatId) { mutableStateOf<Map<MessageId, com.stmini.core.model.MessageTranslationEntry>>(emptyMap()) }
+    var showingTranslations by remember(chatId) { mutableStateOf<Set<MessageId>>(emptySet()) }
+    var translatingIds by remember(chatId) { mutableStateOf<Set<MessageId>>(emptySet()) }
+    val appearanceConfig by container.appearanceStore.config.collectAsState()
     var composerCursor by remember(chatId) { mutableStateOf(input.length) }
     var externalCursorOffset by remember(chatId) { mutableStateOf<Int?>(null) }
     var autocompleteSuggestions by remember(chatId) { mutableStateOf<List<ChatAutocompleteSuggestion>>(emptyList()) }
@@ -268,6 +273,59 @@ fun ChatRoomScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     val routeChat = if (active?.summary?.id == chatId) active else null
+    val resolvedBackground = remember(appearanceConfig, chatId, routeChat?.summary?.characterId) {
+        container.appearanceStore.resolveBackground(chatId.value, routeChat?.summary?.characterId?.value)
+    }
+    val resolvedBackgroundBytes = remember(resolvedBackground?.blobKey) {
+        resolvedBackground?.let { container.appearanceStore.readBackgroundBytes(it.blobKey) }
+    }
+    val bgImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取所选背景图片")
+                    val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "聊天背景" } ?: "聊天背景"
+                    name to bytes
+                }
+            }
+            val (name, bytes) = loaded.getOrElse {
+                bannerText = it.message ?: "读取背景失败"; bannerError = true; return@launch
+            }
+            val currentBinding = appearanceConfig.chatBackgrounds[chatId.value]
+            when (val r = container.appearanceStore.saveBackground(
+                scope = com.stmini.app.platform.BackgroundScope.CHAT(chatId.value),
+                fileName = name,
+                bytes = bytes,
+                opacity = currentBinding?.opacity ?: 0.28f,
+                blurDp = currentBinding?.blurDp ?: 0f,
+            )) {
+                is DomainResult.Ok -> { bannerText = "已更新当前聊天背景"; bannerError = false }
+                is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
+            }
+        }
+    }
+    LaunchedEffect(chatId, routeChat?.messages?.lastOrNull()?.id, routeChat?.messages?.lastOrNull()?.activeSwipeIndex) {
+        val last = routeChat?.messages?.lastOrNull() ?: return@LaunchedEffect
+        if (!last.role.equals("user", ignoreCase = true) && container.translateAndCaptionService.translationConfig.autoTranslateIncoming) {
+            val existing = container.translateAndCaptionService.cachedEntry(chatId.value, last.id.value, last.activeSwipeIndex, last.text)
+            if (existing != null) {
+                translations = translations + (last.id to existing)
+                showingTranslations = showingTranslations + last.id
+            } else {
+                translatingIds = translatingIds + last.id
+                val res = container.translateAndCaptionService.autoTranslateIfEnabled(chatId.value, last.id.value, last.activeSwipeIndex, last.text)
+                translatingIds = translatingIds - last.id
+                val entry = (res as? DomainResult.Ok)?.value
+                if (entry != null) {
+                    translations = translations + (last.id to entry)
+                    showingTranslations = showingTranslations + last.id
+                    container.translateAndCaptionService.setShowTranslation(chatId.value, last.id.value, true)
+                }
+            }
+        }
+    }
     LaunchedEffect(chatId, routeChat?.summary?.revision, routeChat?.messages?.map { it.id to it.text }) {
         val current = routeChat ?: return@LaunchedEffect
         when (val rendered = container.chatFacade.renderMessagesForDisplay(chatId)) {
@@ -850,6 +908,7 @@ fun ChatRoomScreen(
                 onOpenAudioPreview = { xiaobaiToolsDialog = XiaobaiToolsDialog.AUDIO_PREVIEW },
                 onOpenFloorDirectory = { showFloorDirectory = true },
                 onOpenStatsBookmarks = { showStatsBookmarks = true },
+                onOpenBackgroundPicker = { showBackgroundPicker = true },
             )
 
             ChatSearchBar(
@@ -948,6 +1007,40 @@ fun ChatRoomScreen(
                 onExpandFloorCard = { floorId -> activateFloorCard(floorId) },
                 onCollapseFloorCard = { floorId -> collapseFloorCard(floorId) },
                 renderedTexts = displayTexts,
+                backgroundBinding = resolvedBackground,
+                backgroundBytes = resolvedBackgroundBytes,
+                translations = translations,
+                showingTranslations = showingTranslations,
+                translatingIds = translatingIds,
+                showBilingualTranslation = container.translateAndCaptionService.translationConfig.showBothOriginalAndTranslation,
+                onTranslateClick = { msg, forceRefresh ->
+                    val alreadyHas = translations[msg.id] != null && !forceRefresh
+                    if (alreadyHas) {
+                        val nextShow = msg.id !in showingTranslations
+                        showingTranslations = if (nextShow) showingTranslations + msg.id else showingTranslations - msg.id
+                        scope.launch { container.translateAndCaptionService.setShowTranslation(chatId.value, msg.id.value, nextShow) }
+                    } else {
+                        scope.launch {
+                            translatingIds = translatingIds + msg.id
+                            val swipeIdx = if (msg.role.equals("user", ignoreCase = true)) -1 else msg.activeSwipeIndex
+                            when (val r = container.translateAndCaptionService.translateMessage(chatId.value, msg.id.value, swipeIdx, msg.text, forceRefresh = forceRefresh)) {
+                                is DomainResult.Ok -> {
+                                    translations = translations + (msg.id to r.value)
+                                    showingTranslations = showingTranslations + msg.id
+                                    container.translateAndCaptionService.setShowTranslation(chatId.value, msg.id.value, true)
+                                }
+                                is DomainResult.Err -> {
+                                    bannerText = r.error.message; bannerError = true
+                                }
+                            }
+                            translatingIds = translatingIds - msg.id
+                        }
+                    }
+                },
+                onHideTranslation = { msgId ->
+                    showingTranslations = showingTranslations - msgId
+                    scope.launch { container.translateAndCaptionService.setShowTranslation(chatId.value, msgId.value, false) }
+                },
                 showCardSource = showCardSource,
                 characters = characters,
                 sessionCharacter = activeCharacter,
@@ -1311,6 +1404,30 @@ fun ChatRoomScreen(
         onBanner = { msg, err -> bannerText = msg; bannerError = err },
     )
     StscriptInteractionHost(vm)
+    if (showBackgroundPicker) {
+        ChatBackgroundPickerDialog(
+            scopeLabel = routeChat?.summary?.title ?: "当前聊天",
+            currentBinding = appearanceConfig.chatBackgrounds[chatId.value],
+            globalBinding = appearanceConfig.globalBackground,
+            onDismiss = { showBackgroundPicker = false },
+            onPickImage = { bgImagePicker.launch("image/*") },
+            onClear = {
+                container.appearanceStore.clearBackground(com.stmini.app.platform.BackgroundScope.CHAT(chatId.value))
+                bannerText = "已清除当前聊天背景"; bannerError = false
+            },
+            onStyleChange = { opacity, blurDp ->
+                container.appearanceStore.updateBackgroundStyle(
+                    com.stmini.app.platform.BackgroundScope.CHAT(chatId.value),
+                    opacity = opacity,
+                    blurDp = blurDp,
+                )
+            },
+            onResetToGlobal = {
+                container.appearanceStore.clearBackground(com.stmini.app.platform.BackgroundScope.CHAT(chatId.value))
+                bannerText = "已恢复继承全局背景"; bannerError = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -1393,6 +1510,7 @@ private fun ChatTopBar(
     onOpenAudioPreview: () -> Unit = {},
     onOpenFloorDirectory: () -> Unit = {},
     onOpenStatsBookmarks: () -> Unit = {},
+    onOpenBackgroundPicker: () -> Unit = {},
 ) {
     val palette = StminiThemeTokens.palette
     var showTitleMenu by remember(chatId) { mutableStateOf(false) }
@@ -1547,6 +1665,10 @@ private fun ChatTopBar(
                         onClick = { showOverflowMenu = false; onOpenStatsBookmarks() },
                     )
                     DropdownMenuItem(
+                        text = { Text("聊天背景") },
+                        onClick = { showOverflowMenu = false; onOpenBackgroundPicker() },
+                    )
+                    DropdownMenuItem(
                         text = { Text("会话资源绑定") },
                         onClick = { showOverflowMenu = false; onOpenResourceDialog() },
                     )
@@ -1691,6 +1813,14 @@ private fun ChatMessageList(
     onExpandFloorCard: (String) -> Unit = {},
     onCollapseFloorCard: (String) -> Unit = {},
     renderedTexts: Map<MessageId, String> = emptyMap(),
+    backgroundBinding: com.stmini.app.platform.ChatBackgroundBinding? = null,
+    backgroundBytes: ByteArray? = null,
+    translations: Map<MessageId, com.stmini.core.model.MessageTranslationEntry> = emptyMap(),
+    showingTranslations: Set<MessageId> = emptySet(),
+    translatingIds: Set<MessageId> = emptySet(),
+    showBilingualTranslation: Boolean = false,
+    onTranslateClick: (ChatMessage, Boolean) -> Unit = { _, _ -> },
+    onHideTranslation: (MessageId) -> Unit = {},
     showCardSource: Boolean,
     characters: List<CharacterSummary> = emptyList(),
     sessionCharacter: CharacterSummary? = null,
@@ -1726,6 +1856,14 @@ private fun ChatMessageList(
 ) {
     val palette = StminiThemeTokens.palette
     Box(modifier) {
+        if (backgroundBinding != null && backgroundBytes != null) {
+            ChatBackgroundLayer(
+                backgroundBytes = backgroundBytes,
+                opacity = backgroundBinding.opacity,
+                blurDp = backgroundBinding.blurDp,
+                blobKey = backgroundBinding.blobKey,
+            )
+        }
         if (routeChat == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
@@ -1841,6 +1979,31 @@ private fun ChatMessageList(
                                 onOpenLightbox = onOpenLightbox,
                                 onCancelImage = onCancelImage,
                                 onRetryImage = onRetryImage,
+                            )
+                        }
+
+                        val translationEntry = translations[message.id]
+                        val isShowingTrans = message.id in showingTranslations && translationEntry != null
+                        val isTranslatingNow = message.id in translatingIds
+                        if (showActions || translationEntry != null || isTranslatingNow) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                            ) {
+                                MessageTranslateActionButton(
+                                    isTranslating = isTranslatingNow,
+                                    hasTranslation = translationEntry != null,
+                                    showingTranslation = isShowingTrans,
+                                    onClick = { onTranslateClick(message, false) },
+                                )
+                            }
+                        }
+                        if (isShowingTrans && translationEntry != null) {
+                            MessageTranslationCard(
+                                entry = translationEntry,
+                                showBilingual = showBilingualTranslation,
+                                onRetranslate = { onTranslateClick(message, true) },
+                                onHide = { onHideTranslation(message.id) },
                             )
                         }
 

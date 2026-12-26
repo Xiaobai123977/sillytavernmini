@@ -156,6 +156,71 @@ class StminiAppContainer(
         transcoder = AndroidImageTranscoder(),
     )
     val tagStore: com.stmini.core.model.TagStorePort = com.stmini.core.storage.repository.JvmTagAndDataMaidStore(blobStore)
+    val appearanceStore: com.stmini.app.platform.AppearanceAndThemeStore =
+        com.stmini.app.platform.AppearanceAndThemeStore(blobStore, clock)
+    val translateAndCaptionClient: com.stmini.core.llm.OkHttpTranslateAndCaptionClient =
+        com.stmini.core.llm.OkHttpTranslateAndCaptionClient(
+            llmDelegate = { systemPrompt, userPrompt ->
+                when (val planResult = modelConfigResolver.resolvePlan(PlanResolveRequest(sessionKey = "translate"))) {
+                    is DomainResult.Err -> planResult
+                    is DomainResult.Ok -> {
+                        val req = LlmRequest.of(
+                            sessionKey = "translate",
+                            messages = listOf(LlmMessage("system", systemPrompt), LlmMessage("user", userPrompt)),
+                            samplingOverride = SamplingConfig.of(),
+                            stream = false,
+                        )
+                        val sb = StringBuilder()
+                        var err: DomainError? = null
+                        llmClient.stream(planResult.value, req).collect { ev ->
+                            when (ev) {
+                                is LlmStreamEvent.TextDelta -> sb.append(ev.text)
+                                is LlmStreamEvent.Failed -> err = ev.error
+                                else -> Unit
+                            }
+                        }
+                        val failure = err
+                        if (failure != null && sb.isEmpty()) DomainResult.Err(failure)
+                        else DomainResult.Ok(sb.toString())
+                    }
+                }
+            },
+            visionPoolDelegate = { imageBytes, mimeType, prompt, maxTokens ->
+                val resolvedPlan = (modelConfigResolver.resolvePlan(PlanResolveRequest(sessionKey = "caption")) as? DomainResult.Ok)?.value
+                val visionTarget = resolvedPlan?.targets?.firstOrNull { it.capabilities.vision }
+                if (visionTarget == null) {
+                    DomainResult.Err(DomainError.AuthOrConfig("no_vision_model", "模型池中未启用支持视觉的模型"))
+                } else {
+                    val key = visionTarget.apiKey.unsafeReveal()
+                    val started = clock.nowEpochMs()
+                    val customCfg = com.stmini.core.model.CaptionConfig(
+                        enabled = true,
+                        provider = com.stmini.core.model.CaptionProviderKind.OPENAI_COMPATIBLE_VISION,
+                        promptTemplate = prompt,
+                        customBaseUrl = visionTarget.baseUrl,
+                        customModel = visionTarget.modelId,
+                        maxTokens = maxTokens,
+                    )
+                    when (val res = com.stmini.core.llm.OkHttpTranslateAndCaptionClient().captionImage(imageBytes, mimeType, customCfg, key)) {
+                        is DomainResult.Err -> res
+                        is DomainResult.Ok -> DomainResult.Ok(res.value.copy(elapsedMs = (clock.nowEpochMs() - started).coerceAtLeast(0L)))
+                    }
+                }
+            },
+        )
+    val translateAndCaptionService: com.stmini.core.engine.facade.TranslateAndCaptionService =
+        com.stmini.core.engine.facade.TranslateAndCaptionService(
+            translateClient = translateAndCaptionClient,
+            captionClient = translateAndCaptionClient,
+            stateStore = object : com.stmini.core.model.TranslateStateStore {
+                override suspend fun read(): String? = runCatching { blobStore.read("translate_caption_settings")?.decodeToString() }.getOrNull()
+                override suspend fun write(json: String) { runCatching { blobStore.put("translate_caption_settings", json.toByteArray(Charsets.UTF_8)) } }
+            },
+            clock = { clock.nowEpochMs() },
+        ).also { svc ->
+            com.stmini.app.feature.settings.TranslateAndCaptionHost.service = svc
+            catalogScope.launch { runCatching { svc.restore() } }
+        }
     val dataMaidScanner: com.stmini.core.model.DataMaidPort = com.stmini.core.storage.repository.JvmDataMaidScanner(
         blobStore = blobStore,
         chatsProvider = {
@@ -179,7 +244,8 @@ class StminiAppContainer(
                 imageGenRepository.config.value.preciseReferences.map { it.mediaId }
         },
         extraReferencedKeysProvider = {
-            _displayPreferences.value.importedFonts.map { font -> "$CUSTOM_FONT_BLOB_PREFIX${font.id}" }
+            _displayPreferences.value.importedFonts.map { font -> "$CUSTOM_FONT_BLOB_PREFIX${font.id}" } +
+                appearanceStore.referencedBackgroundKeys()
         },
     )
     val tagAndDataMaidService: com.stmini.core.engine.facade.TagAndDataMaidService =
@@ -232,6 +298,17 @@ class StminiAppContainer(
                         is DomainResult.Err -> exec
                     }
                 }
+            }
+        },
+        imageCaptionHook = { attachmentId, mimeType, modelSupportsVision ->
+            val bytes: ByteArray? = when (val loaded = mediaAttachmentStore.get(attachmentId)) {
+                is DomainResult.Ok -> loaded.value
+                is DomainResult.Err -> null
+            }
+            if (bytes == null || bytes.isEmpty()) null
+            else when (val captioned = translateAndCaptionService.captionImageIfNeeded(bytes, mimeType, modelSupportsVision)) {
+                is DomainResult.Ok -> captioned.value
+                is DomainResult.Err -> null
             }
         })
 
@@ -598,6 +675,7 @@ class StminiAppContainer(
         },
         onCardHeightDp = webViewHostCoordinator::onCardHeight,
         localAssetResolver = webViewLocalAssetResolver,
+        customCssProvider = { appearanceStore.config.value.customCardCss },
     )
 
     internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {
@@ -640,6 +718,8 @@ class StminiAppContainer(
             (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
             (tagStore as? com.stmini.core.storage.repository.JvmTagAndDataMaidStore)?.reloadFromStore()
+            appearanceStore.reload()
+            catalogScope.launch { runCatching { translateAndCaptionService.restore() } }
             _embeddingSelection.value = loadEmbeddingSelection()
             _chatGenPreferences.value = AppPrefsCodec.decodeChatGen(chatGenPrefsFile.read())
             _displayPreferences.value = AppPrefsCodec.decodeDisplay(displayPrefsFile.read())

@@ -50,6 +50,31 @@ class MainActivity : ComponentActivity() {
                 }
                 is AppBootstrapState.Ready -> {
                     val displayPrefs by current.container.displayPreferences.collectAsState()
+                    val appearanceConfig by current.container.appearanceStore.config.collectAsState()
+                    val activePreset = remember(appearanceConfig) {
+                        current.container.appearanceStore.findPreset(appearanceConfig.activePresetId)
+                    }
+                    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+                    val effectiveDark = when (displayPrefs.themeMode) {
+                        com.stmini.app.platform.AppThemeMode.DARK -> true
+                        com.stmini.app.platform.AppThemeMode.LIGHT -> false
+                        com.stmini.app.platform.AppThemeMode.SYSTEM -> activePreset?.preferDark ?: systemDark
+                    }
+                    val paletteOverrides = remember(activePreset, effectiveDark) {
+                        val tokens = if (effectiveDark) activePreset?.darkTokens else activePreset?.lightTokens
+                        tokens?.let {
+                            com.stmini.app.theme.ThemeColorOverrides(
+                                canvas = it.canvas,
+                                surface = it.surface,
+                                ink = it.ink,
+                                mutedInk = it.mutedInk,
+                                accent = it.accent,
+                                hairline = it.hairline,
+                                userBubble = it.userBubble,
+                                assistantBubble = it.assistantBubble,
+                            )
+                        }
+                    }
                     val fontCache = remember(current.container) { mutableMapOf<String, FontFamily?>() }
                     val resolveFont: (String) -> FontFamily? = remember(current.container, displayPrefs.importedFonts) {
                         { fontId ->
@@ -70,6 +95,8 @@ class MainActivity : ComponentActivity() {
                     StminiTheme(
                         displayPreferences = displayPrefs,
                         resolveFontFamily = resolveFont,
+                        paletteOverrides = paletteOverrides,
+                        darkTheme = effectiveDark,
                     ) {
                         StminiNavGraph(current.container)
                     }

@@ -48,6 +48,7 @@ import com.stmini.app.feature.settings.SettingsImageGenScreen
 import com.stmini.app.feature.settings.SettingsScreen
 import com.stmini.app.feature.settings.SettingsSpeechScreen
 import com.stmini.app.feature.settings.SettingsTavernHelperScreen
+import com.stmini.app.feature.settings.SettingsTranslateCaptionScreen
 import com.stmini.app.feature.settings.SettingsXiaobaiXScreen
 import com.stmini.app.theme.AppearancePreference
 import com.stmini.app.theme.StminiThemeTokens
@@ -195,6 +196,7 @@ fun StminiNavGraph(container: StminiAppContainer) {
                     onOpenAppearance = { navController.navigate("settings/appearance") },
                     onOpenBackup = { navController.navigate("settings/backup") },
                     onOpenDeveloper = { navController.navigate("settings/developer") },
+                    onOpenTranslateCaption = { navController.navigate("settings/translate_caption") },
                 )
             }
 
@@ -269,7 +271,17 @@ fun StminiNavGraph(container: StminiAppContainer) {
                 SettingsBackupScreen(container = container, onBack = { navController.popBackStack() })
             }
             composable("settings/appearance") {
-                SettingsAppearanceScreen(container = container, onBack = { navController.popBackStack() })
+                SettingsAppearanceScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                    appearanceStore = container.appearanceStore,
+                )
+            }
+            composable("settings/translate_caption") {
+                SettingsTranslateCaptionScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable("settings/developer") {
                 SettingsDeveloperScreen(container = container, onBack = { navController.popBackStack() })

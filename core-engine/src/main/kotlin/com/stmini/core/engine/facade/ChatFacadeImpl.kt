@@ -131,6 +131,7 @@ class ChatFacadeImpl(
     private val swipeDeletionHook: suspend (SwipeDeletion) -> Unit = {},
     private val scheduledTaskHook: (suspend (ChatId, String, Int) -> Unit)? = null,
     private val traceStore: WorldInfoTraceStore = WorldInfoTraceStore.shared,
+    private val imageCaptionHook: (suspend (attachmentId: String, mimeType: String, modelSupportsVision: Boolean) -> String?)? = null,
 ) : ChatFacade {
     override val sessions: StateFlow<List<ChatSessionSummary>> = chats.sessions
     private val _activeSession = MutableStateFlow<ChatSessionSnapshot?>(null)
@@ -1703,14 +1704,32 @@ class ChatFacadeImpl(
         val presetRendered = rawPreset.copy(prompts = rawPreset.prompts.map { prompt ->
             if (prompt.identifier in values) prompt.copy(content = values[prompt.identifier] ?: prompt.content) else prompt.copy(content = renderContent(prompt.content))
         })
+        val modelSupportsVision = target?.capabilities?.vision != false
+        val captionHook = imageCaptionHook
+        val captionCache = LinkedHashMap<String, String?>()
         val history = snapshot.messages.mapIndexed { index, message ->
             val depth = snapshot.messages.size - index - 1
-            val body = applyRegex(renderContent(visibleTextWithoutReasoning(message.text)), character,
+            var body = applyRegex(renderContent(visibleTextWithoutReasoning(message.text)), character,
                 if (message.role == "user") RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
                 macro, isPrompt = true, depth = depth)
-            PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = message.attachmentRefs().map { ref ->
-                LlmAttachmentPart.ofReference(ref.attachmentId, ref.kind, ref.mimeType, ref.fileName, ref.sizeBytes, ref.fallbackText)
-            })
+            val refs = message.attachmentRefs()
+            val parts = refs.map { ref ->
+                var fallback = ref.fallbackText
+                if (!modelSupportsVision && ref.kind == AttachmentKind.IMAGE && captionHook != null && fallback.isNullOrBlank()) {
+                    val caption = if (captionCache.containsKey(ref.attachmentId)) {
+                        captionCache[ref.attachmentId]
+                    } else {
+                        runCatching { captionHook.invoke(ref.attachmentId, ref.mimeType, false) }.getOrNull()
+                            .also { captionCache[ref.attachmentId] = it }
+                    }
+                    if (!caption.isNullOrBlank()) {
+                        fallback = caption
+                        body = if (body.isBlank()) caption else "$body\n$caption"
+                    }
+                }
+                LlmAttachmentPart.ofReference(ref.attachmentId, ref.kind, ref.mimeType, ref.fileName, ref.sizeBytes, fallback)
+            }
+            PromptMessage(if (message.role == "user") "user" else message.role, JsonPrimitive(body), message.speakerName.takeIf(String::isNotBlank), attachments = parts)
         }.toMutableList()
         if (draft.isNotEmpty()) history += PromptMessage("user", JsonPrimitive(draft), "You")
         val inputs = PromptInputs(

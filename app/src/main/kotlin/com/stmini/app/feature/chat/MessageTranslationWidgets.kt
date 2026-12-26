@@ -2,6 +2,7 @@ package com.stmini.app.feature.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ fun MessageTranslateActionButton(
         modifier = modifier
             .background(palette.surface, RoundedCornerShape(50))
             .border(1.dp, palette.hairline, RoundedCornerShape(50))
+            .clickable(enabled = !isTranslating, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
