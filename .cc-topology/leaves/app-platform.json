@@ -171,6 +171,31 @@
           ]
         }
       ]
+    },
+    {
+      "id": "app-platform-speech-input",
+      "name": "Android Speech Input Adapter",
+      "kind": "adapter",
+      "summary": "Android 语音输入适配：系统 SpeechRecognizer 听写与 AudioRecord PCM/WAV 录音采集供 Whisper 接口。",
+      "description": "AndroidSpeechInput 支持系统语音识别听写、60 秒上限的 AudioRecord 16kHz 单声道 PCM 采集并封装 WAV 字节，检查 RECORD_AUDIO 权限与识别服务可用性，返回中文友好错误，取消与 release 时释放识别器、AudioRecord 与协程作用域。",
+      "constraints": [
+        "录音时长上限 60 秒（maxDurationMs 上限 60000）",
+        "未授予 RECORD_AUDIO 或识别服务不可用时不崩溃，返回 DomainResult.Err 中文提示",
+        "release 后拒绝新任务并释放 SpeechRecognizer、AudioRecord 与 CoroutineScope"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AndroidSpeechInput.kt",
+          "symbols": [
+            "AndroidSpeechInput",
+            "AndroidSpeechInput.startSystemRecognition",
+            "AndroidSpeechInput.startWhisperRecording",
+            "AndroidSpeechInput.stopWhisperRecording",
+            "AndroidSpeechInput.release",
+            "AndroidSpeechInput.wrapWavPcm16"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -328,6 +353,24 @@
       "from": "app-platform-secret-store",
       "to": "app-di",
       "label": "由 AppBootstrapHolder 注入容器与备份服务",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-input",
+      "to": "core-model-contracts",
+      "label": "SttAudioInput / DomainResult 端口模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-speech-input",
+      "to": "app-di",
+      "label": "由 StminiAppContainer 装配为 speechInput 并在 close 释放",
+      "direction": "oneway"
+    },
+    {
+      "from": "external",
+      "to": "app-platform-speech-input",
+      "label": "Android SpeechRecognizer 与 AudioRecord 系统能力",
       "direction": "oneway"
     }
   ]

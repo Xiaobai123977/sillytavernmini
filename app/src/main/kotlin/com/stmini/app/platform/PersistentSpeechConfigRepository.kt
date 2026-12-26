@@ -29,7 +29,7 @@ class PersistentSpeechConfigRepository(
                 val root = json.parseToJsonElement(raw.decodeToString()).jsonObject
                 if (root["schemaVersion"]?.jsonPrimitive?.int != 1) return@withLock integrity("speech_config_schema_invalid")
                 val decoded = decode(root)
-                state.value = decoded.copySecret(secretStore.has(decoded.secretRef))
+                state.value = decoded.rebuild(hasApiKey = secretStore.has(decoded.secretRef), hasSttApiKey = secretStore.has(decoded.sttSecretRef))
             } else { state.value = SpeechConfig.of() }
             DomainResult.Ok(Unit)
         } catch (e: CancellationException) { throw e
@@ -40,20 +40,42 @@ class PersistentSpeechConfigRepository(
     override suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig> = withContext(ioDispatcher) { lock.withLock {
         try {
             val ref = state.value.secretRef.ifBlank { config.secretRef }
-            val next = SpeechConfig.of(config.engine, config.autoSpeak, config.voiceBubbles, config.baseUrl, config.speechPath, config.model, config.voice, config.speed, config.instructions, config.authMode, ref, when (secretUpdate) { is SecretUpdate.Set -> true; SecretUpdate.Clear -> false; SecretUpdate.Keep -> secretStore.has(ref) })
+            val sttRef = config.sttSecretRef.ifBlank { state.value.sttSecretRef }
+            val next = config.rebuild(
+                secretRef = ref,
+                hasApiKey = when (secretUpdate) { is SecretUpdate.Set -> true; SecretUpdate.Clear -> false; SecretUpdate.Keep -> secretStore.has(ref) },
+                sttSecretRef = sttRef,
+                hasSttApiKey = config.hasSttApiKey || secretStore.has(sttRef),
+            )
             val effective = when (secretUpdate) { SecretUpdate.Keep -> emptyMap(); SecretUpdate.Clear -> mapOf(ref to null); is SecretUpdate.Set -> mapOf(ref to secretUpdate.secret) }
             commit(next, effective, if (secretUpdate == SecretUpdate.Clear) setOf(ref) else emptySet())
-            val result = next.copySecret(secretStore.has(ref))
-            state.value = result
-            DomainResult.Ok(result)
+            state.value = next
+            DomainResult.Ok(next)
         } catch (e: CancellationException) { throw e }
         catch (e: Error) { throw e }
         catch (e: Exception) { DomainResult.Err(DomainError.IntegrityFailed("speech_config_save_failed", e.message ?: e.cause?.message ?: e.javaClass.simpleName)) }
     } }
 
+    suspend fun saveSttSecret(secretUpdate: SecretUpdate): DomainResult<SpeechConfig> = withContext(ioDispatcher) { lock.withLock {
+        try {
+            val current = state.value
+            val ref = current.sttSecretRef
+            val next = current.rebuild(hasSttApiKey = when (secretUpdate) {
+                is SecretUpdate.Set -> true
+                SecretUpdate.Clear -> false
+                SecretUpdate.Keep -> secretStore.has(ref) || current.hasSttApiKey
+            })
+            val effective = when (secretUpdate) { SecretUpdate.Keep -> emptyMap(); SecretUpdate.Clear -> mapOf(ref to null); is SecretUpdate.Set -> mapOf(ref to secretUpdate.secret) }
+            commit(next, effective, if (secretUpdate == SecretUpdate.Clear) setOf(ref) else emptySet())
+            state.value = next
+            DomainResult.Ok(next)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { DomainResult.Err(DomainError.IntegrityFailed("speech_stt_secret_save_failed", e.message ?: "STT secret save failed")) }
+    } }
+
     override suspend fun clearEndpoint(): DomainResult<SpeechConfig> {
         val current = state.value
-        return saveConfig(SpeechConfig.of(current.engine, current.autoSpeak, current.voiceBubbles, "", current.speechPath, current.model, current.voice, current.speed, current.instructions, current.authMode, current.secretRef, false), SecretUpdate.Clear)
+        return saveConfig(current.rebuild(baseUrl = "", hasApiKey = false), SecretUpdate.Clear)
     }
 
     private suspend fun commit(next: SpeechConfig, updates: Map<String, SecretMaterial?>, deletes: Set<String>) {
@@ -67,14 +89,43 @@ class PersistentSpeechConfigRepository(
         put("schemaVersion", 1); put("engine", c.engine.name); put("autoSpeak", c.autoSpeak.name); put("voiceBubbles", c.voiceBubbles)
         put("baseUrl", c.baseUrl); put("speechPath", c.speechPath); put("model", c.model); put("voice", c.voice); put("speed", c.speed)
         put("instructions", c.instructions); put("authMode", c.authMode.name); put("secretRef", c.secretRef); put("hasApiKey", c.hasApiKey)
+        put("edgeVoice", c.edgeVoice); put("edgePitch", c.edgePitch); put("azureRegion", c.azureRegion)
+        put("voiceMap", buildJsonObject { c.voiceMap.forEach { (k, v) -> put(k, v) } })
+        put("sttEngine", c.sttEngine.name); put("sttBaseUrl", c.sttBaseUrl); put("sttPath", c.sttPath)
+        put("sttModel", c.sttModel); put("sttLanguage", c.sttLanguage); put("sttSecretRef", c.sttSecretRef); put("hasSttApiKey", c.hasSttApiKey)
     }.toString()
-    private fun decode(root: JsonObject) = SpeechConfig.of(
-        TtsEngineKind.valueOf(root.getValue("engine").jsonPrimitive.content), AutoSpeakMode.valueOf(root.getValue("autoSpeak").jsonPrimitive.content),
-        root.getValue("voiceBubbles").jsonPrimitive.boolean, root.getValue("baseUrl").jsonPrimitive.content, root.getValue("speechPath").jsonPrimitive.content,
-        root.getValue("model").jsonPrimitive.content, root.getValue("voice").jsonPrimitive.content, root.getValue("speed").jsonPrimitive.double,
-        root.getValue("instructions").jsonPrimitive.content, SpeechAuthMode.valueOf(root.getValue("authMode").jsonPrimitive.content),
-        root.getValue("secretRef").jsonPrimitive.content, root.getValue("hasApiKey").jsonPrimitive.boolean,
-    )
+
+    private fun decode(root: JsonObject): SpeechConfig {
+        val base = SpeechConfig.of()
+        val voiceMap = (root["voiceMap"] as? JsonObject)?.mapNotNull { (k, v) ->
+            val value = v.jsonPrimitive.contentOrNull
+            if (value != null) k to value else null
+        }?.toMap().orEmpty()
+        return SpeechConfig.of(
+            engine = runCatching { TtsEngineKind.valueOf(root.getValue("engine").jsonPrimitive.content) }.getOrDefault(base.engine),
+            autoSpeak = runCatching { AutoSpeakMode.valueOf(root.getValue("autoSpeak").jsonPrimitive.content) }.getOrDefault(base.autoSpeak),
+            voiceBubbles = root["voiceBubbles"]?.jsonPrimitive?.booleanOrNull ?: base.voiceBubbles,
+            baseUrl = root["baseUrl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            speechPath = root["speechPath"]?.jsonPrimitive?.contentOrNull ?: base.speechPath,
+            model = root["model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            voice = root["voice"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            speed = root["speed"]?.jsonPrimitive?.doubleOrNull ?: 1.0,
+            instructions = root["instructions"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            authMode = runCatching { SpeechAuthMode.valueOf(root.getValue("authMode").jsonPrimitive.content) }.getOrDefault(base.authMode),
+            secretRef = root["secretRef"]?.jsonPrimitive?.contentOrNull ?: base.secretRef,
+            hasApiKey = root["hasApiKey"]?.jsonPrimitive?.booleanOrNull ?: false,
+            edgeVoice = root["edgeVoice"]?.jsonPrimitive?.contentOrNull ?: base.edgeVoice,
+            edgePitch = root["edgePitch"]?.jsonPrimitive?.contentOrNull ?: base.edgePitch,
+            azureRegion = root["azureRegion"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            voiceMap = voiceMap,
+            sttEngine = runCatching { SttEngineKind.valueOf(root["sttEngine"]?.jsonPrimitive?.content.orEmpty()) }.getOrDefault(base.sttEngine),
+            sttBaseUrl = root["sttBaseUrl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            sttPath = root["sttPath"]?.jsonPrimitive?.contentOrNull ?: base.sttPath,
+            sttModel = root["sttModel"]?.jsonPrimitive?.contentOrNull ?: base.sttModel,
+            sttLanguage = root["sttLanguage"]?.jsonPrimitive?.contentOrNull ?: base.sttLanguage,
+            sttSecretRef = root["sttSecretRef"]?.jsonPrimitive?.contentOrNull ?: base.sttSecretRef,
+            hasSttApiKey = root["hasSttApiKey"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
     private fun integrity(code: String): DomainResult.Err = DomainResult.Err(DomainError.IntegrityFailed(code, "Speech configuration integrity validation failed"))
-    private fun SpeechConfig.copySecret(has: Boolean) = SpeechConfig.of(engine, autoSpeak, voiceBubbles, baseUrl, speechPath, model, voice, speed, instructions, authMode, secretRef, has)
 }

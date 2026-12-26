@@ -198,10 +198,31 @@ interface SlashCommandPort {
 interface ImageSanitizerPort { suspend fun sanitize(source: BoundedByteSource, fileName: String): DomainResult<SafeImageAttachment> }
 interface DocumentExtractorPort { suspend fun extract(source: BoundedByteSource, fileName: String, maxChars: Int = 24_000): DomainResult<ExtractedDocumentSample> }
 interface MediaAttachmentStore { suspend fun put(attachmentId: String, bytes: ByteArray): DomainResult<Unit>; suspend fun get(attachmentId: String): DomainResult<ByteArray?>; suspend fun delete(attachmentId: String): DomainResult<Unit> }
-interface SpeechClient { suspend fun synthesize(config: SpeechConfig, text: String, voiceOverride: String? = null): DomainResult<SpeechAudioPayload> }
+interface SpeechClient {
+    suspend fun synthesize(config: SpeechConfig, text: String, voiceOverride: String? = null): DomainResult<SpeechAudioPayload>
+    suspend fun listVoices(config: SpeechConfig): DomainResult<List<VoiceInfo>> = DomainResult.Ok(emptyList())
+    suspend fun transcribe(config: SpeechConfig, audio: SttAudioInput): DomainResult<SttTranscriptResult> =
+        DomainResult.Err(DomainError.Validation("stt_unsupported", "当前语音客户端不支持语音转文字"))
+}
 interface SpeechConfigRepository { val config: StateFlow<SpeechConfig>; suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig>; suspend fun clearEndpoint(): DomainResult<SpeechConfig> }
 interface SpeechOutputAdapter { suspend fun stop(); suspend fun speakSystem(text: String, voice: String, speed: Double); suspend fun playAudioBytes(audio: SpeechAudioPayload); fun release() {} }
-interface SpeechFacade { val config: StateFlow<SpeechConfig>; val playbackState: StateFlow<SpeechPlaybackState>; suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig>; suspend fun clearEndpoint(): DomainResult<SpeechConfig>; suspend fun preview(text: String): DomainResult<Unit>; suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit>; suspend fun stop(): DomainResult<Unit>; fun stopChat(chatId: ChatId) }
+interface SpeechFacade {
+    val config: StateFlow<SpeechConfig>
+    val playbackState: StateFlow<SpeechPlaybackState>
+    suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig>
+    suspend fun clearEndpoint(): DomainResult<SpeechConfig>
+    suspend fun preview(text: String): DomainResult<Unit>
+    suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit>
+    suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String, characterId: String?, speakerName: String?): DomainResult<Unit> =
+        toggleMessage(chatId, messageId, text)
+    suspend fun setCharacterVoice(key: String, voice: String?): DomainResult<SpeechConfig> =
+        DomainResult.Err(DomainError.Validation("voice_map_unsupported", "当前语音门面不支持角色音色映射"))
+    suspend fun listVoices(): DomainResult<List<VoiceInfo>> = DomainResult.Ok(emptyList())
+    suspend fun transcribe(audio: SttAudioInput): DomainResult<SttTranscriptResult> =
+        DomainResult.Err(DomainError.Validation("stt_unsupported", "当前语音门面不支持语音转文字"))
+    suspend fun stop(): DomainResult<Unit>
+    fun stopChat(chatId: ChatId)
+}
 
 interface WebViewBridgePort {
     suspend fun registerFrame(spec: FrameRegistration): DomainResult<FrameHandle>

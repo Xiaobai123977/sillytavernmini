@@ -26,7 +26,15 @@ internal fun GroupActivationStrategy.labelZh(): String = when (this) {
 
 internal fun TtsEngineKind.labelZh(): String = when (this) {
     TtsEngineKind.SYSTEM -> "系统朗读"
-    TtsEngineKind.OPENAI_COMPATIBLE -> "OpenAI 兼容语音"
+    TtsEngineKind.EDGE_TTS -> "Edge 免费语音"
+    TtsEngineKind.OPENAI_COMPATIBLE -> "OpenAI 兼容"
+    TtsEngineKind.ELEVENLABS -> "ElevenLabs"
+    TtsEngineKind.AZURE_TTS -> "Azure 语音"
+}
+
+internal fun SttEngineKind.labelZh(): String = when (this) {
+    SttEngineKind.SYSTEM -> "系统语音识别"
+    SttEngineKind.WHISPER_API -> "Whisper 接口"
 }
 
 internal fun AutoSpeakMode.labelZh(): String = when (this) {

@@ -50,7 +50,10 @@ data class XiaobaiAudioQuickState(
 internal fun describeSpeechPlaybackState(state: SpeechPlaybackState, config: SpeechConfig?): String {
     val engine = when (config?.engine) {
         TtsEngineKind.SYSTEM -> "系统 TTS"
+        TtsEngineKind.EDGE_TTS -> "Edge 免费语音"
         TtsEngineKind.OPENAI_COMPATIBLE -> "兼容语音接口"
+        TtsEngineKind.ELEVENLABS -> "ElevenLabs"
+        TtsEngineKind.AZURE_TTS -> "Azure 语音"
         null -> "未加载语音配置"
     }
     val readiness = when {

@@ -1,7 +1,6 @@
 package com.stmini.core.engine.facade
 
 import com.stmini.core.model.ChatId
-import com.stmini.core.model.DomainError
 import com.stmini.core.model.DomainResult
 import com.stmini.core.model.MessageId
 import com.stmini.core.model.SecretUpdate
@@ -12,7 +11,10 @@ import com.stmini.core.model.SpeechConfigRepository
 import com.stmini.core.model.SpeechFacade
 import com.stmini.core.model.SpeechOutputAdapter
 import com.stmini.core.model.SpeechPlaybackState
+import com.stmini.core.model.SttAudioInput
+import com.stmini.core.model.SttTranscriptResult
 import com.stmini.core.model.TtsEngineKind
+import com.stmini.core.model.VoiceInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,17 +48,35 @@ class SpeechFacadeImpl(
     override suspend fun saveConfig(config: SpeechConfig, secretUpdate: SecretUpdate): DomainResult<SpeechConfig> = configRepository.saveConfig(config, secretUpdate)
     override suspend fun clearEndpoint(): DomainResult<SpeechConfig> = configRepository.clearEndpoint()
 
+    override suspend fun setCharacterVoice(key: String, voice: String?): DomainResult<SpeechConfig> {
+        val trimmedKey = key.trim()
+        if (trimmedKey.isEmpty()) return DomainResult.Err(com.stmini.core.model.DomainError.Validation("voice_map_key_blank", "角色或说话人名称不能为空"))
+        val current = config.value
+        val nextMap = LinkedHashMap(current.voiceMap)
+        val cleanVoice = voice?.trim().orEmpty()
+        if (cleanVoice.isEmpty()) nextMap.remove(trimmedKey) else nextMap[trimmedKey] = cleanVoice
+        val next = current.rebuild(voiceMap = nextMap)
+        return configRepository.saveConfig(next, SecretUpdate.Keep)
+    }
+
+    override suspend fun listVoices(): DomainResult<List<VoiceInfo>> = speechClient.listVoices(config.value)
+
+    override suspend fun transcribe(audio: SttAudioInput): DomainResult<SttTranscriptResult> = speechClient.transcribe(config.value, audio)
+
     override suspend fun preview(text: String): DomainResult<Unit> {
         val transition = supersede(null) ?: return DomainResult.Ok(Unit)
-        launchPlayback(transition.generation, null, text, transition.stopJob)
+        launchPlayback(transition.generation, null, text, null, null, transition.stopJob)
         return DomainResult.Ok(Unit)
     }
 
-    override suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit> {
+    override suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String): DomainResult<Unit> =
+        toggleMessage(chatId, messageId, text, null, null)
+
+    override suspend fun toggleMessage(chatId: ChatId, messageId: MessageId, text: String, characterId: String?, speakerName: String?): DomainResult<Unit> {
         val wasSame = synchronized(gate) { activeChatId == chatId && _playbackState.value.messageId == messageId && (_playbackState.value.loading || _playbackState.value.playing) }
         val transition = supersede(chatId) ?: return DomainResult.Ok(Unit)
         if (wasSame) return DomainResult.Ok(Unit)
-        launchPlayback(transition.generation, messageId, text, transition.stopJob)
+        launchPlayback(transition.generation, messageId, text, characterId, speakerName, transition.stopJob)
         return DomainResult.Ok(Unit)
     }
 
@@ -103,7 +123,7 @@ class SpeechFacadeImpl(
         return result
     }
 
-    private fun launchPlayback(myGen: Long, messageId: MessageId?, text: String, previousStopJob: Job?) {
+    private fun launchPlayback(myGen: Long, messageId: MessageId?, text: String, characterId: String?, speakerName: String?, previousStopJob: Job?) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val currentConfig = config.value
@@ -113,7 +133,8 @@ class SpeechFacadeImpl(
                     outputAdapter.speakSystem(text, currentConfig.voice, currentConfig.speed)
                 } else {
                     if (isCurrent(myGen)) setState(myGen, SpeechPlaybackState(messageId, true, false, null))
-                    when (val result = speechClient.synthesize(currentConfig, text)) {
+                    val voiceOverride = currentConfig.resolveVoiceFor(characterId, speakerName)
+                    when (val result = speechClient.synthesize(currentConfig, text, voiceOverride)) {
                         is DomainResult.Err -> {
                             if (isCurrent(myGen)) setState(myGen, SpeechPlaybackState(messageId, false, false, result.error.message))
                             return@launch
