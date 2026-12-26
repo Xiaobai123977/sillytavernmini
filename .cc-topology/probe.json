@@ -108,6 +108,26 @@
       "name": "batch3-p0-07-gradle-core-model-core-engine-app-tests",
       "status": "passed",
       "note": "Requested command .\\gradlew.bat :core-model:test :core-engine:test :app:testDebugUnitTest --no-daemon passed: :core-model 22/22, :core-engine 249/249, :app 63/63, 0 failures. In this isolated temp checkout the 3 pre-existing fixture-path tests (PromptManagerTest Default.json + WorldInfoEngineTest community fixtures) need sibling D:/STmini fixture dirs; verified by temporarily exposing junction links at checkout root then removing them (workspace restored clean, fixtures untouched)."
+    },
+    {
+      "name": "batch3-pipeline-wiring-core-unit-tests",
+      "status": "passed",
+      "note": "Batch 3 Worker 1 (P0-01b/P0-03b/P0-05b/P0-06): Batch3PromptCoreUnitTest 4/4 passed (Tokenizer model routing + ItemizedPromptBreakdown budget, Author's Note config/interval, all PromptPostProcessingMode mappings, prompt assembly breakdown)."
+    },
+    {
+      "name": "batch3-pipeline-wiring-facade-integration-tests",
+      "status": "passed",
+      "note": "Batch 3 Worker 1: Batch3FacadeWiringTest 4/4 passed (EJS @@initial_variables/[InitialVariables] + @INJECT + template eval + variable metadata persistence + display render; Tokenizer world info budget + itemized preview + history trimming; timedEffects persisted across turns and rolled back on swipe/regenerate/deleteMessage; Author's Note chat override > card depth_prompt > global default + interval/enabled)."
+    },
+    {
+      "name": "batch3-pipeline-wiring-storage-and-app-tests",
+      "status": "passed",
+      "note": "Batch 3 Worker 1: Batch3ChatMetadataPersistenceTest 2/2 passed (WorldInfoTimedState/Author's Note/EJS variables chat metadata survive JvmChatRepository save/reload and later message saves for both internal and native headers). Batch3AuthorsNoteViewModelTest 1/1 passed (ChatViewModel load/save/clear Author's Note + PromptPreviewSnapshot.itemized)."
+    },
+    {
+      "name": "batch3-gradle-required-tests",
+      "status": "passed",
+      "note": "Batch 3 Worker 1 full required command `gradlew.bat :core-model:test :core-storage:test :core-engine:test :app:testDebugUnitTest --no-daemon` passed 425/425 (core-model 22, core-storage 102, core-engine 240, app 61), 0 failures/errors. Note: upstream-fixture-dependent tests (OpenAiPresetParserTest real Default.json, WorldInfoEngineTest docs_archive fixtures) resolve D:/STmini sibling folders; in the isolated temp checkout those fixture junctions were temporarily linked during verification and moved out afterwards, no code changes needed."
     }
   ],
   "passes": {}

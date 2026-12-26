@@ -1,7 +1,18 @@
 package com.stmini.core.engine.prompt
 
+import com.stmini.core.engine.tokenizer.ItemizedPromptBreakdown
+import com.stmini.core.engine.tokenizer.PromptSectionInput
+import com.stmini.core.engine.tokenizer.PromptTokenCategory
+import com.stmini.core.engine.tokenizer.TokenizerEngine
+import com.stmini.core.model.AuthorsNoteConfig
+import com.stmini.core.model.AttachmentKind
 import com.stmini.core.model.LlmMessage
+import com.stmini.core.model.PromptPostProcessingMode
+import com.stmini.core.model.ProviderKind
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.util.IdentityHashMap
 
 fun interface TokenCounter { fun count(text: String): Int }
 
@@ -22,19 +33,43 @@ data class PromptInputs(
     val worldInfoAnAfter: List<String> = emptyList(),
     val worldInfoEmBefore: List<String> = emptyList(),
     val worldInfoEmAfter: List<String> = emptyList(),
+    /** Structured three-layer Author's Note config; when set it overrides the scalar note fields above. */
+    val authorNoteConfig: AuthorsNoteConfig? = null,
 )
 data class PromptDepthInjection(val depth: Int, val role: String, val content: String)
-data class AssembledPrompt(val messages: List<PromptMessage>, val systemPrompt: String, val tokenCount: Int, val trimmedHistoryMessages: Int) {
+data class AssembledPrompt(
+    val messages: List<PromptMessage>,
+    val systemPrompt: String,
+    val tokenCount: Int,
+    val trimmedHistoryMessages: Int,
+    val breakdown: ItemizedPromptBreakdown? = null,
+    val postProcessingMode: PromptPostProcessingMode = PromptPostProcessingMode.NONE,
+) {
     fun toLlmMessages(): List<LlmMessage> = messages.map { message ->
         LlmMessage(message.role, if (message.content is JsonPrimitive && message.content.isString) message.content.content else message.content.toString(), message.name, message.attachments)
     }
 }
 
 /** Ordered assembler for SillyTavern's Chat Completion PromptManager. */
-class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (it.isBlank()) 0 else it.trim().split(Regex("\\s+")).size }) {
-    fun assemble(preset: OpenAiPreset, inputs: PromptInputs = PromptInputs(), maxContext: Int = Int.MAX_VALUE,
-                 maxResponse: Int = 0): AssembledPrompt {
+class PromptManager(
+    /** Optional explicit token counter override (kept for backward compatibility & deterministic tests). */
+    private val tokenCounter: TokenCounter? = null,
+    /** Model-aware tokenizer used by default when no explicit [tokenCounter] is supplied. */
+    private val tokenizerEngine: TokenizerEngine = TokenizerEngine(),
+) {
+    fun assemble(
+        preset: OpenAiPreset,
+        inputs: PromptInputs = PromptInputs(),
+        maxContext: Int = Int.MAX_VALUE,
+        maxResponse: Int = 0,
+        modelId: String = "",
+        providerKind: ProviderKind? = null,
+        postProcessingMode: PromptPostProcessingMode = PromptPostProcessingMode.NONE,
+        promptNames: PromptNames = PromptNames(),
+    ): AssembledPrompt {
         val budget = (maxContext - maxResponse).coerceAtLeast(0)
+        val effectiveCounter: TokenCounter = tokenCounter
+            ?: tokenizerEngine.asPromptTokenCounter(modelId = modelId.takeIf { it.isNotBlank() }, providerHint = providerKind)
         val byId = preset.prompts.associateBy { it.identifier }
         val order = if (preset.promptOrder.isNotEmpty()) preset.promptOrder else preset.prompts.map { OpenAiPromptOrderEntry(it.identifier, it.enabled) }
         val ordered = order.mapNotNull { entry -> byId[entry.identifier]?.takeIf { entry.enabled } }
@@ -43,20 +78,113 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
         val beforeMessages = mutableListOf<PromptMessage>()
         val afterMessages = mutableListOf<PromptMessage>()
         val injections = mutableListOf<OpenAiPrompt>()
+        val sectionByMessage = IdentityHashMap<PromptMessage, PromptSectionInput>()
         var afterChatHistory = false
         var chatMarkerPresent = false
 
-        fun addSystem(body: String, identifier: String? = null) {
-            if (body.isNotEmpty()) {
-                val message = PromptMessage("system", JsonPrimitive(body), extra = if (identifier != null) kotlinx.serialization.json.buildJsonObject { put("identifier", JsonPrimitive(identifier)) } else kotlinx.serialization.json.JsonObject(emptyMap()))
-                (if (afterChatHistory) afterSystem else beforeSystem) += message
-            }
+        val noteConfig = inputs.authorNoteConfig
+        val authorNoteText = if (noteConfig != null) noteConfig.prompt.takeIf { noteConfig.hasContent }.orEmpty() else inputs.authorNote
+        val authorNotePosition = noteConfig?.position?.wireCode ?: inputs.authorNotePosition
+        val authorNoteDepth = (noteConfig?.depth ?: inputs.authorNoteDepth).coerceAtLeast(0)
+        val authorNoteRole = noteConfig?.normalizedRole ?: inputs.authorNoteRole
+        val specialIdentifiers = setOf("newMainChat", "newChat", "groupNudge")
+
+        fun messageText(message: PromptMessage): String = when (val content = message.content) {
+            is JsonPrimitive -> content.content
+            else -> content.toString()
         }
-        fun addMessage(message: PromptMessage) {
+        fun noteSection(): PromptSectionInput = PromptSectionInput(
+            id = "authorsNote",
+            name = "Author's Note",
+            category = PromptTokenCategory.AUTHORS_NOTE,
+            role = authorNoteRole,
+            content = authorNoteText,
+            sourceType = "authors_note",
+        )
+        fun addSystem(body: String, extraIdentifier: String? = null, section: PromptSectionInput? = null) {
+            if (body.isEmpty()) return
+            val message = PromptMessage(
+                "system",
+                JsonPrimitive(body),
+                extra = if (extraIdentifier != null) buildJsonObject { put("identifier", JsonPrimitive(extraIdentifier)) } else JsonObject(emptyMap()),
+            )
+            section?.let { sectionByMessage[message] = it }
+            (if (afterChatHistory) afterSystem else beforeSystem) += message
+        }
+        fun addMessage(message: PromptMessage, section: PromptSectionInput? = null) {
+            section?.let { sectionByMessage[message] = it }
             (if (afterChatHistory) afterMessages else beforeMessages) += message
         }
-        inputs.worldInfoAnBefore.forEach(::addSystem)
-        inputs.worldInfoEmBefore.forEach(::addSystem)
+        fun addPositionNote(position: Int) {
+            if (authorNoteText.isEmpty()) return
+            if (authorNoteRole == "system") {
+                if (position == 0) addSystem(authorNoteText, section = noteSection())
+                else {
+                    val list = if (afterChatHistory) afterSystem else beforeSystem
+                    val message = PromptMessage("system", JsonPrimitive(authorNoteText))
+                    sectionByMessage[message] = noteSection()
+                    list.add((list.size - 1).coerceAtLeast(0), message)
+                }
+            } else {
+                val message = PromptMessage(authorNoteRole, JsonPrimitive(authorNoteText))
+                sectionByMessage[message] = noteSection()
+                val list = if (afterChatHistory) afterMessages else beforeMessages
+                if (position == 0) list += message else list.add((list.size - 1).coerceAtLeast(0), message)
+            }
+        }
+        fun addLeadingNote() {
+            if (authorNoteText.isEmpty()) return
+            val message = PromptMessage(authorNoteRole, JsonPrimitive(authorNoteText))
+            sectionByMessage[message] = noteSection()
+            when {
+                authorNoteRole == "system" -> beforeSystem.add(0, message)
+                else -> beforeMessages.add(0, message)
+            }
+        }
+
+        fun categoryFor(identifier: String): PromptTokenCategory = when (identifier) {
+            "system", "main" -> PromptTokenCategory.SYSTEM_PROMPT
+            "description" -> PromptTokenCategory.CHARACTER_DESCRIPTION
+            "personality" -> PromptTokenCategory.CHARACTER_PERSONALITY
+            "persona" -> PromptTokenCategory.PERSONA
+            else -> PromptTokenCategory.fromPromptIdentifier(identifier)
+        }
+        fun sectionForPrompt(prompt: OpenAiPrompt, body: String, role: String): PromptSectionInput = PromptSectionInput(
+            id = prompt.identifier,
+            name = prompt.name,
+            category = categoryFor(prompt.identifier),
+            role = role,
+            content = body,
+            sourceType = if (prompt.marker) "marker" else "preset_prompt",
+        )
+        fun sectionForInjection(injection: OpenAiPrompt): PromptSectionInput {
+            val category = when {
+                injection.identifier == "authorsNote" -> PromptTokenCategory.AUTHORS_NOTE
+                injection.identifier.startsWith("worldInfoDepth") -> PromptTokenCategory.WORLD_INFO
+                injection.identifier.startsWith("worldInfo") -> PromptTokenCategory.WORLD_INFO
+                else -> categoryFor(injection.identifier)
+            }
+            val name = when (category) {
+                PromptTokenCategory.AUTHORS_NOTE -> "Author's Note"
+                PromptTokenCategory.WORLD_INFO -> "World Info"
+                else -> injection.name
+            }
+            return PromptSectionInput(
+                id = injection.identifier,
+                name = name,
+                category = category,
+                role = injection.role,
+                content = injection.content,
+                sourceType = "injection",
+            )
+        }
+
+        inputs.worldInfoAnBefore.forEachIndexed { index, body ->
+            addSystem(body, section = PromptSectionInput("worldInfoAnBefore:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
+        }
+        inputs.worldInfoEmBefore.forEachIndexed { index, body ->
+            addSystem(body, section = PromptSectionInput("worldInfoEmBefore:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
+        }
         for (prompt in ordered) {
             if (prompt.injectionPosition == 1) {
                 if (!prompt.marker && prompt.content.isNotEmpty()) injections += prompt
@@ -64,70 +192,129 @@ class PromptManager(private val tokenCounter: TokenCounter = TokenCounter { if (
             }
             val body = inputs.values[prompt.identifier] ?: prompt.content
             if (!prompt.marker && body.isNotEmpty()) {
-                if (prompt.systemPrompt && prompt.role == "system") addSystem(body, prompt.identifier.takeIf { it in setOf("newMainChat", "newChat", "groupNudge") })
-                else addMessage(PromptMessage(prompt.role, JsonPrimitive(body)))
+                if (prompt.systemPrompt && prompt.role == "system") {
+                    addSystem(body, prompt.identifier.takeIf { it in specialIdentifiers }, sectionForPrompt(prompt, body, "system"))
+                } else {
+                    addMessage(PromptMessage(prompt.role, JsonPrimitive(body)), sectionForPrompt(prompt, body, prompt.role))
+                }
             }
             when (prompt.identifier) {
-                "worldInfoBefore" -> inputs.worldInfoBefore.forEach(::addSystem)
-                "worldInfoAfter" -> inputs.worldInfoAfter.forEach(::addSystem)
-                "dialogueExamples" -> inputs.dialogueExamples.forEach { if (it.isNotEmpty()) addMessage(PromptMessage("system", JsonPrimitive(it))) }
+                "worldInfoBefore" -> inputs.worldInfoBefore.forEachIndexed { index, body ->
+                    addSystem(body, section = PromptSectionInput("worldInfoBefore:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
+                }
+                "worldInfoAfter" -> inputs.worldInfoAfter.forEachIndexed { index, body ->
+                    addSystem(body, section = PromptSectionInput("worldInfoAfter:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info"))
+                }
+                "dialogueExamples" -> inputs.dialogueExamples.forEachIndexed { index, body ->
+                    if (body.isNotEmpty()) addMessage(
+                        PromptMessage("system", JsonPrimitive(body)),
+                        PromptSectionInput("dialogueExamples:$index", "Dialogue Examples", PromptTokenCategory.EXAMPLES, "system", body, "dialogue_examples"),
+                    )
+                }
                 "chatHistory" -> {
                     chatMarkerPresent = true
                     afterChatHistory = true
                 }
             }
-            if (prompt.identifier == "scenario" && inputs.authorNote.isNotEmpty()) {
-                if (inputs.authorNotePosition == 0) addSystem(inputs.authorNote)
-                if (inputs.authorNotePosition == 2) {
-                    val list = if (afterChatHistory) afterSystem else beforeSystem
-                    list.add((list.size - 1).coerceAtLeast(0), PromptMessage("system", JsonPrimitive(inputs.authorNote)))
-                }
+            if (prompt.identifier == "scenario" && authorNoteText.isNotEmpty()) {
+                if (authorNotePosition == 0) addPositionNote(0)
+                if (authorNotePosition == 2) addPositionNote(2)
             }
         }
-        if (inputs.authorNote.isNotEmpty() && inputs.authorNotePosition in 0..2 && ordered.none { it.identifier == "scenario" }) {
-            if (inputs.authorNotePosition == 0) addSystem(inputs.authorNote)
-            else if (inputs.authorNotePosition == 2) beforeSystem.add(0, PromptMessage("system", JsonPrimitive(inputs.authorNote)))
+        if (authorNoteText.isNotEmpty() && authorNotePosition in 0..2 && ordered.none { it.identifier == "scenario" }) {
+            if (authorNotePosition == 0) addPositionNote(0)
+            else if (authorNotePosition == 2) addLeadingNote()
         }
-        if (inputs.authorNote.isNotEmpty() && inputs.authorNotePosition == 1) {
-            injections += OpenAiPrompt("authorsNote", "Author's Note", inputs.authorNoteRole, inputs.authorNote, true, false, 1, inputs.authorNoteDepth, 100, false, true, kotlinx.serialization.json.JsonObject(emptyMap()))
+        if (authorNoteText.isNotEmpty() && authorNotePosition == 1) {
+            injections += OpenAiPrompt("authorsNote", "Author's Note", authorNoteRole, authorNoteText, true, false, 1, authorNoteDepth, 100, false, true, JsonObject(emptyMap()))
         }
         inputs.worldInfoDepth.forEachIndexed { index, injection ->
-            injections += OpenAiPrompt("worldInfoDepth:$index", "World Info", injection.role, injection.content, true, false, 1, injection.depth, 100, false, true, kotlinx.serialization.json.JsonObject(emptyMap()))
+            injections += OpenAiPrompt("worldInfoDepth:$index", "World Info", injection.role, injection.content, true, false, 1, injection.depth, 100, false, true, JsonObject(emptyMap()))
         }
         injections.sortWith(compareBy<OpenAiPrompt> { it.injectionDepth }.thenBy { it.injectionOrder })
         val history = inputs.chatHistory.toMutableList()
+        val historyIndices = IdentityHashMap<PromptMessage, Int>()
+        inputs.chatHistory.forEachIndexed { index, message -> historyIndices[message] = index }
         val grouped = injections.groupBy { it.injectionDepth.coerceAtLeast(0) }
         var inserted = 0
         for ((depth, items) in grouped.toSortedMap()) {
             val index = (history.size - depth + inserted).coerceIn(0, history.size)
             items.forEachIndexed { offset, injection ->
-                val identifier = injection.identifier.takeIf { it in setOf("newMainChat", "newChat", "groupNudge") }
-                val extra = if (identifier != null) kotlinx.serialization.json.buildJsonObject { put("identifier", JsonPrimitive(identifier)) } else kotlinx.serialization.json.JsonObject(emptyMap())
-                history.add(index + offset, PromptMessage(injection.role, JsonPrimitive(injection.content), extra = extra))
+                val identifier = injection.identifier.takeIf { it in specialIdentifiers }
+                val extra = if (identifier != null) buildJsonObject { put("identifier", JsonPrimitive(identifier)) } else JsonObject(emptyMap())
+                val message = PromptMessage(injection.role, JsonPrimitive(injection.content), extra = extra)
+                sectionByMessage[message] = sectionForInjection(injection)
+                history.add(index + offset, message)
             }
             inserted += items.size
         }
-        val beforeSystemText = beforeSystem.joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
-        val afterSystemText = afterSystem.joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
-        val pinnedText = (beforeSystem + afterSystem).joinToString("\n\n") { if (it.content is JsonPrimitive && it.content.isString) it.content.content else it.content.toString() } + (beforeMessages + afterMessages).joinToString("\n") { if (it.content is JsonPrimitive && it.content.isString) it.content.content else it.content.toString() }
+        val pinnedText = (beforeSystem + afterSystem).joinToString("\n\n") { messageText(it) } + (beforeMessages + afterMessages).joinToString("\n") { messageText(it) }
         var keptHistory = history.toMutableList()
-        fun renderedTokens(): Int = tokenCounter.count(pinnedText + keptHistory.joinToString("\n") { it.content.toString() })
+        fun renderedTokens(): Int = effectiveCounter.count(pinnedText + keptHistory.joinToString("\n") { it.content.toString() })
         while (keptHistory.any { it in inputs.chatHistory } && renderedTokens() > budget) {
             val oldest = keptHistory.indexOfFirst { it in inputs.chatHistory }
             if (oldest < 0) break
             keptHistory.removeAt(oldest)
         }
+        val trimmedCount = inputs.chatHistory.size - keptHistory.count { it in inputs.chatHistory }
         val messages = mutableListOf<PromptMessage>()
         if (beforeSystem.isNotEmpty()) messages += beforeSystem
         messages += beforeMessages
-        messages += inputs.worldInfoAnAfter.map { PromptMessage("system", JsonPrimitive(it)) }
-        messages += inputs.worldInfoEmAfter.map { PromptMessage("system", JsonPrimitive(it)) }
+        inputs.worldInfoAnAfter.forEachIndexed { index, body ->
+            val message = PromptMessage("system", JsonPrimitive(body))
+            sectionByMessage[message] = PromptSectionInput("worldInfoAnAfter:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info")
+            messages += message
+        }
+        inputs.worldInfoEmAfter.forEachIndexed { index, body ->
+            val message = PromptMessage("system", JsonPrimitive(body))
+            sectionByMessage[message] = PromptSectionInput("worldInfoEmAfter:$index", "World Info", PromptTokenCategory.WORLD_INFO, "system", body, "world_info")
+            messages += message
+        }
         if (chatMarkerPresent) messages += keptHistory
         if (afterSystem.isNotEmpty()) messages += afterSystem
         messages += afterMessages
         if (!chatMarkerPresent) messages += keptHistory
         val systemText = (beforeSystem + afterSystem).joinToString("\n\n") { it.content.toString().removeSurrounding("\"") }
-        val finalTokens = tokenCounter.count(messages.joinToString("\n") { if (it.content is JsonPrimitive) it.content.content else it.content.toString() })
-        return AssembledPrompt(messages, systemText, finalTokens, inputs.chatHistory.size - keptHistory.count { it in inputs.chatHistory })
+        val finalTokens = effectiveCounter.count(messages.joinToString("\n") { messageText(it) })
+
+        val sections = messages.mapNotNull { message ->
+            sectionByMessage[message] ?: historyIndices[message]?.let { originalIndex ->
+                PromptSectionInput(
+                    id = "chatHistory:$originalIndex",
+                    name = message.name ?: if (message.role == "user") "User Message" else "Chat History",
+                    category = PromptTokenCategory.CHAT_HISTORY,
+                    role = message.role,
+                    content = messageText(message),
+                    sourceType = "chat_history",
+                    nameField = message.name,
+                    imageCount = message.attachments.count { it.kind == AttachmentKind.IMAGE },
+                )
+            } ?: PromptSectionInput(
+                id = "message:${message.role}",
+                name = message.role.replaceFirstChar { it.uppercase() } + " Message",
+                category = PromptTokenCategory.OTHER,
+                role = message.role,
+                content = messageText(message),
+                sourceType = "message",
+                nameField = message.name,
+            )
+        }
+        val breakdown = tokenizerEngine.buildBreakdown(
+            sections = sections,
+            modelId = modelId,
+            contextLimit = maxContext,
+            maxResponseTokens = maxResponse,
+            providerHint = providerKind,
+            trimmedHistoryMessages = trimmedCount,
+        )
+        val finalMessages = if (postProcessingMode == PromptPostProcessingMode.NONE) messages else PromptConverters.postProcessPrompt(messages, postProcessingMode, promptNames)
+        return AssembledPrompt(
+            messages = finalMessages,
+            systemPrompt = systemText,
+            tokenCount = finalTokens,
+            trimmedHistoryMessages = trimmedCount,
+            breakdown = breakdown,
+            postProcessingMode = postProcessingMode,
+        )
     }
 }
