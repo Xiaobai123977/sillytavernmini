@@ -1,0 +1,40 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "CCv3 PNG 内嵌资源卡",
+    "description": "PNG chara-ext-asset_ tEXt/iTXt routing fixture.",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "",
+    "mes_example": "",
+    "creator_notes": "",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [],
+    "creator": "fixture",
+    "character_version": "1",
+    "extensions": {},
+    "assets": [
+      {
+        "type": "icon",
+        "name": "main",
+        "ext": "png",
+        "uri": "ccdefault:"
+      },
+      {
+        "type": "misc",
+        "name": "theme",
+        "ext": "css",
+        "uri": "chara-ext-asset_:styles/card.css"
+      },
+      {
+        "type": "sprite",
+        "name": "joy",
+        "ext": "png",
+        "uri": "__asset:sprites/joy.png"
+      }
+    ]
+  }
+}

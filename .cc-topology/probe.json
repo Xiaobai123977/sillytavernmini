@@ -343,6 +343,21 @@
       "note": "Batch 5 coordinator final verification after merging all 3 workers + wiring eventSink/swipeDeletionHook/schemaStore in StminiAppContainer: 657/657 unit tests passed (core-model 30, core-storage 103, core-llm 67, core-engine 287, core-runtime 69, app 101), :app:assembleDebug passed (19.23 MB, 0 new deps, 0 Android/File/Path in core-runtime), topology coverage 243/243 (0 gaps)."
     },
     {
+      "name": "batch6-p0-09-upstream-golden-fixture-and-core-engine-parity",
+      "status": "passed",
+      "note": "Batch 6 Worker 3 (P0-09): self-contained /golden/upstream_parity_golden.json (144 upstream MacroEngine vectors, 106 variable-shorthand vectors, lexer/time/chat/roll/env vectors, CCv3 decorator/activation/timed world-info vectors, 28 regex quadrant/depth/trim/escaped-macro vectors, multi-template reasoning vectors, 37 STscript vectors, 10 Group Chat activation vectors, EJS template/initial-variables/JSON-patch vectors, plus 3 documented knownGaps) verified via Batch6UpstreamMacroDifferentialTest 9/9, Batch6UpstreamWorldInfoAndRegexDifferentialTest 8/8, Batch6UpstreamStscriptGroupEjsDifferentialTest 9/9 and AndroidIcuRegexGuardTest 3/3 (29/29, 0 failures) with .\\gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.parity.*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon."
+    },
+    {
+      "name": "batch6-p0-09-core-storage-container-and-asset-parity",
+      "status": "passed",
+      "note": "Batch 6 Worker 3 (P0-09): upstream charx-assets.test.js / byaf-import.test.js / chat-info.test.js translations plus CCv3 PNG chara-ext-asset tEXt+iTXt, lossless container roundtrip and BOM/quirky V1/V2/V3 preservation verified via Batch6UpstreamContainerAndAssetParityTest 7/7 (0 failures) with .\\gradlew.bat :core-storage:test --tests \"com.stmini.core.storage.parity.*\" --no-daemon."
+    },
+    {
+      "name": "batch6-p0-10-app-community-extreme-card-acceptance-matrix",
+      "status": "passed",
+      "note": "Batch 6 Worker 3 (P0-10): Batch6CommunityExtremeCardMatrixTest 8/8 passed (0 failures) with .\\gradlew.bat :app:testDebugUnitTest --tests \"com.stmini.app.parity.*\" --no-daemon covering all 7 archetypes end-to-end (EJS prompt template + @INJECT/initial_variables, CCv3 @@ decorators + PNG CharX embedded assets via local asset resolver/interceptor, inline HTML/details/style + streaming placeholder + cardHtml Node --check, multi-floor status bar depth regex + WebViewMultiFloorPool, floating persistent phone scripts + SessionFloatingHostPolicy + visible buttons + module/classic scripts, MVU regex + YAML/Zod preload runtime check + persisted JSON Schema validation + swipe deletion variable index sync, XiaobaiX chicago worldbook + xbgetvar + state2/state3 isolation + varevent + XiaobaiContextBridge lifecycle events) plus STscript /inject /listinjects /flushinject filter flow. Node v24.22.1 node --check and STMINI_PRELOAD_OK passed. Fixtures are self-contained under app/src/test/resources/test_cards."
+    },
+    {
       "name": "batch6-core-runtime-and-icu-guard-tests",
       "status": "passed",
       "note": "Batch 6 Worker 1: `gradlew.bat :core-runtime:test --no-daemon` BUILD SUCCESSFUL -> 91/91 tests passed (incl. Batch6XiaobaiState2EngineTest 8/8, Batch6XiaobaiState3EngineTest 6/6, Batch6XiaobaiVarUpdaterAndVareventTest 8/8, XiaobaiXProtocolTest). `gradlew.bat :core-engine:test --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon` passed. 0 new Gradle deps; 0 Android/File/Path references in new core-runtime engines."
@@ -388,5 +403,24 @@
       "note": "Created .cc-topology/leaves/core-runtime-xiaobaix-tasks.json (2-space UTF-8) and registered XiaobaiTasksAndTemplatesDialogs.kt node in app-feature-chat.json; worker topology --mode coverage: 247/247 owned_files, 0 unowned_files, 0 gaps. Only allowed production files + tests + topology/probe touched; core-runtime new files pure JVM (no Android/File/Path)."
     }
   ],
-  "passes": {}
+  "passes": {
+    "core-engine/src/main/kotlin/com/stmini/core/engine/stscript/StscriptExecutor.kt": {
+      "note": "BUG_FOUND (Batch 6 Worker 3, test-only scope): STscript math commands prepend the initial empty pipe string as a 0 operand. StscriptExecutor.kt:171 passes listOf(input) + args whenever input != null; executeProgram starts with scope.pipe = \"\" and first command injectPipe=true, so /sub 7 2 returns -9, /mul 3 4 returns 0, /div 10 2 returns 0, /mod 7 3 returns 0, /pow 2 3 returns 0, /max 1 9 3 returns 0, /min 1 9 3 returns 0 (upstream variables.js math callbacks consume the provided numeric list: 5, 12, 5, 1, 8, 9, 1). Empty/non-piped input should not be prepended. Not edited per test-only rule; vectors moved to golden knownGaps and verified STscript golden suite still records bug."
+    },
+    "core-engine/src/main/kotlin/com/stmini/core/engine/macro/MacroLexer.kt": {
+      "note": "BUG_FOUND (Batch 6 Worker 3, test-only scope): upstream MacroLexer treats dashes/digits inside variable shorthand identifiers ({{.myvar--5}} resolves undefined variable myvar--5 -> empty string). STmini MacroLexer.kt scanVarIdentifierPath (lines 411-462) stops before trailing hyphens so lexVarAfterIdentifier (line 328) parses {{.myvar--5}} as raw text. Vector excluded into golden knownGaps; remaining 106 upstream variable shorthand vectors pass. No production edit."
+    },
+    "core-engine/src/main/kotlin/com/stmini/core/engine/regex/RegexEngine.kt": {
+      "note": "BUG_FOUND (Batch 6 Worker 3, test-only scope): RegexEngine.kt:111-112 returns match.value directly for the {{match}} replacement token without applying trimStrings filtering. Upstream extensions/regex/engine.js rewrites {{match}} to $0 before group expansion so filterString trims the full match too: script findRegex=/[secret](.*?)[/secret]/g replaceString={{match}} trimStrings=[\"[secret]\",\"[/secret]\"] on [secret]hi[/secret] returns hi upstream but [secret]hi[/secret] in STmini. Captured in golden knownGaps; passing RegexEngine vectors 28/28 exclude the gap. No production edit."
+    },
+    "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmGroupChatSettingsRepositories.kt": {
+      "note": "Documented divergence (Batch 6 Worker 3): upstream chat-info.test.js degrades empty/corrupt/truncated JSONL chat files to default or [The message is empty] previews; STmini JvmChatRepository decodeChats throws and surfaces integrity error code chat_load_failed for empty/corrupt/truncated files (strict atomic rejection, no partial messages leak). Batch6UpstreamContainerAndAssetParityTest asserts the strict STmini behavior and records this difference; no production edit."
+    },
+    "core-storage/src/main/kotlin/com/stmini/core/storage/codec/ZipCodecs.kt": {
+      "note": "Documented divergence (Batch 6 Worker 3): upstream byaf-import.test.js requires an exact sliced ArrayBuffer and rejects an un-sliced pooled backing buffer; STmini ZipSupport.zipStart scans to the first PK local header so an archive prefixed by unrelated 0xFF backing bytes still decodes identically. Batch6UpstreamContainerAndAssetParityTest asserts both exact-slice and tolerant backing-buffer parse plus malformed-buffer rejection; no production edit."
+    },
+    "app/src/main/kotlin/com/stmini/app/webview/WebViewLocalAssetResolver.kt": {
+      "note": "Translation note (Batch 6 Worker 3): upstream charx-assets.test.js persistCharXAssets filesystem grouping (sprite/background/misc under character/user folders + invalid name rejection) has no direct STmini filesystem equivalent; Batch6UpstreamContainerAndAssetParityTest verifies the same sprite/background/misc category mapping via CharxCardCodec resolvedAssets and rejects traversal/reserved/empty targets, while Batch6CommunityExtremeCardMatrixTest verifies the actual local virtual /assets and /card-assets/<charId> routing for PNG chara-ext-asset tEXt/iTXt and CharX ZIP assets plus traversal 404."
+    }
+  }
 }

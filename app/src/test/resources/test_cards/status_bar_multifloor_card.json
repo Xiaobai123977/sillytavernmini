@@ -1,0 +1,60 @@
+{
+  "spec": "chara_card_v2",
+  "spec_version": "2.0",
+  "data": {
+    "name": "多楼层状态栏卡",
+    "description": "<StatusPlaceHolderImpl/> 状态栏渲染占位符",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "<StatusPlaceHolderImpl/>",
+    "mes_example": "",
+    "creator_notes": "Multi-floor markdown regex depth fixture",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [
+      "status-bar",
+      "multi-floor"
+    ],
+    "creator": "fixture",
+    "character_version": "1",
+    "extensions": {
+      "regex_scripts": [
+        {
+          "id": "status-latest",
+          "scriptName": "最新楼层状态栏 HTML",
+          "findRegex": "/<StatusPlaceHolderImpl\\/>/g",
+          "replaceString": "```html\n<div class=\"status-bar\"><style>.status-bar{color:#0f0}</style><span>STATUS_LATEST</span><script>window.__STATUS_LATEST__=true</script></div>\n```",
+          "trimStrings": [],
+          "placement": [
+            2
+          ],
+          "disabled": false,
+          "markdownOnly": true,
+          "promptOnly": false,
+          "runOnEdit": true,
+          "substituteRegex": 0,
+          "minDepth": 0,
+          "maxDepth": 0
+        },
+        {
+          "id": "status-history",
+          "scriptName": "历史楼层占位符折叠",
+          "findRegex": "/<StatusPlaceHolderImpl\\/>/g",
+          "replaceString": "[历史楼层状态栏]",
+          "trimStrings": [],
+          "placement": [
+            2
+          ],
+          "disabled": false,
+          "markdownOnly": true,
+          "promptOnly": false,
+          "runOnEdit": true,
+          "substituteRegex": 0,
+          "minDepth": 1,
+          "maxDepth": null
+        }
+      ]
+    }
+  }
+}

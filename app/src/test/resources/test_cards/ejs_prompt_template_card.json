@@ -1,0 +1,94 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "星辉学园·EJS模板",
+    "description": "{{char}} 是学院中的占星师，{{user}} 是转学生。当前好感度：<%= getvar(\"affection\") %>。",
+    "personality": "冷静温柔",
+    "scenario": "<%= getvar(\"location\") %>",
+    "first_mes": "【状态栏】地点：<%= getvar(\"location\") %>｜好感度：<%= getvar(\"affection\") %>／100",
+    "mes_example": "",
+    "creator_notes": "EJS Prompt Template acceptance fixture",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [
+      "EJS",
+      "ST-Prompt-Template"
+    ],
+    "creator": "fixture",
+    "character_version": "1.0",
+    "extensions": {
+      "regex_scripts": []
+    },
+    "character_book": {
+      "name": "星辉学园 EJS 世界书",
+      "entries": [
+        {
+          "id": 0,
+          "keys": [],
+          "secondary_keys": [],
+          "comment": "[InitialVariables] 初始变量",
+          "content": "{\n  \"affection\": 20,\n  \"location\": \"学院广场\",\n  \"flags\": { \"met\": true }\n}",
+          "constant": true,
+          "selective": true,
+          "enabled": true,
+          "insertion_order": 10,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {
+            "position": 0,
+            "depth": 4,
+            "role": 0,
+            "probability": 100,
+            "useProbability": true,
+            "exclude_recursion": false,
+            "prevent_recursion": false
+          }
+        },
+        {
+          "id": 1,
+          "keys": [],
+          "secondary_keys": [],
+          "comment": "@INJECT pos=0 role=system",
+          "content": "[EJS注入] 好感度=<%= getvar(\"affection\") %> 地点=<%= getvar(\"location\") %>",
+          "constant": true,
+          "selective": true,
+          "enabled": true,
+          "insertion_order": 20,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {
+            "position": 0,
+            "depth": 4,
+            "role": 0,
+            "probability": 100,
+            "useProbability": true
+          }
+        },
+        {
+          "id": 2,
+          "keys": [
+            "隐藏设定"
+          ],
+          "secondary_keys": [],
+          "comment": "普通条目 EJS 求值",
+          "content": "触发设定：好感度=<%= getvar(\"affection\") + 1 %> 星象=<%= getvar(\"flags.met\") %>",
+          "constant": true,
+          "selective": false,
+          "enabled": true,
+          "insertion_order": 30,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {
+            "position": 0,
+            "depth": 4,
+            "role": 0,
+            "probability": 100,
+            "useProbability": true
+          }
+        }
+      ]
+    }
+  }
+}

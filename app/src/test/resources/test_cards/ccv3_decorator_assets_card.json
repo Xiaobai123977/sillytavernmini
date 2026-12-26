@@ -1,0 +1,93 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.1",
+  "data": {
+    "name": "CCv3 装饰器与内嵌资源卡",
+    "description": "兼容 CCv3 @@ 装饰器与 chara-ext-asset 资源路由。",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "<div class=\"deco\">首条消息</div>",
+    "mes_example": "",
+    "creator_notes": "CCv3 decorator + asset fixture",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [
+      "CCv3",
+      "decorators",
+      "assets"
+    ],
+    "creator": "fixture",
+    "character_version": "1.0",
+    "extensions": {},
+    "character_book": {
+      "name": "Decorator Book",
+      "entries": [
+        {
+          "id": "deco-const",
+          "keys": [],
+          "secondary_keys": [],
+          "comment": "always",
+          "content": "@@activate\n@@@dont_activate\nALWAYS_DECORATED",
+          "constant": true,
+          "selective": false,
+          "enabled": true,
+          "insertion_order": 5,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {}
+        },
+        {
+          "id": "deco-depth",
+          "keys": [],
+          "secondary_keys": [],
+          "comment": "depth assistant",
+          "content": "@@risu_unknown 4\n@@@activate_only_after 0\n@@depth 2\n@@role assistant\n\nDEPTH_ASSISTANT_BODY",
+          "constant": true,
+          "selective": false,
+          "enabled": true,
+          "insertion_order": 10,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {}
+        },
+        {
+          "id": "deco-fallback",
+          "keys": [
+            "触发词"
+          ],
+          "secondary_keys": [],
+          "comment": "fallback",
+          "content": "@@bad_decorator nope\n@@@activate\nFALLBACK_ACTIVE_BODY",
+          "constant": false,
+          "selective": false,
+          "enabled": true,
+          "insertion_order": 15,
+          "position": "before_char",
+          "use_regex": false,
+          "extensions": {}
+        }
+      ]
+    },
+    "assets": [
+      {
+        "type": "icon",
+        "name": "main",
+        "ext": "png",
+        "uri": "embeded://assets/icon/main.png"
+      },
+      {
+        "type": "sprite",
+        "name": "joy",
+        "ext": "png",
+        "uri": "embedded://assets/sprite/joy.png"
+      },
+      {
+        "type": "background",
+        "name": "forest",
+        "ext": "png",
+        "uri": "__asset:assets/background/forest.png"
+      }
+    ]
+  }
+}

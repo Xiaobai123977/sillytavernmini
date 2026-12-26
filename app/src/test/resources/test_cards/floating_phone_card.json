@@ -1,0 +1,77 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "悬浮手机常驻脚本卡",
+    "description": "悬浮手机 UI 与按钮快捷操作验收卡。",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "手机待机界面",
+    "mes_example": "",
+    "creator_notes": "Floating persistent script card fixture",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [
+      "floating-phone",
+      "tavern_helper"
+    ],
+    "creator": "fixture",
+    "character_version": "1",
+    "extensions": {
+      "tavern_helper": {
+        "scripts": [
+          {
+            "type": "script",
+            "enabled": true,
+            "name": "手机 UI 常驻模块",
+            "id": "phone-main",
+            "content": "// persistent phone module\n(function(){ window.__PHONE__ = { open: true }; })();",
+            "info": "",
+            "button": {
+              "enabled": true,
+              "buttons": [
+                {
+                  "name": "打开手机",
+                  "visible": true
+                },
+                {
+                  "name": "隐藏面板",
+                  "visible": false
+                }
+              ]
+            },
+            "data": {}
+          },
+          {
+            "type": "script",
+            "enabled": false,
+            "name": "禁用脚本",
+            "id": "phone-disabled",
+            "content": "window.__DISABLED__ = true;",
+            "info": "",
+            "button": {
+              "enabled": false,
+              "buttons": []
+            },
+            "data": {}
+          },
+          {
+            "type": "script",
+            "enabled": true,
+            "name": "MVU 模块脚本",
+            "id": "phone-module",
+            "content": "import 'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@test/bundle.js';\nwindow.__MODULE__ = true;",
+            "info": "",
+            "button": {
+              "enabled": false,
+              "buttons": []
+            },
+            "data": {}
+          }
+        ],
+        "variables": {}
+      }
+    }
+  }
+}

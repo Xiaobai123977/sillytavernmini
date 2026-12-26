@@ -1,0 +1,23 @@
+{
+  "spec": "chara_card_v2",
+  "spec_version": "2.0",
+  "data": {
+    "name": "内联 HTML 与详情美化卡",
+    "description": "普通描述",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "开场白，带 <span style=\"color:#ff8800;font-weight:bold\">内联高亮</span> 与 <b>粗体</b>。\n\n<details><summary>角色档案</summary><div class=\"inner\"><p>隐藏的设定内容</p><details><summary>深层档案</summary><p>嵌套内容</p></details></div></details>\n\n<style>.status-card{color:#58a6ff;background:#0d1117;border-radius:8px;padding:8px}</style>\n<div class=\"status-card\"><span>状态 HUD</span><main>嵌套 main 内容</main></div>\n\n```html\n<section id=\"inline-widget\"><style>.w{color:#3fb950}</style><div class=\"w\">HTML代码块</div><script>window.__WIDGET__=true</script></section>\n```\n\n结尾段落。",
+    "mes_example": "",
+    "creator_notes": "Inline HTML details streaming fixture",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "alternate_greetings": [],
+    "tags": [
+      "inline-html",
+      "details"
+    ],
+    "creator": "fixture",
+    "character_version": "1",
+    "extensions": {}
+  }
+}

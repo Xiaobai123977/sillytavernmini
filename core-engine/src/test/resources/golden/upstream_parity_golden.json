@@ -1,0 +1,4375 @@
+{
+  "version": 1,
+  "source": "SillyTavern upstream tests/frontend (MacroLexer/Parser/Engine/Registry/EnvBuilder.e2e.js, MessageFormatter.e2e.js, ReasoningHiddenBlocks.e2e.js) and upstream runtime semantics (macros/*, world-info.js, extensions/regex/engine.js, slash-commands.js, group-chats.js, ST-Prompt-Template). All vectors are self-contained.",
+  "macro": {
+    "defaultContext": {
+      "user": "User",
+      "char": "Character"
+    },
+    "engineVectors": [
+      {
+        "name": "should evaluate a simple macro without arguments",
+        "input": "Start {{newline}} end.",
+        "expected": "Start \n end."
+      },
+      {
+        "name": "should evaluate multiple macros in order",
+        "input": "A {{setvar::test::4}}{{getvar::test}} B {{setvar::test::2}}{{getvar::test}} C",
+        "expected": "A 4 B 2 C"
+      },
+      {
+        "name": "should handle normal double-colon separated unnamed argument",
+        "input": "Reversed: {{reverse::abc}}!",
+        "expected": "Reversed: cba!"
+      },
+      {
+        "name": "should handle (legacy) colon separated unnamed argument",
+        "input": "Reversed: {{reverse:abc}}!",
+        "expected": "Reversed: cba!"
+      },
+      {
+        "name": "should handle (legacy) colon separated argument as only one, even with more separators (double colon)",
+        "input": "Reversed: {{reverse:abc::def}}!",
+        "expected": "Reversed: fed::cba!"
+      },
+      {
+        "name": "should handle (legacy) colon separated argument as only one, even with more separators (single colon)",
+        "input": "Reversed: {{reverse:abc:def}}!",
+        "expected": "Reversed: fed:cba!"
+      },
+      {
+        "name": "should handle (legacy) whitespace separated unnamed argument",
+        "input": "Values: {{roll 1d1}}!",
+        "expected": "Values: 1!"
+      },
+      {
+        "name": "should handle (legacy) whitespace separated unnamed argument as only one, even with more separators (space)",
+        "input": "Values: {{reverse abc def}}!",
+        "expected": "Values: fed cba!"
+      },
+      {
+        "name": "should resolve nested macros inside arguments inside-out",
+        "input": "Result: {{setvar::test::0}}{{reverse::{{addvar::test::100}}{{getvar::test}}}}{{setvar::test::0}}",
+        "expected": "Result: 001"
+      },
+      {
+        "name": "should resolve nested macros across multiple arguments",
+        "input": "Result: {{setvar::addvname::test}}{{addvar::{{getvar::addvname}}::{{setvar::test::5}}{{getvar::test}}}}{{getvar::test}}",
+        "expected": "Result: 10"
+      },
+      {
+        "name": "should keep unknown macro syntax but resolve nested macros inside it",
+        "input": "Test: {{unknown::{{newline}}}}",
+        "expected": "Test: {{unknown::\n}}"
+      },
+      {
+        "name": "should keep surrounding text inside unknown macros intact",
+        "input": "Test: {{unknown::my {{newline}} example}}",
+        "expected": "Test: {{unknown::my \n example}}"
+      },
+      {
+        "name": "should remove single-line comments with simple body",
+        "input": "Hello{{// comment}}World",
+        "expected": "HelloWorld"
+      },
+      {
+        "name": "should accept non-word characters immediately after //",
+        "input": "A{{//!@#$%^&*()_+}}B",
+        "expected": "AB"
+      },
+      {
+        "name": "should ignore additional // sequences inside the comment body",
+        "input": "X{{//comment with // extra // slashes}}Y",
+        "expected": "XY"
+      },
+      {
+        "name": "should support multi-line comment bodies",
+        "input": "Start{{// line one\nline two\nline three}}End",
+        "expected": "StartEnd"
+      },
+      {
+        "name": "should remove scoped comment block (basic)",
+        "input": "Before{{//}}This entire block is a comment.{{///}}After",
+        "expected": "BeforeAfter"
+      },
+      {
+        "name": "should remove scoped comment block spanning multiple lines",
+        "input": "Start\n{{//}}\n  This entire block is a comment.\n  It can span multiple lines.\n{{///}}\nEnd",
+        "expected": "Start\n\nEnd"
+      },
+      {
+        "name": "should remove scoped comment block with extra slashes in closing tag",
+        "input": "A{{//}}ignored{{////}}B",
+        "expected": "AB"
+      },
+      {
+        "name": "should remove scoped comment block with macros inside (macros not evaluated)",
+        "input": "X{{//}}{{user}} should be ignored{{///}}Y",
+        "expected": "XY"
+      },
+      {
+        "name": "should not treat bare {{//}} without matching closer as scoped",
+        "input": "A{{// just a comment}}B",
+        "expected": "AB"
+      },
+      {
+        "name": "should handle scoped comment adjacent to other text and macros",
+        "input": "{{user}}{{//}}ignored block{{///}}{{user}}",
+        "expected": "UserUser"
+      },
+      {
+        "name": "should trim content inside scoped trim macro",
+        "input": "{{trim}}  hello world  {{/trim}}",
+        "expected": "hello world"
+      },
+      {
+        "name": "should trim leading whitespace in scoped trim",
+        "input": "{{trim}}\n\n  content{{/trim}}",
+        "expected": "content"
+      },
+      {
+        "name": "should trim trailing whitespace in scoped trim",
+        "input": "{{trim}}content  \n\n{{/trim}}",
+        "expected": "content"
+      },
+      {
+        "name": "should handle scoped trim with macros inside",
+        "input": "{{trim}}  Hello {{user}}  {{/trim}}",
+        "expected": "Hello User"
+      },
+      {
+        "name": "should handle nested scoped trim",
+        "input": "{{trim}}  outer {{trim}}  inner  {{/trim}} outer  {{/trim}}",
+        "expected": "outer inner outer"
+      },
+      {
+        "name": "should strip trim macro and surrounding newlines (legacy behavior)",
+        "input": "foo\n\n{{trim}}\n\nbar",
+        "expected": "foobar"
+      },
+      {
+        "name": "should handle multiple trim macros in a single string",
+        "input": "A\n\n{{trim}}\n\nB\n\n{{trim}}\n\nC",
+        "expected": "ABC"
+      },
+      {
+        "name": "should support legacy <USER> marker via pre-processing",
+        "input": "Hello <USER>!",
+        "expected": "Hello User!"
+      },
+      {
+        "name": "should support legacy <BOT> and <CHAR> markers via pre-processing",
+        "input": "Bot: <BOT>, Char: <CHAR>.",
+        "expected": "Bot: Character, Char: Character."
+      },
+      {
+        "name": "should support legacy <GROUP> and <CHARIFNOTGROUP> markers via pre-processing (non-group fallback)",
+        "input": "Group: <GROUP>, CharIfNotGroup: <CHARIFNOTGROUP>.",
+        "expected": "Group: Character, CharIfNotGroup: Character."
+      },
+      {
+        "name": "should allow single braces around a macro",
+        "input": "{{{char}}}",
+        "expected": "{Character}"
+      },
+      {
+        "name": "should allow double braces around a macro",
+        "input": "{{{{char}}}}",
+        "expected": "{{Character}}"
+      },
+      {
+        "name": "should handle adjacent macros with no separator",
+        "input": "{{char}}{{user}}",
+        "expected": "CharacterUser"
+      },
+      {
+        "name": "should handle macros separated only by surrounding braces",
+        "input": "{{char}}{ {{user}} }",
+        "expected": "Character{ User }"
+      },
+      {
+        "name": "should handle Windows newlines with braces near macros",
+        "input": "Line1 {{char}}\r\n{Line2}",
+        "expected": "Line1 Character\r\n{Line2}"
+      },
+      {
+        "name": "should resolve nested macros in arguments, even though the outer macro has wrong number of arguments",
+        "input": "Result: {{user Something {{char}}}}",
+        "expected": "Result: {{user Something Character}}"
+      },
+      {
+        "name": "should resolve macro with legacy hash flag (no effect)",
+        "input": "Hello {{#user}}!",
+        "expected": "Hello User!"
+      },
+      {
+        "name": "should keep unmatched closing block macro as raw text",
+        "input": "{{/unknown}}",
+        "expected": "{{/unknown}}"
+      },
+      {
+        "name": "should keep unmatched closing block macro for existing macro as raw text",
+        "input": "{{/user}}",
+        "expected": "{{/user}}"
+      },
+      {
+        "name": "should keep unmatched closing block macro with arguments as raw text",
+        "input": "{{/getvar::test}}",
+        "expected": "{{/getvar::test}}"
+      },
+      {
+        "name": "should keep closing macro raw when surrounded by other content",
+        "input": "Hello {{user}}, this {{/char}} is raw, bye {{char}}!",
+        "expected": "Hello User, this {{/char}} is raw, bye Character!"
+      },
+      {
+        "name": "should resolve scoped macro while keeping unrelated closing raw",
+        "input": "{{setvar::x}}value{{/setvar}}{{/user}}{{getvar::x}}",
+        "expected": "{{/user}}value"
+      },
+      {
+        "name": "should handle flags with arguments correctly",
+        "input": "{{!reverse::hello}}",
+        "expected": "olleh"
+      },
+      {
+        "name": "should merge scoped content as last unnamed argument",
+        "input": "{{setvar::myvar}}Hello World{{/setvar}}{{getvar::myvar}}",
+        "expected": "Hello World"
+      },
+      {
+        "name": "should resolve nested macros inside scoped content",
+        "input": "{{setvar::myvar}}Hello {{user}}!{{/setvar}}{{getvar::myvar}}",
+        "expected": "Hello User!"
+      },
+      {
+        "name": "should handle nested scoped macros with same name",
+        "input": "{{setvar::outer}}before {{setvar::inner}}nested{{/setvar}} after{{/setvar}}{{getvar::outer}} | {{getvar::inner}}",
+        "expected": "before  after | nested"
+      },
+      {
+        "name": "should handle multiple independent scoped macros",
+        "input": "{{setvar::a}}first{{/setvar}}{{setvar::b}}second{{/setvar}}[{{getvar::a}}][{{getvar::b}}]",
+        "expected": "[first][second]"
+      },
+      {
+        "name": "should keep unmatched closing tag as raw text",
+        "input": "Before {{/setvar}} After",
+        "expected": "Before {{/setvar}} After"
+      },
+      {
+        "name": "should keep second closing tag as raw when already closed",
+        "input": "{{setvar::myvar}}content{{/setvar}}{{/setvar}}{{getvar::myvar}}",
+        "expected": "{{/setvar}}content"
+      },
+      {
+        "name": "should work with empty scoped content",
+        "input": "{{setvar::empty}}{{/setvar}}[{{getvar::empty}}]",
+        "expected": "[]"
+      },
+      {
+        "name": "should work with multi-line scoped content",
+        "input": "{{setvar::multi}}Line 1\nLine 2\nLine 3{{/setvar}}{{getvar::multi}}",
+        "expected": "Line 1\nLine 2\nLine 3"
+      },
+      {
+        "name": "should preserve plaintext around scoped macros",
+        "input": "Before {{setvar::x}}value{{/setvar}} After {{getvar::x}}",
+        "expected": "Before  After value"
+      },
+      {
+        "name": "should handle deeply nested scoped macros",
+        "input": "{{setvar::l1}}A{{setvar::l2}}B{{setvar::l3}}C{{/setvar}}B{{/setvar}}A{{/setvar}}{{getvar::l1}}|{{getvar::l2}}|{{getvar::l3}}",
+        "expected": "AA|BB|C"
+      },
+      {
+        "name": "should handle scoped macro with existing arguments",
+        "input": "{{reverse}}hello{{/reverse}}",
+        "expected": "olleh"
+      },
+      {
+        "name": "should not match closing tag for different macro name",
+        "input": "{{setvar::x}}content{{/getvar}}{{getvar::x}}",
+        "expected": "{{setvar::x}}content{{/getvar}}"
+      },
+      {
+        "name": "should handle scoped content with special characters",
+        "input": "{{setvar::special}}Hello { world } :: test{{/setvar}}{{getvar::special}}",
+        "expected": "Hello { world } :: test"
+      },
+      {
+        "name": "should keep scoped macro raw when macro accepts no arguments",
+        "input": "{{user}}Hello {{char}}!{{/user}}",
+        "expected": "{{user}}Hello Character!{{/user}}"
+      },
+      {
+        "name": "should keep scoped macro raw when argument count exceeds maximum",
+        "input": "{{setvar::myvar::existing}}extra{{/setvar}}{{getvar::myvar}}",
+        "expected": "{{setvar::myvar::existing}}extra{{/setvar}}"
+      },
+      {
+        "name": "should handle scoped macro inside another scoped macro content",
+        "input": "{{setvar::outer}}A{{setvar::inner}}B{{/setvar}}C{{/setvar}}{{getvar::outer}}|{{getvar::inner}}",
+        "expected": "AC|B"
+      },
+      {
+        "name": "should auto-trim whitespace-only scoped content to empty",
+        "input": "{{setvar::ws}}   {{/setvar}}[{{getvar::ws}}]",
+        "expected": "[]"
+      },
+      {
+        "name": "should preserve whitespace-only scoped content with # flag",
+        "input": "{{#setvar::ws}}   {{/setvar}}[{{getvar::ws}}]",
+        "expected": "[   ]"
+      },
+      {
+        "name": "should handle scoped macro at start of input",
+        "input": "{{setvar::x}}value{{/setvar}}result:{{getvar::x}}",
+        "expected": "result:value"
+      },
+      {
+        "name": "should handle scoped macro at end of input",
+        "input": "prefix {{setvar::x}}value{{/setvar}}",
+        "expected": "prefix "
+      },
+      {
+        "name": "should handle consecutive scoped macros",
+        "input": "{{setvar::a}}1{{/setvar}}{{setvar::b}}2{{/setvar}}{{setvar::c}}3{{/setvar}}{{getvar::a}}{{getvar::b}}{{getvar::c}}",
+        "expected": "123"
+      },
+      {
+        "name": "should handle scoped macro with only macro content (no plaintext)",
+        "input": "{{setvar::x}}{{user}}{{/setvar}}{{getvar::x}}",
+        "expected": "User"
+      },
+      {
+        "name": "should not match closing tag across different macro instances",
+        "input": "{{setvar::a}}first{{/setvar}}middle{{setvar::b}}second{{/setvar}}[{{getvar::a}}][{{getvar::b}}]",
+        "expected": "middle[first][second]"
+      },
+      {
+        "name": "should resolve scoped macro inside another macro argument",
+        "input": "{{setvar::testvar::{{reverse}}hello{{/reverse}}}} {{getvar::testvar}}",
+        "expected": " olleh"
+      },
+      {
+        "name": "should resolve scoped if macro inside setvar argument",
+        "input": "{{setvar::testvar::{{if true}}true branch{{/if}}}} {{getvar::testvar}}",
+        "expected": " true branch"
+      },
+      {
+        "name": "should resolve scoped if/else macro inside setvar argument",
+        "input": "{{setvar::testvar::{{if 0}}wrong{{else}}correct{{/if}}}} {{getvar::testvar}}",
+        "expected": " correct"
+      },
+      {
+        "name": "should resolve multiple scoped macros inside single argument",
+        "input": "{{setvar::testvar::{{reverse}}ab{{/reverse}}-{{reverse}}cd{{/reverse}}}} {{getvar::testvar}}",
+        "expected": " ba-dc"
+      },
+      {
+        "name": "should resolve deeply nested scoped macros in arguments",
+        "input": "{{setvar::outer::{{setvar::inner::{{reverse}}xyz{{/reverse}}}}{{getvar::inner}}}} {{getvar::outer}}",
+        "expected": " zyx"
+      },
+      {
+        "name": "should resolve scoped macro with text before and after in argument",
+        "input": "{{setvar::testvar::before {{reverse}}mid{{/reverse}} after}} {{getvar::testvar}}",
+        "expected": " before dim after"
+      },
+      {
+        "name": "should handle scoped macro inside first argument when macro has multiple args",
+        "input": "{{setvar::myvar::prefix-{{reverse}}abc{{/reverse}}-suffix}}{{getvar::myvar}}",
+        "expected": "prefix-cba-suffix"
+      },
+      {
+        "name": "should handle multiline scoped content inside argument",
+        "input": "{{setvar::testvar::{{if true}}\ntrue\nbranch\n{{/if}}}} {{getvar::testvar}}",
+        "expected": " true\nbranch"
+      },
+      {
+        "name": "should return content when condition is truthy string",
+        "input": "{{if::hello::shown}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should return empty when condition is empty string",
+        "input": "{{if::::hidden}}",
+        "expected": ""
+      },
+      {
+        "name": "should return empty when condition is \"false\"",
+        "input": "{{if::false::hidden}}",
+        "expected": ""
+      },
+      {
+        "name": "should return empty when condition is \"off\"",
+        "input": "{{if::off::hidden}}",
+        "expected": ""
+      },
+      {
+        "name": "should return empty when condition is \"0\"",
+        "input": "{{if::0::hidden}}",
+        "expected": ""
+      },
+      {
+        "name": "should return content when condition is \"true\"",
+        "input": "{{if::true::shown}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should return content when condition is \"1\"",
+        "input": "{{if::1::shown}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should resolve macro name and return content when macro returns truthy",
+        "input": "{{if char}}Name: {{char}}{{/if}}",
+        "expected": "Name: Character"
+      },
+      {
+        "name": "should resolve macro name and return empty when macro returns empty",
+        "input": "{{if noop}}should not show{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should not resolve non-existent macro names (treat as literal)",
+        "input": "{{if::notamacro::shown}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should resolve user macro and show content",
+        "input": "{{if user}}Hello {{user}}{{/if}}",
+        "expected": "Hello User"
+      },
+      {
+        "name": "should evaluate nested macro in condition (truthy)",
+        "input": "{{setvar::flag::yes}}{{if {{getvar::flag}}}}shown{{/if}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should evaluate nested macro in condition (falsy)",
+        "input": "{{setvar::flag::}}{{if {{getvar::flag}}}}hidden{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should evaluate nested macro in condition (false string)",
+        "input": "{{setvar::flag::false}}{{if {{getvar::flag}}}}hidden{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should work with scoped content (truthy)",
+        "input": "{{if yes}}This is the content{{/if}}",
+        "expected": "This is the content"
+      },
+      {
+        "name": "should work with scoped content (falsy)",
+        "input": "{{if::}}This should not show{{/if}}[after]",
+        "expected": "[after]"
+      },
+      {
+        "name": "should handle macros inside scoped content",
+        "input": "{{if yes}}Hello {{user}}!{{/if}}",
+        "expected": "Hello User!"
+      },
+      {
+        "name": "should handle nested if macros",
+        "input": "{{if yes}}outer{{if yes}}inner{{/if}}{{/if}}",
+        "expected": "outerinner"
+      },
+      {
+        "name": "should handle nested if with outer false",
+        "input": "{{if::}}outer{{if yes}}inner{{/if}}{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should handle nested if with inner false",
+        "input": "{{if yes}}outer{{if::}}inner{{/if}}end{{/if}}",
+        "expected": "outerend"
+      },
+      {
+        "name": "should work with space-separated condition (truthy)",
+        "input": "{{if something}}content{{/if}}",
+        "expected": "content"
+      },
+      {
+        "name": "should resolve macro name with space-separated syntax",
+        "input": "{{if char}}{{char}} exists{{/if}}",
+        "expected": "Character exists"
+      },
+      {
+        "name": "should return then-branch when condition is truthy",
+        "input": "{{if yes}}then{{else}}else{{/if}}",
+        "expected": "then"
+      },
+      {
+        "name": "should return else-branch when condition is falsy",
+        "input": "{{if::}}then{{else}}else{{/if}}",
+        "expected": "else"
+      },
+      {
+        "name": "should return else-branch when condition is \"false\"",
+        "input": "{{if::false}}yes{{else}}no{{/if}}",
+        "expected": "no"
+      },
+      {
+        "name": "should handle macros in both branches",
+        "input": "{{if yes}}Hello {{user}}{{else}}Goodbye {{char}}{{/if}}",
+        "expected": "Hello User"
+      },
+      {
+        "name": "should handle macros in else branch when falsy",
+        "input": "{{if::}}Hello {{user}}{{else}}Goodbye {{char}}{{/if}}",
+        "expected": "Goodbye Character"
+      },
+      {
+        "name": "should handle nested if-else in then-branch",
+        "input": "{{if yes}}outer-then{{if yes}}inner-then{{else}}inner-else{{/if}}{{else}}outer-else{{/if}}",
+        "expected": "outer-theninner-then"
+      },
+      {
+        "name": "should handle nested if-else in else-branch",
+        "input": "{{if::}}outer-then{{else}}outer-else{{if yes}}inner-then{{else}}inner-else{{/if}}{{/if}}",
+        "expected": "outer-elseinner-then"
+      },
+      {
+        "name": "should handle deeply nested if-else",
+        "input": "{{if::}}A{{else}}B{{if::}}C{{else}}D{{/if}}{{/if}}",
+        "expected": "BD"
+      },
+      {
+        "name": "should return empty else-branch if not provided",
+        "input": "{{if::}}content{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should trim whitespace from branches",
+        "input": "{{if yes}}  then  {{else}}  else  {{/if}}",
+        "expected": "then"
+      },
+      {
+        "name": "should trim newlines from branches",
+        "input": "{{if yes}}\n  then\n{{else}}\n  else\n{{/if}}",
+        "expected": "then"
+      },
+      {
+        "name": "should trim else branch when selected",
+        "input": "{{if::}}\n  then\n{{else}}\n  else\n{{/if}}",
+        "expected": "else"
+      },
+      {
+        "name": "should resolve macro name in condition with else branch",
+        "input": "{{if char}}Has char{{else}}No char{{/if}}",
+        "expected": "Has char"
+      },
+      {
+        "name": "should handle empty macro returning else branch",
+        "input": "{{if noop}}Has value{{else}}Empty{{/if}}",
+        "expected": "Empty"
+      },
+      {
+        "name": "should invert truthy condition to falsy",
+        "input": "{{if !yes}}shown{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should invert falsy condition to truthy",
+        "input": "{{if !false}}shown{{/if}}",
+        "expected": "shown"
+      },
+      {
+        "name": "should invert empty string to truthy",
+        "input": "{{if::!}}not shown{{else}}shown{{/if}}",
+        "expected": "not shown"
+      },
+      {
+        "name": "should work with ! prefix and macro name",
+        "input": "{{if !noop}}No value{{/if}}",
+        "expected": "No value"
+      },
+      {
+        "name": "should work with ! prefix and truthy macro",
+        "input": "{{if !char}}No char{{else}}Has char{{/if}}",
+        "expected": "Has char"
+      },
+      {
+        "name": "should work with ! prefix and nested macro",
+        "input": "{{setvar::emptyVar::}}{{if !{{getvar::emptyVar}}}}Empty var{{/if}}",
+        "expected": "Empty var"
+      },
+      {
+        "name": "should NOT invert when ! comes from resolved value",
+        "input": "{{setvar::bangVar::!hello}}{{if {{getvar::bangVar}}}}Has value{{else}}No value{{/if}}",
+        "expected": "Has value"
+      },
+      {
+        "name": "should work with else branch on inverted condition",
+        "input": "{{if !yes}}then{{else}}else{{/if}}",
+        "expected": "else"
+      },
+      {
+        "name": "should work with separator syntax",
+        "input": "{{if::!something}}shown{{/if}}[end]",
+        "expected": "[end]"
+      },
+      {
+        "name": "should auto-trim scoped content by default",
+        "input": "{{setvar::myvar}}\n  content with whitespace  \n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[content with whitespace]"
+      },
+      {
+        "name": "should auto-trim leading newlines in scoped content",
+        "input": "{{setvar::myvar}}\n\n\ntext{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[text]"
+      },
+      {
+        "name": "should auto-trim trailing newlines in scoped content",
+        "input": "{{setvar::myvar}}text\n\n\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[text]"
+      },
+      {
+        "name": "should dedent consistent indentation when auto-trimming",
+        "input": "{{setvar::myvar}}\n  line1\n  line2  \n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[line1\nline2]"
+      },
+      {
+        "name": "should preserve whitespace with # flag",
+        "input": "{{#setvar::myvar}}\n  content  \n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[\n  content  \n]"
+      },
+      {
+        "name": "should preserve leading newlines with # flag",
+        "input": "{{#setvar::myvar}}\n\ntext{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[\n\ntext]"
+      },
+      {
+        "name": "should preserve trailing newlines with # flag",
+        "input": "{{#setvar::myvar}}text\n\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[text\n\n]"
+      },
+      {
+        "name": "should work with # flag and nested macros",
+        "input": "{{#setvar::myvar}}\n  {{char}}  \n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[\n  Character  \n]"
+      },
+      {
+        "name": "should auto-trim with nested macros by default",
+        "input": "{{setvar::myvar}}\n  {{char}}  \n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[Character]"
+      },
+      {
+        "name": "should auto-trim {{if}} scoped content",
+        "input": "{{if yes}}\n  trimmed  \n{{/if}}",
+        "expected": "trimmed"
+      },
+      {
+        "name": "should preserve {{if}} whitespace with # flag",
+        "input": "{{#if yes}}\n  preserved  \n{{/if}}",
+        "expected": "\n  preserved  \n"
+      },
+      {
+        "name": "should auto-trim {{reverse}} scoped content",
+        "input": "{{reverse}}\n  abc  \n{{/reverse}}",
+        "expected": "cba"
+      },
+      {
+        "name": "should preserve {{reverse}} whitespace with # flag",
+        "input": "{{#reverse}}\n  abc  \n{{/reverse}}",
+        "expected": "\n  cba  \n"
+      },
+      {
+        "name": "should dedent consistent indentation from multiline content",
+        "input": "{{setvar::myvar}}\n  # Heading\n  Content here\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[# Heading\nContent here]"
+      },
+      {
+        "name": "should dedent based on first non-empty line indentation",
+        "input": "{{setvar::myvar}}\n    line1\n    line2\n    line3\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[line1\nline2\nline3]"
+      },
+      {
+        "name": "should preserve relative indentation when dedenting",
+        "input": "{{setvar::myvar}}\n  parent\n    child\n  sibling\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[parent\n  child\nsibling]"
+      },
+      {
+        "name": "should handle mixed indentation levels correctly",
+        "input": "{{setvar::myvar}}\n  # Header\n    - item1\n    - item2\n  Paragraph\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[# Header\n  - item1\n  - item2\nParagraph]"
+      },
+      {
+        "name": "should dedent {{if}} branches with indentation",
+        "input": "{{if yes}}\n  # Title\n  Body text\n{{/if}}",
+        "expected": "# Title\nBody text"
+      },
+      {
+        "name": "should dedent {{if}} else branch with indentation",
+        "input": "{{if false}}\n  Then branch\n{{else}}\n  # Else Title\n  Else body\n{{/if}}",
+        "expected": "# Else Title\nElse body"
+      },
+      {
+        "name": "should not dedent when # flag is set",
+        "input": "{{#setvar::myvar}}\n  # Heading\n  Content\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[\n  # Heading\n  Content\n]"
+      },
+      {
+        "name": "should handle single line content without dedent issues",
+        "input": "{{setvar::myvar}}\n  single line\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[single line]"
+      },
+      {
+        "name": "should handle empty lines in multiline content",
+        "input": "{{setvar::myvar}}\n  line1\n\n  line2\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[line1\n\nline2]"
+      },
+      {
+        "name": "should dedent based on first non-empty line and preserve relative indentation",
+        "input": "{{setvar::myvar}}\n  First Line\n    Second Line, more indented\n  Third line\n    Fourth line, also more indented\n{{/setvar}}[{{getvar::myvar}}]",
+        "expected": "[First Line\n  Second Line, more indented\nThird line\n  Fourth line, also more indented]"
+      }
+    ],
+    "variableShorthandVectors": [
+      {
+        "name": "should get local variable with . shorthand",
+        "input": "{{.myvar}}",
+        "local": {
+          "myvar": "hello"
+        },
+        "global": {},
+        "expected": "hello"
+      },
+      {
+        "name": "should get global variable with $ shorthand",
+        "input": "{{$myvar}}",
+        "local": {},
+        "global": {
+          "myvar": "world"
+        },
+        "expected": "world"
+      },
+      {
+        "name": "should set local variable with = shorthand",
+        "input": "{{.myvar = test}}Value: {{.myvar}}",
+        "local": {},
+        "global": {},
+        "expected": "Value: test"
+      },
+      {
+        "name": "should increment local variable with ++ shorthand",
+        "input": "{{.counter++}}",
+        "local": {
+          "counter": "5"
+        },
+        "global": {},
+        "expected": "6"
+      },
+      {
+        "name": "should decrement global variable with -- shorthand",
+        "input": "{{$counter--}}",
+        "local": {},
+        "global": {
+          "counter": "10"
+        },
+        "expected": "9"
+      },
+      {
+        "name": "should add to local variable with += shorthand",
+        "input": "{{.myvar += 3}}Then: {{.myvar}}",
+        "local": {
+          "myvar": "7"
+        },
+        "global": {},
+        "expected": "Then: 10"
+      },
+      {
+        "name": "should support nested macro in variable value",
+        "input": "{{.greeting = Hello {{user}}}}{{.greeting}}",
+        "local": {},
+        "global": {},
+        "expected": "Hello User"
+      },
+      {
+        "name": "should handle whitespace in variable shorthand",
+        "input": "{{ .myvar = spaced }}{{.myvar}}",
+        "local": {},
+        "global": {},
+        "expected": "spaced"
+      },
+      {
+        "name": "should handle variable name with hyphens",
+        "input": "{{.my-var}}",
+        "local": {
+          "my-var": "hyphenated"
+        },
+        "global": {},
+        "expected": "hyphenated"
+      },
+      {
+        "name": "should handle variable name with underscores",
+        "input": "{{.my_var}}",
+        "local": {
+          "my_var": "underscored"
+        },
+        "global": {},
+        "expected": "underscored"
+      },
+      {
+        "name": "should return empty string for non-existent variable",
+        "input": "Value:[{{.nonexistent}}]",
+        "local": {},
+        "global": {},
+        "expected": "Value:[]"
+      },
+      {
+        "name": "should increment non-existent variable starting from 0",
+        "input": "{{.newcounter++}}",
+        "local": {},
+        "global": {},
+        "expected": "1"
+      },
+      {
+        "name": "should handle multiple variable operations in sequence",
+        "input": "{{.x = 5}}{{.x++}}{{.x += 10}}{{.x}}",
+        "local": {},
+        "global": {},
+        "expected": "616"
+      },
+      {
+        "name": "should subtract from local variable with -= shorthand",
+        "input": "{{.myvar -= 3}}Then: {{.myvar}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "Then: 7"
+      },
+      {
+        "name": "should subtract from global variable with -= shorthand",
+        "input": "{{$myvar -= 5}}{{$myvar}}",
+        "local": {},
+        "global": {
+          "myvar": "20"
+        },
+        "expected": "15"
+      },
+      {
+        "name": "should return default value with || when variable is falsy (empty)",
+        "input": "{{.myvar || fallback}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "fallback"
+      },
+      {
+        "name": "should return default value with || when variable is falsy (zero)",
+        "input": "{{.myvar || fallback}}",
+        "local": {
+          "myvar": "0"
+        },
+        "global": {},
+        "expected": "fallback"
+      },
+      {
+        "name": "should return variable value with || when truthy",
+        "input": "{{.myvar || fallback}}",
+        "local": {
+          "myvar": "existing"
+        },
+        "global": {},
+        "expected": "existing"
+      },
+      {
+        "name": "should return default value with || when variable does not exist",
+        "input": "{{.nonexistent || default}}",
+        "local": {},
+        "global": {},
+        "expected": "default"
+      },
+      {
+        "name": "should return default value with ?? when variable does not exist",
+        "input": "{{.myvar ?? fallback}}",
+        "local": {},
+        "global": {},
+        "expected": "fallback"
+      },
+      {
+        "name": "should return empty string with ?? when variable exists but is empty",
+        "input": "[{{.myvar ?? fallback}}]",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "[]"
+      },
+      {
+        "name": "should return zero with ?? when variable exists and is zero",
+        "input": "{{.myvar ?? fallback}}",
+        "local": {
+          "myvar": "0"
+        },
+        "global": {},
+        "expected": "0"
+      },
+      {
+        "name": "should return variable value with ?? when it exists",
+        "input": "{{.myvar ?? fallback}}",
+        "local": {
+          "myvar": "value"
+        },
+        "global": {},
+        "expected": "value"
+      },
+      {
+        "name": "should set and return default with ||= when variable is falsy",
+        "input": "{{.myvar ||= newval}}{{.myvar}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "newvalnewval"
+      },
+      {
+        "name": "should not set and return current with ||= when variable is truthy",
+        "input": "{{.myvar ||= newval}}{{.myvar}}",
+        "local": {
+          "myvar": "existing"
+        },
+        "global": {},
+        "expected": "existingexisting"
+      },
+      {
+        "name": "should set and return default with ||= when variable does not exist",
+        "input": "{{.myvar ||= created}}{{.myvar}}",
+        "local": {},
+        "global": {},
+        "expected": "createdcreated"
+      },
+      {
+        "name": "should set and return default with ??= when variable does not exist",
+        "input": "{{.myvar ??= created}}{{.myvar}}",
+        "local": {},
+        "global": {},
+        "expected": "createdcreated"
+      },
+      {
+        "name": "should not set and return current with ??= when variable exists but is empty",
+        "input": "[{{.myvar ??= newval}}][{{.myvar}}]",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "[][]"
+      },
+      {
+        "name": "should not set and return current with ??= when variable exists and is zero",
+        "input": "{{.myvar ??= newval}}{{.myvar}}",
+        "local": {
+          "myvar": "0"
+        },
+        "global": {},
+        "expected": "00"
+      },
+      {
+        "name": "should return true when variable equals value with ==",
+        "input": "{{.myvar == hello}}",
+        "local": {
+          "myvar": "hello"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable does not equal value with ==",
+        "input": "{{.myvar == world}}",
+        "local": {
+          "myvar": "hello"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should compare empty variable correctly with ==",
+        "input": "{{.myvar ==}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should compare numeric value correctly with ==",
+        "input": "{{.myvar == 42}}",
+        "local": {
+          "myvar": "42"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return true when variable does not equal value with !=",
+        "input": "{{.myvar != world}}",
+        "local": {
+          "myvar": "hello"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable equals value with !=",
+        "input": "{{.myvar != hello}}",
+        "local": {
+          "myvar": "hello"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should compare empty variable correctly with !=",
+        "input": "{{.myvar !=}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should compare non-empty to empty with !=",
+        "input": "{{.myvar != }}",
+        "local": {
+          "myvar": "value"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should compare numeric value correctly with !=",
+        "input": "{{.myvar != 99}}",
+        "local": {
+          "myvar": "42"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return true when variable is greater than value with >",
+        "input": "{{.myvar > 5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable is not greater than value with >",
+        "input": "{{.myvar > 10}}",
+        "local": {
+          "myvar": "5"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return false when variable equals value with >",
+        "input": "{{.myvar > 10}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return false for non-numeric values with >",
+        "input": "{{.myvar > 5}}",
+        "local": {
+          "myvar": "abc"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return true when variable is greater than value with >=",
+        "input": "{{.myvar >= 5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return true when variable equals value with >=",
+        "input": "{{.myvar >= 10}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable is less than value with >=",
+        "input": "{{.myvar >= 10}}",
+        "local": {
+          "myvar": "5"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return true when variable is less than value with <",
+        "input": "{{.myvar < 10}}",
+        "local": {
+          "myvar": "5"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable is not less than value with <",
+        "input": "{{.myvar < 5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return false when variable equals value with <",
+        "input": "{{.myvar < 10}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return false for non-numeric values with <",
+        "input": "{{.myvar < 5}}",
+        "local": {
+          "myvar": "abc"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return true when variable is less than value with <=",
+        "input": "{{.myvar <= 10}}",
+        "local": {
+          "myvar": "5"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return true when variable equals value with <=",
+        "input": "{{.myvar <= 10}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when variable is greater than value with <=",
+        "input": "{{.myvar <= 5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should handle negative numbers with > operator",
+        "input": "{{.myvar > -5}}",
+        "local": {
+          "myvar": "0"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should handle negative numbers with < operator",
+        "input": "{{.myvar < 0}}",
+        "local": {
+          "myvar": "-5"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should handle decimal numbers with >= operator",
+        "input": "{{.myvar >= 3.14}}",
+        "local": {
+          "myvar": "3.14"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should handle decimal numbers with <= operator",
+        "input": "{{.myvar <= 2.5}}",
+        "local": {
+          "myvar": "2.49"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should use || with global variable",
+        "input": "{{$myvar || globaldefault}}",
+        "local": {},
+        "global": {
+          "myvar": ""
+        },
+        "expected": "globaldefault"
+      },
+      {
+        "name": "should use ?? with global variable",
+        "input": "{{$myvar ?? globaldefault}}",
+        "local": {},
+        "global": {},
+        "expected": "globaldefault"
+      },
+      {
+        "name": "should use ||= with global variable",
+        "input": "{{$myvar ||= gset}}{{$myvar}}",
+        "local": {},
+        "global": {
+          "myvar": ""
+        },
+        "expected": "gsetgset"
+      },
+      {
+        "name": "should use ??= with global variable",
+        "input": "{{$myvar ??= gcreated}}{{$myvar}}",
+        "local": {},
+        "global": {},
+        "expected": "gcreatedgcreated"
+      },
+      {
+        "name": "should use == with global variable",
+        "input": "{{$myvar == test}}",
+        "local": {},
+        "global": {
+          "myvar": "test"
+        },
+        "expected": "true"
+      },
+      {
+        "name": "should support nested macro in || fallback value",
+        "input": "{{.myvar || Hello {{user}}}}",
+        "local": {},
+        "global": {},
+        "expected": "Hello User"
+      },
+      {
+        "name": "should support nested macro in ?? fallback value",
+        "input": "{{.myvar ?? Hello {{user}}}}",
+        "local": {},
+        "global": {},
+        "expected": "Hello User"
+      },
+      {
+        "name": "should handle whitespace with || operator",
+        "input": "{{ .myvar || spaced }}",
+        "local": {},
+        "global": {},
+        "expected": "spaced"
+      },
+      {
+        "name": "should handle whitespace with ?? operator",
+        "input": "{{ .myvar ?? spaced }}",
+        "local": {},
+        "global": {},
+        "expected": "spaced"
+      },
+      {
+        "name": "should NOT evaluate ?? fallback when variable exists",
+        "input": "{{.myvar ?? {{.tracker = evaluated}}fallback}}[{{.tracker}}]",
+        "local": {
+          "myvar": "exists"
+        },
+        "global": {},
+        "expected": "exists[]"
+      },
+      {
+        "name": "should evaluate ?? fallback when variable does not exist",
+        "input": "{{.myvar ?? {{.tracker = evaluated}}fallback}}[{{.tracker}}]",
+        "local": {},
+        "global": {},
+        "expected": "fallback[evaluated]"
+      },
+      {
+        "name": "should NOT evaluate || fallback when variable is truthy",
+        "input": "{{.myvar || {{.tracker = evaluated}}fallback}}[{{.tracker}}]",
+        "local": {
+          "myvar": "truthy"
+        },
+        "global": {},
+        "expected": "truthy[]"
+      },
+      {
+        "name": "should evaluate || fallback when variable is falsy",
+        "input": "{{.myvar || {{.tracker = evaluated}}fallback}}[{{.tracker}}]",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "fallback[evaluated]"
+      },
+      {
+        "name": "should NOT evaluate ??= value when variable exists",
+        "input": "{{.myvar ??= {{.tracker = evaluated}}newval}}[{{.tracker}}]",
+        "local": {
+          "myvar": "exists"
+        },
+        "global": {},
+        "expected": "exists[]"
+      },
+      {
+        "name": "should evaluate ??= value when variable does not exist",
+        "input": "{{.myvar ??= {{.tracker = evaluated}}newval}}[{{.tracker}}]",
+        "local": {},
+        "global": {},
+        "expected": "newval[evaluated]"
+      },
+      {
+        "name": "should NOT evaluate ||= value when variable is truthy",
+        "input": "{{.myvar ||= {{.tracker = evaluated}}newval}}[{{.tracker}}]",
+        "local": {
+          "myvar": "truthy"
+        },
+        "global": {},
+        "expected": "truthy[]"
+      },
+      {
+        "name": "should evaluate ||= value when variable is falsy",
+        "input": "{{.myvar ||= {{.tracker = evaluated}}newval}}[{{.tracker}}]",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "newval[evaluated]"
+      },
+      {
+        "name": "should always evaluate = value expression",
+        "input": "{{.myvar = {{.tracker = evaluated}}value}}[{{.tracker}}]",
+        "local": {},
+        "global": {},
+        "expected": "[evaluated]"
+      },
+      {
+        "name": "should always evaluate += value expression",
+        "input": "{{.myvar += {{.tracker = evaluated}}5}}[{{.tracker}}]",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "[evaluated]"
+      },
+      {
+        "name": "should always evaluate == value expression",
+        "input": "{{.myvar == {{.tracker = evaluated}}test}}[{{.tracker}}]",
+        "local": {
+          "myvar": "test"
+        },
+        "global": {},
+        "expected": "true[evaluated]"
+      },
+      {
+        "name": "should only evaluate value expression once when needed",
+        "input": "{{.counter = 0}}{{.myvar ??= {{.counter += 1}}value}}{{.counter}}",
+        "local": {},
+        "global": {},
+        "expected": "value1"
+      },
+      {
+        "name": "should handle = operator with empty value",
+        "input": "{{.myvar = }}[{{.myvar}}]",
+        "local": {},
+        "global": {},
+        "expected": "[]"
+      },
+      {
+        "name": "should handle += operator with empty value",
+        "input": "{{.myvar += }}[{{.myvar}}]",
+        "local": {
+          "myvar": "existing"
+        },
+        "global": {},
+        "expected": "[existing]"
+      },
+      {
+        "name": "should handle -= operator with empty value (non-numeric)",
+        "input": "{{.myvar -= }}[{{.myvar}}]",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "[10]"
+      },
+      {
+        "name": "should handle || operator with empty fallback",
+        "input": "[{{.myvar || }}]",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "[]"
+      },
+      {
+        "name": "should handle ?? operator with empty fallback",
+        "input": "[{{.myvar ?? }}]",
+        "local": {},
+        "global": {},
+        "expected": "[]"
+      },
+      {
+        "name": "should handle == operator with empty comparison value",
+        "input": "{{.myvar == }}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should handle == operator comparing non-empty to empty",
+        "input": "{{.myvar == }}",
+        "local": {
+          "myvar": "value"
+        },
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return raw with trailing content after ++ operator",
+        "input": "{{.myvar++5}}",
+        "local": {
+          "myvar": "5"
+        },
+        "global": {},
+        "expected": "{{.myvar++5}}"
+      },
+      {
+        "name": "should return raw with trailing content after -- operator separated by spaces",
+        "input": "{{.myvar -- 5}}",
+        "local": {
+          "myvar": "10"
+        },
+        "global": {},
+        "expected": "{{.myvar -- 5}}"
+      },
+      {
+        "name": "should evaluate truthy local variable in if condition",
+        "input": "{{if .flag}}Yes{{/if}}",
+        "local": {
+          "flag": "1"
+        },
+        "global": {},
+        "expected": "Yes"
+      },
+      {
+        "name": "should evaluate falsy local variable in if condition",
+        "input": "{{if .flag}}Yes{{/if}}",
+        "local": {
+          "flag": ""
+        },
+        "global": {},
+        "expected": ""
+      },
+      {
+        "name": "should evaluate truthy global variable in if condition",
+        "input": "{{if $enabled}}Active{{/if}}",
+        "local": {},
+        "global": {
+          "enabled": "true"
+        },
+        "expected": "Active"
+      },
+      {
+        "name": "should evaluate inverted variable condition",
+        "input": "{{if !.flag}}Not set{{/if}}",
+        "local": {
+          "flag": ""
+        },
+        "global": {},
+        "expected": "Not set"
+      },
+      {
+        "name": "should evaluate inverted global variable condition",
+        "input": "{{if !$disabled}}Enabled{{/if}}",
+        "local": {},
+        "global": {
+          "disabled": ""
+        },
+        "expected": "Enabled"
+      },
+      {
+        "name": "should evaluate inverted condition with whitespace after !",
+        "input": "{{if ! .empty}}Empty{{/if}}",
+        "local": {
+          "empty": ""
+        },
+        "global": {},
+        "expected": "Empty"
+      },
+      {
+        "name": "should treat non-existent variable as falsy in if condition",
+        "input": "{{if .nonexistent}}Yes{{else}}No{{/if}}",
+        "local": {},
+        "global": {},
+        "expected": "No"
+      },
+      {
+        "name": "should handle else branch with variable shorthand",
+        "input": "{{if .active}}On{{else}}Off{{/if}}",
+        "local": {
+          "active": "yes"
+        },
+        "global": {},
+        "expected": "On"
+      },
+      {
+        "name": "should handle variable with hyphen in if condition",
+        "input": "{{if .is-valid}}Valid{{/if}}",
+        "local": {
+          "is-valid": "1"
+        },
+        "global": {},
+        "expected": "Valid"
+      },
+      {
+        "name": "should work with variable set before if check",
+        "input": "{{.ready = yes}}{{if .ready}}Ready!{{/if}}",
+        "local": {},
+        "global": {},
+        "expected": "Ready!"
+      },
+      {
+        "name": "should treat zero as falsy in if condition",
+        "input": "{{if .count}}Has count{{else}}No count{{/if}}",
+        "local": {
+          "count": "0"
+        },
+        "global": {},
+        "expected": "No count"
+      },
+      {
+        "name": "should treat non-zero number as truthy in if condition",
+        "input": "{{if .count}}Count: {{.count}}{{/if}}",
+        "local": {
+          "count": "42"
+        },
+        "global": {},
+        "expected": "Count: 42"
+      },
+      {
+        "name": "should return true when local variable exists",
+        "input": "{{hasvar::myvar}}",
+        "local": {
+          "myvar": "value"
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return false when local variable does not exist",
+        "input": "{{hasvar::nonexistent}}",
+        "local": {},
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should return true when local variable exists but is empty",
+        "input": "{{hasvar::myvar}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "true"
+      },
+      {
+        "name": "should return true when global variable exists",
+        "input": "{{hasglobalvar::myvar}}",
+        "local": {},
+        "global": {
+          "myvar": "value"
+        },
+        "expected": "true"
+      },
+      {
+        "name": "should return false when global variable does not exist",
+        "input": "{{hasglobalvar::nonexistent}}",
+        "local": {},
+        "global": {},
+        "expected": "false"
+      },
+      {
+        "name": "should delete local variable",
+        "input": "{{hasvar::myvar}}{{deletevar::myvar}}{{hasvar::myvar}}",
+        "local": {
+          "myvar": "value"
+        },
+        "global": {},
+        "expected": "truefalse"
+      },
+      {
+        "name": "should delete global variable",
+        "input": "{{hasglobalvar::myvar}}{{deleteglobalvar::myvar}}{{hasglobalvar::myvar}}",
+        "local": {},
+        "global": {
+          "myvar": "value"
+        },
+        "expected": "truefalse"
+      },
+      {
+        "name": "should use hasvar in if condition",
+        "input": "{{if {{hasvar::myvar}} == true}}exists{{else}}missing{{/if}}",
+        "local": {
+          "myvar": ""
+        },
+        "global": {},
+        "expected": "exists"
+      }
+    ],
+    "timeVectors": [
+      {
+        "name": "time default LT format",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{time}}",
+        "expected": "1:04 PM"
+      },
+      {
+        "name": "time positive UTC offset",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{time::UTC+2}}",
+        "expected": "3:04 PM"
+      },
+      {
+        "name": "time negative UTC offset",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{time::UTC-10}}",
+        "expected": "3:04 AM"
+      },
+      {
+        "name": "legacy time_UTC preprocessor positive",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "Time: {{time_UTC+2}}",
+        "expected": "Time: 3:04 PM"
+      },
+      {
+        "name": "date LL format",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{date}}",
+        "expected": "February 5, 2024"
+      },
+      {
+        "name": "weekday dddd",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{weekday}}",
+        "expected": "Monday"
+      },
+      {
+        "name": "isotime HH:mm",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{isotime}}",
+        "expected": "13:04"
+      },
+      {
+        "name": "isodate YYYY-MM-DD",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{isodate}}",
+        "expected": "2024-02-05"
+      },
+      {
+        "name": "datetimeformat moment tokens",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{datetimeformat::YYYY-MM-DD HH:mm:ss}}",
+        "expected": "2024-02-05 13:04:30"
+      },
+      {
+        "name": "datetimeformat dddd MMMM Do YYYY",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{datetimeformat::dddd, MMMM Do YYYY}}",
+        "expected": "Monday, February 5th 2024"
+      },
+      {
+        "name": "timeDiff positive humanize",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{timeDiff::2024-02-05 13:04:00::2024-02-05 12:04:00}}",
+        "expected": "in an hour"
+      },
+      {
+        "name": "idleDuration since last user before latest",
+        "clock": "2024-02-05T13:04:30Z",
+        "zone": "UTC",
+        "input": "{{idleDuration}}",
+        "messages": [
+          {
+            "text": "u",
+            "isUser": true,
+            "sendDateEpochMs": 1707136200000
+          },
+          {
+            "text": "a",
+            "isUser": false,
+            "sendDateEpochMs": 1707136800000
+          }
+        ],
+        "expected": "35 minutes"
+      }
+    ],
+    "chatVectors": [
+      {
+        "name": "chat macros resolve latest and swipe metadata",
+        "input": "{{lastMessage}}|{{lastMessageId}}|{{lastUserMessage}}|{{lastCharMessage}}|{{allChatRange}}|{{lastSwipeId}}|{{currentSwipeId}}",
+        "messages": [
+          {
+            "text": "hello",
+            "isUser": true
+          },
+          {
+            "text": "noon",
+            "isUser": false
+          },
+          {
+            "text": "sys-note",
+            "isUser": false,
+            "isSystem": true
+          },
+          {
+            "text": "latest char",
+            "isUser": false,
+            "swipeId": 0,
+            "swipeCount": 2
+          }
+        ],
+        "expected": "latest char|3|hello|latest char|0-3|2|1"
+      }
+    ],
+    "rollVectors": [
+      {
+        "name": "roll single die with seed",
+        "input": "{{roll:1}}",
+        "seed": 42,
+        "expected": "1"
+      },
+      {
+        "name": "roll d1",
+        "input": "{{roll:d1}}",
+        "seed": 42,
+        "expected": "1"
+      },
+      {
+        "name": "roll 2d1+2",
+        "input": "{{roll:2d1+2}}",
+        "seed": 42,
+        "expected": "4"
+      },
+      {
+        "name": "roll 2d1-1",
+        "input": "{{roll:2d1-1}}",
+        "seed": 42,
+        "expected": "1"
+      },
+      {
+        "name": "roll legacy whitespace separator",
+        "input": "Values: {{roll 1d1}}!",
+        "seed": 42,
+        "expected": "Values: 1!"
+      },
+      {
+        "name": "roll equals separator",
+        "input": "{{roll=2d1+2}}",
+        "seed": 42,
+        "expected": "4"
+      },
+      {
+        "name": "roll double colon separator",
+        "input": "{{roll::1d1+2}}",
+        "seed": 42,
+        "expected": "3"
+      },
+      {
+        "name": "roll 0d6",
+        "input": "{{roll:0d6}}",
+        "seed": 42,
+        "expected": "0"
+      },
+      {
+        "name": "roll invalid formula returns empty",
+        "input": "{{roll:not-a-formula}}",
+        "seed": 42,
+        "expected": ""
+      },
+      {
+        "name": "pick single item deterministic",
+        "input": "{{pick::only}}",
+        "seed": 42,
+        "chatSeed": "chat-a",
+        "expected": "only"
+      },
+      {
+        "name": "random single item",
+        "input": "{{random::solo}}",
+        "seed": 42,
+        "expected": "solo"
+      }
+    ],
+    "lexerVectors": [
+      {
+        "name": "macro only",
+        "input": "{{user}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "user"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "empty macro",
+        "input": "{{}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "whitespace inside macro",
+        "input": "{{   user   }}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "user"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "sequential macros",
+        "input": "{{macro1}}{{macro2}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "macro1"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ],
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "macro2"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "one character macro identifier",
+        "input": "{{ a }}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "a"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "numeric identifier",
+        "input": "{{my2cents}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "my2cents"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "capslock identifier",
+        "input": "{{SCREAM}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "SCREAM"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "dashed identifier",
+        "input": "{{some-longer-macro}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "some-longer-macro"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "legacy underscore identifier",
+        "input": "{{legacy_macro}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "legacy_macro"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "double colon arguments",
+        "input": "{{setvar::myVar::Hello}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "setvar"
+          ],
+          [
+            "ARG_DOUBLE_COLON",
+            "::"
+          ],
+          [
+            "ARG_TEXT",
+            "myVar"
+          ],
+          [
+            "ARG_DOUBLE_COLON",
+            "::"
+          ],
+          [
+            "ARG_TEXT",
+            "Hello"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "flag before identifier",
+        "input": "{{!reverse::hello}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_FLAG",
+            "!"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "reverse"
+          ],
+          [
+            "ARG_DOUBLE_COLON",
+            "::"
+          ],
+          [
+            "ARG_TEXT",
+            "hello"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "local variable shorthand",
+        "input": "{{.myvar}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "VAR_LOCAL_PREFIX",
+            "."
+          ],
+          [
+            "VAR_IDENTIFIER",
+            "myvar"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "global variable shorthand",
+        "input": "{{$myvar}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "VAR_GLOBAL_PREFIX",
+            "$"
+          ],
+          [
+            "VAR_IDENTIFIER",
+            "myvar"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "variable increment operator",
+        "input": "{{.counter++}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "VAR_LOCAL_PREFIX",
+            "."
+          ],
+          [
+            "VAR_IDENTIFIER",
+            "counter"
+          ],
+          [
+            "VAR_OPERATOR",
+            "++"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "variable set operator",
+        "input": "{{.myvar = test}}",
+        "tokens": [
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "VAR_LOCAL_PREFIX",
+            "."
+          ],
+          [
+            "VAR_IDENTIFIER",
+            "myvar"
+          ],
+          [
+            "VAR_OPERATOR",
+            "="
+          ],
+          [
+            "WHITESPACE",
+            " "
+          ],
+          [
+            "ARG_TEXT",
+            "test"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ]
+        ]
+      },
+      {
+        "name": "plaintext around macro",
+        "input": "Before {{user}} after",
+        "tokens": [
+          [
+            "PLAINTEXT",
+            "Before "
+          ],
+          [
+            "MACRO_START",
+            "{{"
+          ],
+          [
+            "MACRO_IDENTIFIER",
+            "user"
+          ],
+          [
+            "MACRO_END",
+            "}}"
+          ],
+          [
+            "PLAINTEXT",
+            " after"
+          ]
+        ]
+      },
+      {
+        "name": "escaped open double brace",
+        "input": "\\{{user}}",
+        "tokens": [
+          [
+            "ESCAPED_OPEN_DOUBLE_BRACE",
+            "\\{{"
+          ],
+          [
+            "PLAINTEXT",
+            "user}}"
+          ]
+        ]
+      }
+    ],
+    "environmentVectors": [
+      {
+        "name": "all env/state/chat/utility macros",
+        "input": "{{user}}|{{char}}|{{group}}|{{groupNotMuted}}|{{notChar}}|{{description}}|{{personality}}|{{scenario}}|{{persona}}|{{charPrompt}}|{{charInstruction}}|{{charDepthPrompt}}|{{charCreatorNotes}}|{{charVersion}}|{{charFirstMessage}}|{{charFirstMessage::1}}|{{charAvatar}}|{{userAvatar}}|{{system}}|{{jailbreak}}|{{model}}|{{maxPrompt}}|{{maxContext}}|{{maxResponse}}|{{original}}|{{original}}|{{isMobile}}|{{lastGenerationType}}|{{hasExtension::TavernHelper}}|{{hasExtension::Nope}}|{{outlet::hud}}|{{input}}|{{space::3}}|{{newline::2}}|{{noop}}|{{banned::delve}}",
+        "expected": "Max|Luna|Luna, Sol, Nyx|Luna, Sol|Max, Sol|Desc|Kind|Tower|Traveler|CharSys|CharInst|DepthNote|Notes|1.2.3|Hello!|Alt 1|/avatars/luna.png|/avatars/max.png|SysPrompt|JB|gpt-4o|8192|16384|1024|ORIG||true|normal|true|false|HUD-Text|draft|   |\n\n||"
+      }
+    ]
+  },
+  "worldInfo": {
+    "decoratorVectors": [
+      {
+        "name": "unknown decorator triggers chained fallback and stops after first match",
+        "input": "@@risu_only_decorator 4\n@@@agn_only_decorator 4\n@@@activate_only_after 6\n@@@activate_only_every 3\n@@depth 5\n@@@instruct_depth 99\n\nPayload text",
+        "expected": {
+          "activate": false,
+          "activateOnlyAfter": 6,
+          "activateOnlyEvery": null,
+          "depth": 5,
+          "instructDepth": null,
+          "unknownDecorators": [
+            "@@risu_only_decorator 4",
+            "@@agn_only_decorator 4"
+          ],
+          "appliedDecorators": [
+            "@@activate_only_after 6",
+            "@@depth 5"
+          ]
+        },
+        "expectedContent": "Payload text"
+      },
+      {
+        "name": "invalid argument triggers fallback and orphan fallback is ignored",
+        "input": "@@@activate\n@@role moderator\n@@@role user\n@@activate_only_every 0\n@@@activate_only_every 4\n@@position nonexistent_slot\n@@@position before_desc\n@@depth not_a_number\n@@@depth 2\n\nBody",
+        "expected": {
+          "activate": false,
+          "role": "user",
+          "activateOnlyEvery": 4,
+          "position": "BEFORE_CHAR",
+          "positionName": "before_desc",
+          "depth": 2
+        },
+        "expectedContent": "Body"
+      },
+      {
+        "name": "duplicate single decorators keep first while additional keys accumulate",
+        "input": "@@depth 2\n@@depth 9\n@@role system\n@@role user\n@@additional_keys one, two\n@@additional_keys three\n\nFinal content",
+        "expected": {
+          "depth": 2,
+          "role": "system",
+          "additionalKeys": [
+            [
+              "one",
+              "two"
+            ],
+            [
+              "three"
+            ]
+          ]
+        },
+        "expectedContent": "Final content"
+      },
+      {
+        "name": "all supported ccv3 decorators parsed and header stripped",
+        "input": "@@activate\n@@dont_activate\n@@activate_only_after 3\n@@activate_only_every 2\n@@keep_activate_after_match\n@@dont_activate_after_match\n@@additional_keys alpha, beta\n@@additional_keys gamma\n@@exclude_keys ban1, ban2\n@@exclude_keys_all req1, req2\n@@is_greeting 1\n@@ignore_on_max_context\n@@scan_depth 5\n@@reverse_depth 2\n@@instruct_depth 40\n@@depth 3\n@@role assistant\n@@position after_desc\n\nClean lorebook body line 1\nClean lorebook body line 2",
+        "expected": {
+          "activate": true,
+          "dontActivate": true,
+          "activateOnlyAfter": 3,
+          "activateOnlyEvery": 2,
+          "keepActivateAfterMatch": true,
+          "dontActivateAfterMatch": true,
+          "additionalKeys": [
+            [
+              "alpha",
+              "beta"
+            ],
+            [
+              "gamma"
+            ]
+          ],
+          "excludeKeys": [
+            "ban1",
+            "ban2"
+          ],
+          "excludeKeysAll": [
+            "req1",
+            "req2"
+          ],
+          "isGreeting": 1,
+          "ignoreOnMaxContext": true,
+          "scanDepth": 5,
+          "reverseDepth": 2,
+          "instructDepth": 40,
+          "depth": 3,
+          "role": "assistant",
+          "position": "AFTER_CHAR",
+          "positionName": "after_desc",
+          "unknownDecorators": []
+        },
+        "expectedContent": "Clean lorebook body line 1\nClean lorebook body line 2"
+      }
+    ],
+    "activationVectors": [
+      {
+        "name": "decorator gating on turn 2 assistant count 2 greeting 0 atMaxContext",
+        "entries": {
+          "on": {
+            "key": [],
+            "content": "@@activate\n@@dont_activate\nAlways on"
+          },
+          "off": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@dont_activate\nSuppressed"
+          },
+          "after": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@activate_only_after 3\nLate bloomer"
+          },
+          "every": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@activate_only_every 2\nPeriodic"
+          },
+          "g1": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@is_greeting 1\nGreeting one only"
+          },
+          "max": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@ignore_on_max_context\nTrim at max"
+          }
+        },
+        "chat": [
+          "trigger"
+        ],
+        "turn": 2,
+        "assistantMessageCount": 2,
+        "activeGreetingIndex": 0,
+        "atMaxContext": true,
+        "expectedActivated": [
+          "on",
+          "every"
+        ],
+        "expectedReason": {
+          "on": "DECORATOR"
+        }
+      },
+      {
+        "name": "decorator gating on turn 3 greeting 1 within context",
+        "entries": {
+          "on": {
+            "key": [],
+            "content": "@@activate\n@@dont_activate\nAlways on"
+          },
+          "off": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@dont_activate\nSuppressed"
+          },
+          "after": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@activate_only_after 3\nLate bloomer"
+          },
+          "every": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@activate_only_every 2\nPeriodic"
+          },
+          "g1": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@is_greeting 1\nGreeting one only"
+          },
+          "max": {
+            "key": [
+              "trigger"
+            ],
+            "content": "@@ignore_on_max_context\nTrim at max"
+          }
+        },
+        "chat": [
+          "trigger"
+        ],
+        "turn": 3,
+        "assistantMessageCount": 3,
+        "activeGreetingIndex": 1,
+        "atMaxContext": false,
+        "expectedActivated": [
+          "on",
+          "after",
+          "g1",
+          "max"
+        ]
+      },
+      {
+        "name": "additional keys exclude keys any exclude keys all",
+        "entries": {
+          "add": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@additional_keys fire, ice\n@@additional_keys forged\nEnchanted blade"
+          },
+          "ex-any": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@exclude_keys cursed, broken\nClean blade"
+          },
+          "ex-all": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@exclude_keys_all rust, dull\nUsable blade"
+          }
+        },
+        "chat": [
+          "sword ice forged rust"
+        ],
+        "expectedActivated": [
+          "add",
+          "ex-any",
+          "ex-all"
+        ],
+        "expectedAdditionalKeys": {
+          "add": [
+            "ice",
+            "forged"
+          ]
+        }
+      },
+      {
+        "name": "additional keys excluded trigger no activation",
+        "entries": {
+          "add": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@additional_keys fire, ice\n@@additional_keys forged\nEnchanted blade"
+          },
+          "ex-any": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@exclude_keys cursed, broken\nClean blade"
+          },
+          "ex-all": {
+            "key": [
+              "sword"
+            ],
+            "content": "@@exclude_keys_all rust, dull\nUsable blade"
+          }
+        },
+        "chat": [
+          "sword ice cursed rust dull"
+        ],
+        "expectedActivated": []
+      },
+      {
+        "name": "position depth reverse depth role scan depth precedence",
+        "entries": {
+          "d": {
+            "key": [
+              "x"
+            ],
+            "content": "@@depth 2\n@@role assistant\nDepth body"
+          },
+          "rev": {
+            "key": [
+              "x"
+            ],
+            "content": "@@reverse_depth 1\n@@role user\nReverse body"
+          },
+          "pos": {
+            "key": [
+              "x"
+            ],
+            "content": "@@position after_desc\n@@depth 9\nAfter desc body"
+          },
+          "scan": {
+            "key": [
+              "old"
+            ],
+            "content": "@@scan_depth 1\nShould not match"
+          }
+        },
+        "chat": [
+          "x",
+          "middle",
+          "old"
+        ],
+        "scanDepth": 3,
+        "expectedActivated": [
+          "d",
+          "rev",
+          "pos"
+        ],
+        "expectedAfterChar": [
+          "After desc body"
+        ],
+        "expectedAtDepth": [
+          {
+            "depth": 2,
+            "role": "assistant",
+            "contents": [
+              "Depth body"
+            ]
+          },
+          {
+            "depth": 2,
+            "role": "user",
+            "contents": [
+              "Reverse body"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "min activations expands depth when non recursive",
+        "entries": {
+          "r": {
+            "key": [
+              "turn1"
+            ],
+            "content": "recent"
+          },
+          "o": {
+            "key": [
+              "turn3"
+            ],
+            "content": "older"
+          }
+        },
+        "chat": [
+          "turn1",
+          "turn2",
+          "turn3"
+        ],
+        "scanDepth": 1,
+        "settings": {
+          "recursive": false,
+          "minActivations": 2,
+          "minActivationsDepthMax": 3
+        },
+        "expectedActivated": [
+          "r",
+          "o"
+        ],
+        "expectedRecursionPassesAtLeast": 3
+      },
+      {
+        "name": "use group scoring picks entry with more matched keys",
+        "entries": {
+          "sa": {
+            "key": [
+              "alpha"
+            ],
+            "content": "A",
+            "group": "g",
+            "useGroupScoring": true
+          },
+          "sb": {
+            "key": [
+              "alpha",
+              "beta"
+            ],
+            "content": "B",
+            "group": "g",
+            "useGroupScoring": true
+          }
+        },
+        "chat": [
+          "alpha beta"
+        ],
+        "scanDepth": 2,
+        "expectedActivated": [
+          "sb"
+        ]
+      },
+      {
+        "name": "and-all secondary matches contribute to group scoring",
+        "entries": {
+          "primary-only": {
+            "key": [
+              "alpha"
+            ],
+            "content": "primary",
+            "group": "scored",
+            "useGroupScoring": true
+          },
+          "and-all": {
+            "key": [
+              "alpha"
+            ],
+            "content": "and all",
+            "group": "scored",
+            "useGroupScoring": true,
+            "selective": true,
+            "selectiveLogic": 3,
+            "keysecondary": [
+              "beta",
+              "gamma"
+            ]
+          }
+        },
+        "chat": [
+          "alpha beta gamma"
+        ],
+        "scanDepth": 2,
+        "expectedActivated": [
+          "and-all"
+        ]
+      },
+      {
+        "name": "recursive scanning activates chained entries",
+        "entries": {
+          "a": {
+            "key": [
+              "alpha"
+            ],
+            "content": "beta",
+            "order": 1
+          },
+          "b": {
+            "key": [
+              "beta"
+            ],
+            "content": "gamma",
+            "order": 2
+          },
+          "c": {
+            "key": [
+              "gamma"
+            ],
+            "content": "delta",
+            "order": 3
+          }
+        },
+        "chat": [
+          "alpha"
+        ],
+        "settings": {
+          "recursive": true,
+          "maxRecursionSteps": 4
+        },
+        "expectedActivated": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      {
+        "name": "macro key and content transformers feed recursion",
+        "entries": {
+          "mk": {
+            "key": [
+              "{{hero}}"
+            ],
+            "content": "Summons {{ally}}",
+            "order": 1
+          },
+          "ally": {
+            "key": [
+              "Merlin"
+            ],
+            "content": "Wizard arrived",
+            "order": 2
+          }
+        },
+        "chat": [
+          "Arthur enters"
+        ],
+        "settings": {
+          "recursive": true,
+          "maxRecursionSteps": 3
+        },
+        "keyTransformer": {
+          "from": "{{hero}}",
+          "to": "Arthur"
+        },
+        "contentTransformer": {
+          "from": "{{ally}}",
+          "to": "Merlin"
+        },
+        "expectedActivated": [
+          "mk",
+          "ally"
+        ],
+        "expectedBeforeCharContains": [
+          "Summons Merlin"
+        ]
+      },
+      {
+        "name": "token budget respects ignoreBudget entries",
+        "entries": {
+          "r": {
+            "key": [
+              "x"
+            ],
+            "content": "123456",
+            "order": 2
+          },
+          "i": {
+            "key": [
+              "x"
+            ],
+            "content": "ignored",
+            "ignoreBudget": true,
+            "order": 1
+          }
+        },
+        "chat": [
+          "x"
+        ],
+        "settings": {
+          "budget": 5
+        },
+        "tokenCounter": "length",
+        "expectedActivated": [
+          "i"
+        ]
+      },
+      {
+        "name": "per entry scan depth overrides global and context flags add sources",
+        "entries": {
+          "old": {
+            "key": [
+              "ancient"
+            ],
+            "content": "old"
+          },
+          "persona": {
+            "key": [
+              "persona-term"
+            ],
+            "content": "persona hit",
+            "matchPersonaDescription": true
+          },
+          "character": {
+            "key": [
+              "character-term"
+            ],
+            "content": "character hit",
+            "matchCharacterDescription": true
+          },
+          "no-flag": {
+            "key": [
+              "hidden-term"
+            ],
+            "content": "hidden hit"
+          }
+        },
+        "chat": [
+          "recent",
+          "middle",
+          "ancient"
+        ],
+        "scanDepth": 2,
+        "personaDescription": "persona-term",
+        "characterDescription": "character-term",
+        "scenario": "hidden-term",
+        "expectedActivated": [
+          "persona",
+          "character"
+        ]
+      }
+    ],
+    "timedVectors": [
+      {
+        "name": "keep activate after match stays active and dont activate after match fires once",
+        "entries": {
+          "keep": {
+            "key": [
+              "rune"
+            ],
+            "content": "@@keep_activate_after_match\nKept forever"
+          },
+          "once": {
+            "key": [
+              "rune"
+            ],
+            "content": "@@dont_activate_after_match\nOnly once"
+          }
+        },
+        "steps": [
+          {
+            "turn": 1,
+            "chat": [
+              "rune"
+            ],
+            "expectedActivated": [
+              "keep",
+              "once"
+            ]
+          },
+          {
+            "turn": 2,
+            "chat": [
+              "nothing here"
+            ],
+            "expectedActivated": [
+              "keep"
+            ],
+            "expectedReason": {
+              "keep": "DECORATOR"
+            }
+          },
+          {
+            "turn": 2,
+            "chat": [
+              "rune"
+            ],
+            "expectedActivated": [
+              "keep"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "cooldown one blocks for one full turn and restarts cleanly",
+        "entries": {
+          "cd1": {
+            "key": [
+              "ping"
+            ],
+            "content": "cd1",
+            "cooldown": 1
+          }
+        },
+        "steps": [
+          {
+            "turn": 1,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": [
+              "cd1"
+            ]
+          },
+          {
+            "turn": 2,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": []
+          },
+          {
+            "turn": 3,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": [
+              "cd1"
+            ]
+          },
+          {
+            "turn": 4,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": []
+          }
+        ]
+      },
+      {
+        "name": "sticky does not self extend and transitions to protected cooldown",
+        "entries": {
+          "sc": {
+            "key": [
+              "spark"
+            ],
+            "content": "sc",
+            "sticky": 2,
+            "cooldown": 2
+          }
+        },
+        "steps": [
+          {
+            "turn": 1,
+            "chat": [
+              "spark"
+            ],
+            "expectedActivated": [
+              "sc"
+            ]
+          },
+          {
+            "turn": 2,
+            "chat": [
+              "none"
+            ],
+            "expectedActivated": [
+              "sc"
+            ]
+          },
+          {
+            "turn": 3,
+            "chat": [
+              "none"
+            ],
+            "expectedActivated": [
+              "sc"
+            ],
+            "expectedStickyUntil": {
+              "parity:sc": 3
+            }
+          },
+          {
+            "turn": 4,
+            "chat": [
+              "spark"
+            ],
+            "expectedActivated": [],
+            "expectedCooldownProtected": {
+              "parity:sc": true
+            }
+          },
+          {
+            "turn": 4,
+            "chat": [
+              "spark"
+            ],
+            "expectedActivated": [],
+            "regenerate": true
+          }
+        ],
+        "rollback": {
+          "targetTurn": 1,
+          "inclusive": false,
+          "expectCooldownAbsent": [
+            "parity:sc"
+          ]
+        }
+      },
+      {
+        "name": "initial delay blocks until chat message count reaches delay",
+        "entries": {
+          "del": {
+            "key": [
+              "go"
+            ],
+            "content": "del",
+            "delay": 3
+          }
+        },
+        "steps": [
+          {
+            "turn": 2,
+            "chat": [
+              "go"
+            ],
+            "chatMessageCount": 2,
+            "expectedActivated": []
+          },
+          {
+            "turn": 3,
+            "chat": [
+              "go"
+            ],
+            "chatMessageCount": 3,
+            "expectedActivated": [
+              "del"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "delay unfreezes after configured turns",
+        "entries": {
+          "d": {
+            "key": [
+              "ping"
+            ],
+            "content": "delayed",
+            "delay": 2
+          }
+        },
+        "steps": [
+          {
+            "turn": 1,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": [
+              "d"
+            ]
+          },
+          {
+            "turn": 2,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": []
+          },
+          {
+            "turn": 4,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": [
+              "d"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "dry run does not mutate timed state",
+        "entries": {
+          "cd1": {
+            "key": [
+              "ping"
+            ],
+            "content": "cd1",
+            "cooldown": 1
+          }
+        },
+        "settings": {
+          "isDryRun": true
+        },
+        "steps": [
+          {
+            "turn": 1,
+            "chat": [
+              "ping"
+            ],
+            "expectedActivated": [
+              "cd1"
+            ],
+            "expectedEmptyTimedState": true
+          }
+        ]
+      }
+    ]
+  },
+  "regex": [
+    {
+      "name": "markdownOnly applies in markdown mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        }
+      ],
+      "mode": "markdown",
+      "expected": "dog"
+    },
+    {
+      "name": "markdownOnly skipped in prompt mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        }
+      ],
+      "mode": "prompt",
+      "expected": "cat"
+    },
+    {
+      "name": "markdownOnly skipped in plain mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        }
+      ],
+      "mode": "plain",
+      "expected": "cat"
+    },
+    {
+      "name": "promptOnly applies in prompt mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ],
+          "promptOnly": true
+        }
+      ],
+      "mode": "prompt",
+      "expected": "dog"
+    },
+    {
+      "name": "promptOnly skipped in markdown mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ],
+          "promptOnly": true
+        }
+      ],
+      "mode": "markdown",
+      "expected": "cat"
+    },
+    {
+      "name": "plain script applies only when neither markdown nor prompt",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "dog"
+    },
+    {
+      "name": "plain script skipped in markdown mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "markdown",
+      "expected": "cat"
+    },
+    {
+      "name": "plain script skipped in prompt mode",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "prompt",
+      "expected": "cat"
+    },
+    {
+      "name": "depth below minDepth skipped",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "minDepth": 2,
+          "maxDepth": 3
+        }
+      ],
+      "mode": "plain",
+      "depth": 1,
+      "expected": "x"
+    },
+    {
+      "name": "depth at minDepth applied",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "minDepth": 2,
+          "maxDepth": 3
+        }
+      ],
+      "mode": "plain",
+      "depth": 2,
+      "expected": "y"
+    },
+    {
+      "name": "depth at maxDepth applied",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "minDepth": 2,
+          "maxDepth": 3
+        }
+      ],
+      "mode": "plain",
+      "depth": 3,
+      "expected": "y"
+    },
+    {
+      "name": "depth above maxDepth skipped",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "minDepth": 2,
+          "maxDepth": 3
+        }
+      ],
+      "mode": "plain",
+      "depth": 4,
+      "expected": "x"
+    },
+    {
+      "name": "minus one depth bounds are unbounded",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "minDepth": -1,
+          "maxDepth": -1
+        }
+      ],
+      "mode": "plain",
+      "depth": 0,
+      "expected": "y"
+    },
+    {
+      "name": "runOnEdit false skipped on edit",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "runOnEdit": false
+        }
+      ],
+      "mode": "plain",
+      "isEdit": true,
+      "expected": "x"
+    },
+    {
+      "name": "runOnEdit true applied on edit",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "runOnEdit": true
+        }
+      ],
+      "mode": "plain",
+      "isEdit": true,
+      "expected": "y"
+    },
+    {
+      "name": "placement mismatch skipped",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            1
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "x"
+    },
+    {
+      "name": "disabled script skipped",
+      "input": "x",
+      "scripts": [
+        {
+          "findRegex": "/x/g",
+          "replaceString": "y",
+          "placement": [
+            2
+          ],
+          "disabled": true
+        }
+      ],
+      "mode": "plain",
+      "expected": "x"
+    },
+    {
+      "name": "match macro and named group and numbered group",
+      "input": "Cat cat",
+      "scripts": [
+        {
+          "findRegex": "/(?<word>cat)/gi",
+          "replaceString": "{{match}}:$<word>:$1",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "Cat:Cat:Cat cat:cat:cat"
+    },
+    {
+      "name": "non global replaces first match only",
+      "input": "cat cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/",
+          "replaceString": "dog",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "dog cat"
+    },
+    {
+      "name": "missing optional group becomes empty",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/(cat)(dog)?/g",
+          "replaceString": "X$2Y",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "XY"
+    },
+    {
+      "name": "trim strings filter captured group",
+      "input": "[secret]hi[/secret]",
+      "scripts": [
+        {
+          "findRegex": "/(?<v>\\[secret\\].*?\\[\\/secret\\])/g",
+          "replaceString": "$<v>",
+          "trimStrings": [
+            "[secret]",
+            "[/secret]"
+          ],
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "hi"
+    },
+    {
+      "name": "escaped macro substitution sanitizes regex chars",
+      "input": "123a.b-middle-x+y",
+      "scripts": [
+        {
+          "findRegex": "/^\\d+{{user}}-(.*?)-{{char}}$/",
+          "replaceString": "matched",
+          "placement": [
+            2
+          ],
+          "substituteRegex": 2
+        }
+      ],
+      "mode": "plain",
+      "macros": {
+        "{{user}}": "a.b",
+        "{{char}}": "x+y"
+      },
+      "expected": "matched"
+    },
+    {
+      "name": "raw macro substitution expands pattern",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/^{{char}}$/",
+          "replaceString": "yes",
+          "placement": [
+            2
+          ],
+          "substituteRegex": 1
+        }
+      ],
+      "mode": "plain",
+      "macros": {
+        "{{char}}": "c.t"
+      },
+      "expected": "yes"
+    },
+    {
+      "name": "no macro substitution keeps literal token",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/^{{char}}$/",
+          "replaceString": "yes",
+          "placement": [
+            2
+          ],
+          "substituteRegex": 0
+        }
+      ],
+      "mode": "plain",
+      "macros": {
+        "{{char}}": "c.t"
+      },
+      "expected": "cat"
+    },
+    {
+      "name": "macro substitution in replacement string",
+      "input": "cat",
+      "scripts": [
+        {
+          "findRegex": "/cat/g",
+          "replaceString": "{{char}}",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "macros": {
+        "{{char}}": "Hero"
+      },
+      "expected": "Hero"
+    },
+    {
+      "name": "dotall flag matches newline",
+      "input": "a\nb",
+      "scripts": [
+        {
+          "findRegex": "/a.b/s",
+          "replaceString": "X",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "X"
+    },
+    {
+      "name": "multiline flag anchors per line",
+      "input": "a\nb",
+      "scripts": [
+        {
+          "findRegex": "/^b/m",
+          "replaceString": "X",
+          "placement": [
+            2
+          ]
+        }
+      ],
+      "mode": "plain",
+      "expected": "a\nX"
+    },
+    {
+      "name": "multiple scripts execute in order",
+      "input": "alpha",
+      "scripts": [
+        {
+          "findRegex": "/alpha/g",
+          "replaceString": "beta",
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        },
+        {
+          "findRegex": "/beta/g",
+          "replaceString": "gamma",
+          "placement": [
+            2
+          ],
+          "markdownOnly": true
+        }
+      ],
+      "mode": "markdown",
+      "expected": "gamma"
+    }
+  ],
+  "reasoning": [
+    {
+      "name": "deepseek strict complete block",
+      "operation": "parse",
+      "text": "<think>plan A\nplan B</think>\nFinal answer",
+      "strict": true,
+      "expectedReasoning": "plan A\nplan B",
+      "expectedContent": "Final answer",
+      "expectedMatched": true
+    },
+    {
+      "name": "claude thinking template",
+      "operation": "parse",
+      "template": {
+        "prefix": "<thinking>",
+        "suffix": "</thinking>"
+      },
+      "text": "<thinking>cog</thinking>body",
+      "strict": true,
+      "expectedReasoning": "cog",
+      "expectedContent": "body",
+      "expectedMatched": true
+    },
+    {
+      "name": "gemini thought template",
+      "operation": "parse",
+      "template": {
+        "prefix": "<thought>",
+        "suffix": "</thought>"
+      },
+      "text": "<thought>gem</thought>answer",
+      "strict": true,
+      "expectedReasoning": "gem",
+      "expectedContent": "answer",
+      "expectedMatched": true
+    },
+    {
+      "name": "bracketed template",
+      "operation": "parse",
+      "template": {
+        "prefix": "[think]",
+        "suffix": "[/think]"
+      },
+      "text": "[think]brk[/think]out",
+      "strict": true,
+      "expectedReasoning": "brk",
+      "expectedContent": "out",
+      "expectedMatched": true
+    },
+    {
+      "name": "strict mode rejects non leading reasoning",
+      "operation": "parse",
+      "text": "preface <think>x</think>body",
+      "strict": true,
+      "expectedReasoning": "",
+      "expectedContent": "preface <think>x</think>body",
+      "expectedMatched": false
+    },
+    {
+      "name": "non strict mode parses inline reasoning",
+      "operation": "parse",
+      "text": "preface <think>x</think>body",
+      "strict": false,
+      "expectedReasoning": "x",
+      "expectedContent": "preface body",
+      "expectedMatched": true
+    },
+    {
+      "name": "open streaming reasoning block",
+      "operation": "parseStreaming",
+      "text": "<think>still think",
+      "strict": false,
+      "expectedReasoning": "still think",
+      "expectedContent": "",
+      "expectedMatched": true,
+      "expectedOpen": true
+    },
+    {
+      "name": "completed streaming block",
+      "operation": "parseStreaming",
+      "text": "<think>r</think>answer",
+      "strict": true,
+      "expectedReasoning": "r",
+      "expectedContent": "answer",
+      "expectedMatched": true,
+      "expectedOpen": false
+    },
+    {
+      "name": "strip for prompt removes hidden block",
+      "operation": "stripForPrompt",
+      "text": "<think>secret</think>visible",
+      "addToPrompts": false,
+      "expectedContent": "visible"
+    },
+    {
+      "name": "strip for prompt keeps block when addToPrompts",
+      "operation": "stripForPrompt",
+      "text": "<think>secret</think>visible",
+      "addToPrompts": true,
+      "expectedContent": "<think>secret</think>visible"
+    },
+    {
+      "name": "strip auto falls back to claude template",
+      "operation": "stripForPromptAuto",
+      "text": "<thinking>hidden</thinking>visible",
+      "autoParse": true,
+      "stripReasoning": true,
+      "addToPrompts": false,
+      "expectedContent": "visible"
+    },
+    {
+      "name": "strip auto disabled preserves text",
+      "operation": "stripForPromptAuto",
+      "text": "<thinking>hidden</thinking>visible",
+      "autoParse": true,
+      "stripReasoning": false,
+      "addToPrompts": false,
+      "expectedContent": "<thinking>hidden</thinking>visible"
+    },
+    {
+      "name": "parse auto custom template fallback",
+      "operation": "parseAuto",
+      "template": {
+        "prefix": "<think>",
+        "suffix": "</think>"
+      },
+      "customTemplates": [
+        {
+          "name": "Mine",
+          "prefix": "(((",
+          "suffix": ")))",
+          "separator": ""
+        }
+      ],
+      "text": "(((x)))y",
+      "autoParse": true,
+      "strict": true,
+      "expectedReasoning": "x",
+      "expectedContent": "y",
+      "expectedMatched": true
+    },
+    {
+      "name": "parse auto disabled misses claude template",
+      "operation": "parseAuto",
+      "template": {
+        "prefix": "<think>",
+        "suffix": "</think>"
+      },
+      "text": "<thinking>r</thinking>c",
+      "autoParse": false,
+      "strict": true,
+      "expectedReasoning": "",
+      "expectedContent": "<thinking>r</thinking>c",
+      "expectedMatched": false
+    },
+    {
+      "name": "format wraps reasoning with template separator",
+      "operation": "format",
+      "template": {
+        "prefix": "<think>",
+        "suffix": "</think>",
+        "separator": "\n"
+      },
+      "reasoning": "why",
+      "content": "answer",
+      "expectedReasoning": "",
+      "expectedContent": "answer",
+      "expected": "<think>why</think>\nanswer"
+    },
+    {
+      "name": "whitespace only reasoning returns empty reasoning",
+      "operation": "parse",
+      "text": "<think>    </think>\nbody",
+      "strict": true,
+      "expectedReasoning": "",
+      "expectedContent": "body",
+      "expectedMatched": true
+    }
+  ],
+  "stscript": [
+    {
+      "name": "pipe chaining upper",
+      "script": "/pass hello | /upper",
+      "expected": "HELLO"
+    },
+    {
+      "name": "let shadowing in pipeline",
+      "script": "/let repeated first | /let repeated second | /var repeated",
+      "expected": "second"
+    },
+    {
+      "name": "closure lexical scope",
+      "script": "/let x outer | /times 1 {: /let x inner | /var x :} | /var x",
+      "expected": "outer"
+    },
+    {
+      "name": "if true closure",
+      "script": "/if true {: /pass yes :}",
+      "expected": "yes"
+    },
+    {
+      "name": "if false else closure",
+      "script": "/if false {: /pass yes :} {: /pass no :}",
+      "expected": "no"
+    },
+    {
+      "name": "times break value",
+      "script": "/times 5 {: /break done :}",
+      "expected": "done"
+    },
+    {
+      "name": "times return propagates",
+      "script": "/times 2 {: /return returned :} | /pass after",
+      "expected": "returned"
+    },
+    {
+      "name": "while break value",
+      "script": "/while true {: /break done :}",
+      "expected": "done"
+    },
+    {
+      "name": "len",
+      "script": "/len hello",
+      "expected": "5"
+    },
+    {
+      "name": "trim quoted whitespace",
+      "script": "/trim \"  padded  \"",
+      "expected": "padded"
+    },
+    {
+      "name": "lower and upper",
+      "script": "/pass Hello World | /lower",
+      "expected": "hello world"
+    },
+    {
+      "name": "replace literal",
+      "script": "/replace \"foo bar foo\" foo baz",
+      "expected": "baz bar baz"
+    },
+    {
+      "name": "split comma",
+      "script": "/split \"a,b,c\" ,",
+      "expected": "a\nb\nc"
+    },
+    {
+      "name": "join dash",
+      "script": "/join - a b c",
+      "expected": "a-b-c"
+    },
+    {
+      "name": "math round",
+      "script": "/round 3.6",
+      "expected": "4"
+    },
+    {
+      "name": "math abs quoted negative",
+      "script": "/abs \"-2.5\"",
+      "expected": "2.5"
+    },
+    {
+      "name": "logic not",
+      "script": "/not true",
+      "expected": "false"
+    },
+    {
+      "name": "logic and truthy mixed",
+      "script": "/and true 1",
+      "expected": "true"
+    },
+    {
+      "name": "logic and false",
+      "script": "/and true false",
+      "expected": "false"
+    },
+    {
+      "name": "logic or false zero",
+      "script": "/or false 0",
+      "expected": "false"
+    },
+    {
+      "name": "logic xor one true",
+      "script": "/xor true false",
+      "expected": "true"
+    },
+    {
+      "name": "logic xor two true",
+      "script": "/xor true 1",
+      "expected": "false"
+    },
+    {
+      "name": "trimstart sentence boundary",
+      "script": "/trimstart First part. Second part.",
+      "expected": "Second part."
+    },
+    {
+      "name": "trimend sentence boundary",
+      "script": "/trimend First part. Second unfinished",
+      "expected": "First part."
+    },
+    {
+      "name": "fuzzy first match",
+      "script": "/fuzzy list=[\"down\",\"left\",\"up\",\"right\"] \"he looks up\"",
+      "expected": "up"
+    },
+    {
+      "name": "fuzzy best mode threshold",
+      "script": "/fuzzy list=[\"left\",\"right\"] threshold=0.5 mode=best \"rigth\"",
+      "expected": "right"
+    },
+    {
+      "name": "fuzzy below threshold empty",
+      "script": "/fuzzy list=[\"abc\"] threshold=0 \"zzz\"",
+      "expected": ""
+    },
+    {
+      "name": "trimtokens zero limit",
+      "script": "/pass one two three | /trimtokens limit=0 direction=end",
+      "expected": ""
+    },
+    {
+      "name": "trimtokens high limit passthrough",
+      "script": "/trimtokens limit=100 direction=start short text",
+      "expected": "short text"
+    },
+    {
+      "name": "trimtokens piped passthrough",
+      "script": "/pass one two three | /trimtokens limit=1000 direction=start",
+      "expected": "one two three"
+    },
+    {
+      "name": "prompt post processing default mode",
+      "script": "/prompt-post-processing",
+      "expected": "none"
+    },
+    {
+      "name": "prompt post processing none text",
+      "script": "/prompt-post-processing none hello world",
+      "expected": "hello world"
+    },
+    {
+      "name": "prompt post processing single piped",
+      "script": "/pass hello | /prompt-post-processing single",
+      "expected": "hello"
+    },
+    {
+      "name": "ejs inline evaluation",
+      "script": "/ejs Hello <%= 1 + 2 %>",
+      "expected": "Hello 3"
+    },
+    {
+      "name": "array wrap",
+      "script": "/array-wrap a b",
+      "expected": "[\"a\",\"b\"]"
+    },
+    {
+      "name": "question mark command lookup",
+      "script": "/? upper",
+      "expected": "/upper"
+    },
+    {
+      "name": "question mark command missing",
+      "script": "/? nope",
+      "expected": ""
+    }
+  ],
+  "groupChat": [
+    {
+      "name": "LIST activates all enabled and excludes muted",
+      "strategy": "LIST",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        },
+        {
+          "id": "c",
+          "name": "Cara",
+          "talkativeness": 0
+        }
+      ],
+      "disabledMemberIds": [
+        "b"
+      ],
+      "expected": [
+        "a",
+        "c"
+      ]
+    },
+    {
+      "name": "MANUAL user input activates no one",
+      "strategy": "MANUAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        }
+      ],
+      "autoMode": false,
+      "expected": []
+    },
+    {
+      "name": "MANUAL auto mode picks single enabled member",
+      "strategy": "MANUAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        },
+        {
+          "id": "c",
+          "name": "Cara",
+          "talkativeness": 0
+        }
+      ],
+      "disabledMemberIds": [
+        "b",
+        "c"
+      ],
+      "autoMode": true,
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "POOLED single member deterministic",
+      "strategy": "POOLED",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        }
+      ],
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "NATURAL mention wins with zero talkativeness",
+      "strategy": "NATURAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        },
+        {
+          "id": "c",
+          "name": "Cara",
+          "talkativeness": 0
+        }
+      ],
+      "defaultTalkativeness": 0,
+      "input": "Alice please",
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "NATURAL multiple mentions in order",
+      "strategy": "NATURAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        },
+        {
+          "id": "c",
+          "name": "Cara",
+          "talkativeness": 0
+        }
+      ],
+      "defaultTalkativeness": 0,
+      "input": "Alice and Cara",
+      "expected": [
+        "a",
+        "c"
+      ]
+    },
+    {
+      "name": "NATURAL previous speaker excluded unless self responses",
+      "strategy": "NATURAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 1
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 1
+        }
+      ],
+      "messages": [
+        {
+          "memberId": "a",
+          "text": "hello"
+        }
+      ],
+      "defaultTalkativeness": 0,
+      "input": "",
+      "allowSelfResponses": false,
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "name": "NATURAL self responses allowed includes previous speaker",
+      "strategy": "NATURAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 1
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 1
+        }
+      ],
+      "messages": [
+        {
+          "memberId": "a",
+          "text": "hello"
+        }
+      ],
+      "defaultTalkativeness": 0,
+      "input": "",
+      "allowSelfResponses": true,
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "NATURAL previous speaker eligible after user message",
+      "strategy": "NATURAL",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "talkativeness": 0
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "talkativeness": 0
+        },
+        {
+          "id": "c",
+          "name": "Cara",
+          "talkativeness": 0
+        }
+      ],
+      "messages": [
+        {
+          "memberId": "a",
+          "text": "hello"
+        },
+        {
+          "isUser": true,
+          "text": "Alice, please continue"
+        }
+      ],
+      "defaultTalkativeness": 0,
+      "input": "Alice, please continue",
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "all members disabled returns empty",
+      "strategy": "LIST",
+      "members": [
+        {
+          "id": "a",
+          "name": "Alice",
+          "enabled": false
+        },
+        {
+          "id": "b",
+          "name": "Bob",
+          "enabled": false
+        }
+      ],
+      "expected": []
+    }
+  ],
+  "ejs": {
+    "templateVectors": [
+      {
+        "name": "basic tags comment and print",
+        "template": "<%# comment ignored %><% const tag = '<status>OK</status>'; %><%= tag %>|<%- tag %>|<% print('A', null, undefined, 'B'); %>",
+        "expected": "<status>OK</status>|<status>OK</status>|AB"
+      },
+      {
+        "name": "getvar setvar incvar insvar",
+        "template": "<% const old = setvar(\"gold\", 80, { results: \"old\" }); const after = incvar(\"gold\", 5); setvar(\"bag\", [\"剑\"], \"local\"); insvar(\"bag\", \"盾\", undefined, \"local\"); %>gold=<%= getvar(\"gold\") %> old=<%= old %> bag=<%= getvar(\"bag\").join(\",\") %>",
+        "initialVarsJson": "{\"gold\":50}",
+        "expected": "gold=85 old=50 bag=剑,盾"
+      },
+      {
+        "name": "nested variable path access",
+        "template": "<%= getvar(\"角色.好感度\") %>|<%= getvar(\"角色.装备\").join(\"/\") %>",
+        "initialVarsJson": "{\"角色\":{\"好感度\":65,\"装备\":[\"a\",\"b\"]}}",
+        "expected": "65|a/b"
+      },
+      {
+        "name": "getwi getchr getchat getpreset getqr model",
+        "template": "<% const wi = await getwi(\"world1\", \"魔法系统\"); const matched = matchChat(/学习魔法/, { start: -2, role: \"user\" }); const preset = await getpreset(\"文风规则\"); const qr = await getqr(\"常用\", \"状态栏\"); const chr = await getchr(\"露娜\", \"<%- name %>:<%- personality %>\"); %>WI=<%= wi %>|MATCH=<%= matched %>|CHAT0=<%= getchat(0, \"user\") %>|PRESET=<%= preset %>|QR=<%= qr %>|CHR=<%= chr %>|MODEL=<%= model %>",
+        "localVarsJson": "{\"max_mp\":250}",
+        "host": {
+          "userName": "旅行者",
+          "charName": "露娜",
+          "generatingModel": "claude-3-7-sonnet",
+          "messages": [
+            {
+              "index": 0,
+              "role": "user",
+              "content": "你好，我想学习魔法"
+            },
+            {
+              "index": 1,
+              "role": "assistant",
+              "content": "欢迎来到高塔！"
+            }
+          ],
+          "characters": [
+            {
+              "name": "露娜",
+              "description": "银发占星师",
+              "personality": "冷静温柔"
+            }
+          ],
+          "presetPrompts": [
+            {
+              "identifier": "style",
+              "name": "文风规则",
+              "content": "使用细腻的文学描写。"
+            }
+          ],
+          "quickReplySets": [
+            {
+              "name": "常用",
+              "items": [
+                {
+                  "label": "状态栏",
+                  "message": "当前模型: <%= getModel() %>"
+                }
+              ]
+            }
+          ]
+        },
+        "worldInfoBooks": {
+          "world1": [
+            {
+              "uid": "10",
+              "comment": "魔法系统",
+              "key": [
+                "魔法"
+              ],
+              "content": "魔力上限: <%= getvar('max_mp', { defaults: 100 }) %> (来自 {{char}})",
+              "source": "world1"
+            }
+          ]
+        },
+        "macroMap": {
+          "{{char}}": "露娜"
+        },
+        "expected": "WI=魔力上限: 250 (来自 露娜)|MATCH=true|CHAT0=你好，我想学习魔法|PRESET=使用细腻的文学描写。|QR=当前模型: claude-3-7-sonnet|CHR=露娜:冷静温柔|MODEL=claude-3-7-sonnet"
+      },
+      {
+        "name": "lenient parseJSON and jsonPatch",
+        "template": "<% const state = parseJSON(`{ name: 'Alice', hp: 100, tags: ['a',], }`); const next = jsonPatch(state, `[{ op: 'replace', path: '/hp', value: 85 }, { op: 'add', path: '/tags/-', value: 'b' }]`); %>name=<%= next.name %> hp=<%= next.hp %> tags=<%= next.tags.join(\",\") %>",
+        "expected": "name=Alice hp=85 tags=a,b"
+      },
+      {
+        "name": "patchVariables updates local variable via json patch",
+        "template": "<% patchVariables(\"state\", `[{ op: 'replace', path: '/hp', value: 75 }, { op: 'add', path: '/buffs/-', value: 'haste' }]`, { scope: 'local' }); const st = getLocalVar('state'); %>HP=<%= st.hp %> Buffs=<%= st.buffs.join(',') %>",
+        "localVarsJson": "{\"state\":{\"hp\":100,\"buffs\":[\"shield\"]}}",
+        "expected": "HP=75 Buffs=shield,haste"
+      },
+      {
+        "name": "whitespace slurping underscore and dash closers",
+        "template": "Line1\n   <%_ const x = 1; _%>   \nLine2\n<% const y = 2; -%>\nLine3",
+        "expected": "Line1\nLine2\nLine3"
+      },
+      {
+        "name": "chinese identifiers control flow and template strings",
+        "template": "<% const 好感度 = 65; const relation = 好感度 >= 80 ? \"恋人\" : (好感度 >= 50 ? \"信赖\" : \"陌生\"); const items = [\"银色怀表\", \"风衣\"]; %><status>关系=<%= relation %> 物品=<%= items.map((x, i) => `${i + 1}.${x}`).join(\" / \") %></status>",
+        "expected": "<status>关系=信赖 物品=1.银色怀表 / 2.风衣</status>"
+      }
+    ],
+    "initialVariablesVectors": [
+      {
+        "name": "json initial variables with decorator",
+        "entries": [
+          {
+            "uid": "1",
+            "comment": "基础变量",
+            "content": "@@initial_variables\n{\n  \"affection\": 20,\n  \"location\": \"学院广场\",\n  \"flags\": { \"met\": true }\n}",
+            "disabled": false
+          }
+        ],
+        "checks": {
+          "affection": "20",
+          "location": "学院广场",
+          "flags.met": "true"
+        }
+      },
+      {
+        "name": "yaml initial variables with comment marker and ejs",
+        "entries": [
+          {
+            "uid": "2",
+            "comment": "[InitialVariables] YAML 扩展",
+            "content": "affection: <%= 20 + 15 %>\ninventory:\n  - 校徽\n  - 笔记本",
+            "disabled": false
+          }
+        ],
+        "checks": {
+          "affection": "35",
+          "inventory": "校徽,笔记本"
+        }
+      },
+      {
+        "name": "disabled initial variables ignored",
+        "entries": [
+          {
+            "uid": "3",
+            "comment": "[InitialVariables] Disabled",
+            "content": "{\"affection\":999}",
+            "disabled": true
+          }
+        ],
+        "checks": {
+          "affection": null
+        }
+      }
+    ],
+    "jsonPatchVectors": [
+      {
+        "name": "parse lenient fenced commented single quoted trailing comma",
+        "input": "```json\n{\n // line comment\n name: 'Alice',\n /* block */\n active: True,\n empty: None,\n tags: ['mage', 'healer',],\n meta: { score: 99, },\n}\n```",
+        "expected": {
+          "name": "Alice",
+          "active": true,
+          "empty": null,
+          "tags": [
+            "mage",
+            "healer"
+          ],
+          "metaScore": 99
+        }
+      },
+      {
+        "name": "rfc6902 all ops pointer escapes and append",
+        "document": "{\"name\":\"Alice\",\"hp\":100,\"items\":[\"potion\"],\"meta\":{\"a/b\":1,\"c~d\":2,\"old\":\"val\"}}",
+        "patch": "[{\"op\":\"test\",\"path\":\"/name\",\"value\":\"Alice\"},{\"op\":\"replace\",\"path\":\"/hp\",\"value\":85},{\"op\":\"add\",\"path\":\"/items/-\",\"value\":\"sword\"},{\"op\":\"add\",\"path\":\"/items/0\",\"value\":\"shield\"},{\"op\":\"replace\",\"path\":\"/meta/a~1b\",\"value\":42},{\"op\":\"copy\",\"from\":\"/meta/c~0d\",\"path\":\"/copiedTilde\"},{\"op\":\"move\",\"from\":\"/meta/old\",\"path\":\"/movedKey\"},{\"op\":\"remove\",\"path\":\"/name\"}]",
+        "expected": {
+          "name": null,
+          "hp": 85,
+          "items": [
+            "shield",
+            "potion",
+            "sword"
+          ],
+          "aSlashB": 42,
+          "old": null,
+          "copiedTilde": 2,
+          "movedKey": "val"
+        }
+      },
+      {
+        "name": "rfc6902 failed test leaves doc unchanged",
+        "document": "{\"hp\":100}",
+        "patch": "[{\"op\":\"replace\",\"path\":\"/hp\",\"value\":10},{\"op\":\"test\",\"path\":\"/hp\",\"value\":999}]",
+        "expected": {
+          "hp": 100
+        }
+      }
+    ]
+  },
+  "knownGaps": [
+    {
+      "id": "macro-var-dash-identifier",
+      "area": "Macro 2.0 variable shorthand lexer",
+      "upstreamInput": "{{.myvar--5}}",
+      "upstreamExpected": "",
+      "observedStmini": "{{.myvar--5}}",
+      "note": "Upstream MacroLexer treats dashes/digits as part of the variable identifier (myvar--5), resolving to an undefined variable (empty string). STmini scanVarIdentifierPath stops before trailing hyphens so the macro is left raw when trailing content follows --. Documented as BUG_FOUND by Batch 6 Worker 3; production source is test-only scope."
+    },
+    {
+      "id": "stscript-math-empty-pipe-operand",
+      "area": "STscript math commands",
+      "upstreamInput": "/sub 7 2; /mul 3 4; /div 10 2; /mod 7 3; /pow 2 3; /max 1 9 3; /min 1 9 3",
+      "upstreamExpected": "5; 12; 5; 1; 8; 9; 1",
+      "observedStmini": "-9; 0; 0; 0; 0; 0; 0",
+      "note": "StscriptExecutor math() prepends the initial empty pipe string as an extra 0 operand whenever input != null (scope.pipe starts as empty string, not null). Upstream variables.js math callbacks consume unnamedArguments only. Reported as BUG_FOUND by Batch 6 Worker 3; no production source modified."
+    },
+    {
+      "id": "regex-match-macro-skips-trimstrings",
+      "area": "Regex replacement {{match}} + trimStrings",
+      "upstreamInput": "/\\[secret\\](.*?)\\[\\/secret\\]/g replaceString={{match}} trimStrings=[\"[secret]\",\"[/secret]\"] input=\"[secret]hi[/secret]\"",
+      "upstreamExpected": "hi",
+      "observedStmini": "[secret]hi[/secret]",
+      "note": "Upstream engine.js rewrites {{match}} to $0 before group expansion, so trimStrings filters the full match too. STmini RegexEngine.kt:111-112 returns match.value directly for the {{match}} token without filtered(). Reported as BUG_FOUND by Batch 6 Worker 3; no production source modified."
+    }
+  ]
+}
