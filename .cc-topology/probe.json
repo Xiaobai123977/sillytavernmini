@@ -363,6 +363,18 @@
     "app-baibai-tools-editor-widgets": {
       "status": "probed",
       "note": "Batch 10 (P3-03): EditorToolboxHost/Controller + group headers, reorder controls, group assign dialog, snapshot backup/rollback (auto pre-rollback snapshot) integrated into PresetEditorScreen & RegexEditorScreen; verified via :app:testDebugUnitTest + :app:compileDebugKotlin."
+    },
+    "core-model-wi-recommender-models": {
+      "status": "probed",
+      "note": "Batch 11A (P3-04): WorldInfoRecommenderModels (WiRecommendAction/WiEntryDraft/WiEntryDiffField/WiRecommendationCard/WiRecommendRequest/WiRevisionTurn/WiRevisionSession/WiApplyResult) pure JVM verified via :core-model:test."
+    },
+    "core-engine-text-wi-recommender-service": {
+      "status": "probed",
+      "note": "Batch 11A (P3-04): WorldInfoRecommenderService lenient JSON, bounded prompt, ADD/UPDATE diff, reviseCard and lossless object/array merge verified via Batch11WorldInfoRecommenderTest 9/9."
+    },
+    "app-feature-manage-wi-recommender-dialog": {
+      "status": "probed",
+      "note": "Batch 11A (P3-04): WorldInfoRecommenderHost + WorldInfoRecommenderDialog + WorldbookEditorScreen AI 推荐条目 integration verified via :app:compileDebugKotlin and :app:testDebugUnitTest."
     }
   },
   "checks": [
@@ -850,7 +862,34 @@
       "name": "batch10-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 10 (P3-01 + P3-02 + P3-03) coordinator final verification after merging all 3 parallel workers and wiring RecallCoordinator dynamic config providers + expanded rerank pool, StminiAppContainer persistent memory_advanced_config / OkHttpRerankClient / HeuristicMemoryQueryRewriter / ImageGen memorySummaryProvider / JvmEditorToolboxStore / BaiBaiPenService, MemoryCenterSection save+secret persistence, and ChatScreen BaiBaiImageDialogsHost + BaiBaiPenDialog + edit-time anchor relocation + FloorInlineSummaryBar: 929/929 unit tests passed (core-model 31, core-storage 128, core-llm 102, core-engine 422, core-runtime 103, app 143), :app:assembleDebug passed (20.45 MB, 0 new deps, core-model/core-runtime 0 Android/File/Path), topology coverage 295/295 (0 gaps)."
+    },
+    {
+      "name": "batch11-core-model-test",
+      "status": "passed",
+      "note": "./gradlew.bat :core-model:test --no-daemon -> BUILD SUCCESSFUL. Models contain 0 Android and 0 File/Path imports."
+    },
+    {
+      "name": "batch11-worldinfo-recommender-and-icu-regex",
+      "status": "passed",
+      "note": "./gradlew.bat :core-engine:test --tests com.stmini.core.engine.worldinfo.Batch11WorldInfoRecommenderTest --tests com.stmini.core.engine.worldinfo.Batch7WorldInfoTracerAndSearchReplaceTest --tests com.stmini.core.engine.regex.AndroidIcuRegexGuardTest --no-daemon -> BUILD SUCCESSFUL (0 failures). AndroidIcuRegexGuardTest 3/3 pass."
+    },
+    {
+      "name": "batch11-app-test-and-compile",
+      "status": "passed",
+      "note": "./gradlew.bat :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon -> BUILD SUCCESSFUL."
+    },
+    {
+      "name": "batch11-topology-coverage",
+      "status": "passed",
+      "note": "worker topology --mode coverage: total_files=298, owned_files=298, unowned_files=0, gaps=0."
     }
   ],
-  "passes": {}
+  "passes": {
+    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt::parsesAllThreeCommunityFixturesWithoutDroppingEntries": {
+      "note": "Pre-existing isolated-checkout environment limitation: docs_archive/test_cards directory is absent (Test-Path docs_archive = False), so generateSequence(Path.of(\"\")).first { Files.exists(it.resolve(\"docs_archive/test_cards\")) } throws NoSuchElementException at WorldInfoEngineTest.kt:295. WorldInfoEngineTest.kt and docs_archive are untouched by Worker 11A; scoped Batch11 + ICU guard tests all pass."
+    },
+    "core-engine/src/test/kotlin/com/stmini/core/engine/worldinfo/WorldInfoEngineTest.kt::mvuExtensionsOverridePositionAndNumericRoleUsesPromptRoleNames": {
+      "note": "Pre-existing isolated-checkout environment limitation: docs_archive/test_cards directory is absent, causing first { Files.exists(.../docs_archive/test_cards) } to throw NoSuchElementException at WorldInfoEngineTest.kt:301. Unrelated to Batch 11A changes; WorldInfoEngineTest.kt unmodified."
+    }
+  }
 }
