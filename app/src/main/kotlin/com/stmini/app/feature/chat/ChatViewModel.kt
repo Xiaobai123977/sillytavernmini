@@ -2,6 +2,15 @@ package com.stmini.app.feature.chat
 
 import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.webview.WebViewRenderRequest
+import com.stmini.core.engine.autocomplete.ChatAutocompleteEngine
+import com.stmini.core.engine.autocomplete.ChatAutocompleteMacro
+import com.stmini.core.engine.autocomplete.ChatAutocompleteCommand
+import com.stmini.core.engine.autocomplete.ChatAutocompleteSuggestion
+import com.stmini.core.engine.chat.ChatBookmark
+import com.stmini.core.engine.chat.ChatProductivityHelpers
+import com.stmini.core.engine.macro.MacroRegistry
+import com.stmini.core.engine.stscript.StscriptCommandNames
+import com.stmini.core.engine.stscript.StscriptCommandRegistry
 import com.stmini.core.engine.stscript.StscriptButtonLabel
 import com.stmini.core.runtime.tavernhelper.TavernAudioState
 import com.stmini.core.runtime.xiaobaix.tasks.DetectedMessageTemplate
@@ -26,6 +35,16 @@ import com.stmini.core.engine.stscript.StscriptUiHost
 import com.stmini.core.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -68,6 +87,9 @@ sealed interface StscriptUiPrompt {
     val xiaobaiTasksScope: XiaobaiScheduledTaskScope = XiaobaiScheduledTaskScope.GLOBAL,
     val xiaobaiTasksOwnerId: String = "",
     val xiaobaiNotice: String? = null,
+    val groupAutoModeActive: Boolean = false,
+    val groupAutoModeTurnCount: Int = 0,
+    val groupAutoModeMaxTurns: Int = 20,
 )
 sealed interface ChatEffect {
     data class Message(val text: String): ChatEffect
@@ -79,6 +101,8 @@ class ChatViewModel(
     private val scheduledTasksService: XiaobaiScheduledTasksService = container.xiaobaiScheduledTasksService,
     private val messageTemplateEngine: XiaobaiMessageTemplateEngine = container.xiaobaiMessageTemplateEngine,
     val replyProgress: XiaobaiReplyProgressTracker = XiaobaiReplyProgressTracker(),
+    private val vmScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val autocompleteEngine: ChatAutocompleteEngine = ChatAutocompleteEngine(),
 ) : StscriptUiHost {
     private val mutableState = MutableStateFlow(ChatUiState())
     val state = mutableState.asStateFlow()
@@ -93,17 +117,87 @@ class ChatViewModel(
     @Volatile
     var beepCallback: (() -> Unit)? = null
 
+    @Volatile
+    var completionChimeCallback: (() -> Unit)? = { container.completionChimePlayer.playCompletionChime() }
+
+    @Volatile
+    private var autoModeJob: Job? = null
+
+    @Volatile
+    private var autoModeChatId: ChatId? = null
+
     init {
         StscriptUiBroker.shared.installHost(this)
     }
+
+    /** Generates ranked suggestions for the active token at [cursorIndex]. */
+    suspend fun autocompleteSuggestions(
+        input: String,
+        cursorIndex: Int = input.length,
+        quickReplyLabels: List<String> = emptyList(),
+        chatId: ChatId? = mutableState.value.activeChatId,
+    ): List<ChatAutocompleteSuggestion> {
+        val commands = (StscriptCommandRegistry().commandNames() + StscriptCommandNames.internal).sorted()
+        val macroRegistry = MacroRegistry.createDefault()
+        val macros = macroRegistry.getAllMacros(excludeAliases = true)
+            .map { it.name }
+            .plus(listOf("xbgetvar::", "xbsetvar::", "xbgetvar_yaml::", "xbgetvar_yaml_idx::"))
+            .distinct()
+        val variables = loadAutocompleteVariableNames(chatId)
+        return autocompleteEngine.suggest(
+            input = input,
+            cursorIndex = cursorIndex,
+            slashCommands = commands,
+            macroNames = macros,
+            variableNames = variables,
+            quickReplyLabels = quickReplyLabels,
+        )
+    }
+
+    fun applyAutocomplete(input: String, suggestion: ChatAutocompleteSuggestion): Pair<String, Int> =
+        autocompleteEngine.apply(input, suggestion)
+
+    private suspend fun loadAutocompleteVariableNames(chatId: ChatId?): List<String> {
+        val names = linkedSetOf<String>()
+        if (chatId != null) {
+            val key = ScopeKey.of(VariableScopeKind.CHAT, chatId = chatId)
+            val epoch = runCatching { container.scopedVariableRepository.activeEpochFor(key) }.getOrDefault(0L)
+            when (val snap = runCatching { container.scopedVariableRepository.read(key, epoch) }.getOrNull()) {
+                is DomainResult.Ok -> names += jsonObjectKeys(snap.value.data)
+                else -> Unit
+            }
+            val metaKey = chatId
+            val activeSnap = container.chatFacade.activeSession.value?.takeIf { it.summary.id == metaKey }
+                ?: (container.chatFacade.openSession(chatId) as? DomainResult.Ok)?.value
+            if (activeSnap != null) {
+                val ejsObj = runCatching {
+                    ((activeSnap.chatMetadata.root as? kotlinx.serialization.json.JsonObject)?.get("chat_metadata") as? kotlinx.serialization.json.JsonObject
+                        ?: activeSnap.chatMetadata.root as? kotlinx.serialization.json.JsonObject)?.get("stmini_ejs_variables") as? kotlinx.serialization.json.JsonObject
+                }.getOrNull()
+                val local = ejsObj?.get("local") as? kotlinx.serialization.json.JsonObject
+                if (local != null) names += local.keys
+            }
+        }
+        return names.toList().take(500)
+    }
+
+    private fun jsonObjectKeys(doc: RawJsonDocument): Set<String> =
+        (doc.root as? kotlinx.serialization.json.JsonObject)?.keys.orEmpty().toSet()
 
     fun detachUiHost() {
         if (StscriptUiBroker.shared.activeHost() === this) StscriptUiBroker.shared.installHost(null)
     }
 
     fun close() {
+        stopGroupAutoMode()
+        autoModeJob = null
+        vmScope.cancel()
         detachUiHost()
         replyProgress.reset()
+    }
+
+    fun onCleared() {
+        close()
     }
 
     override suspend fun input(request: StscriptInputRequest): String? {
@@ -217,6 +311,7 @@ class ChatViewModel(
 
     fun selectChat(chatId: ChatId?) {
         val previous = mutableState.value.activeChatId
+        if (previous != chatId) stopGroupAutoMode()
         if (previous != null && previous != chatId) container.speechFacade.stopChat(previous)
         if (previous != chatId) replyProgress.resetForChatSwitch(chatId)
         mutableState.value = mutableState.value.copy(
@@ -249,6 +344,9 @@ class ChatViewModel(
             is GenerationStreamState.Completed -> if (event.chatId == current.activeChatId) {
                 replyProgress.complete(event.chatId)
                 mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "")
+                if (container.chatGenPreferences.value.completionSoundEnabled) {
+                    runCatching { completionChimeCallback?.invoke() }
+                }
                 val openedSnapshot = when (val opened = container.chatFacade.openSession(event.chatId)) {
                     is DomainResult.Ok -> opened.value
                     is DomainResult.Err -> null
@@ -256,13 +354,19 @@ class ChatViewModel(
                 container.xiaobaiContextBridge.publishAll("message_received", mapOf("chatId" to event.chatId.value, "messageId" to event.messageId.value))
                 triggerScheduledTasks(event.chatId, XiaobaiScheduledTaskTrigger.AFTER_AI, openedSnapshot, event.messageId.value)
             }
-            is GenerationStreamState.Failed -> if (event.chatId == current.activeChatId) {
-                replyProgress.fail(event.chatId)
-                mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "", error = event.error.message)
+            is GenerationStreamState.Failed -> {
+                if (event.chatId == current.activeChatId) {
+                    replyProgress.fail(event.chatId)
+                    mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "", error = event.error.message)
+                }
+                stopGroupAutoMode()
             }
-            is GenerationStreamState.Cancelled -> if (event.chatId == current.activeChatId) {
-                replyProgress.cancel(event.chatId)
-                mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "")
+            is GenerationStreamState.Cancelled -> {
+                if (event.chatId == current.activeChatId) {
+                    replyProgress.cancel(event.chatId)
+                    mutableState.value = current.copy(streamingDraftText = "", streamingDraftThinking = "")
+                }
+                stopGroupAutoMode()
             }
             GenerationStreamState.Idle -> Unit
         }
@@ -287,6 +391,7 @@ class ChatViewModel(
         return result
     }
     suspend fun send(chatId: ChatId, text: String, requestId: String): DomainResult<MessageId> {
+        stopGroupAutoMode()
         val attachments = mutableState.value.pendingAttachments
         val result = container.chatFacade.sendUserMessage(chatId, text, requestId, attachments)
         if (result is DomainResult.Ok) {
@@ -329,7 +434,123 @@ class ChatViewModel(
         }
         return result
     }
-    suspend fun cancel(chatId: ChatId) = container.chatFacade.cancelGeneration(chatId)
+    suspend fun cancel(chatId: ChatId): DomainResult<Unit> {
+        stopGroupAutoMode()
+        return container.chatFacade.cancelGeneration(chatId)
+    }
+
+    // ---- Group chat auto-mode & productivity ----
+
+    fun toggleGroupAutoMode(chatId: ChatId? = mutableState.value.activeChatId) {
+        if (mutableState.value.groupAutoModeActive) stopGroupAutoMode() else startGroupAutoMode(chatId)
+    }
+
+    fun startGroupAutoMode(chatId: ChatId? = mutableState.value.activeChatId) {
+        val targetChat = chatId ?: return
+        if (mutableState.value.activeChatId != targetChat) return
+        val snapshot = container.chatFacade.activeSession.value?.takeIf { it.summary.id == targetChat } ?: return
+        if (snapshot.summary.groupId == null) return
+        val maxTurns = container.chatGenPreferences.value.groupAutoModeMaxTurns.coerceIn(1, 100)
+        val delayMs = container.chatGenPreferences.value.groupAutoModeDelayMs.coerceIn(500L, 30000L)
+        stopGroupAutoMode()
+        autoModeChatId = targetChat
+        mutableState.value = mutableState.value.copy(
+            groupAutoModeActive = true,
+            groupAutoModeTurnCount = 0,
+            groupAutoModeMaxTurns = maxTurns,
+        )
+        val job = vmScope.launch {
+            try {
+                var turns = 0
+                // Wait for any in-flight generation on this chat to settle first.
+                while (isActive && container.chatFacade.isGenerationActive(targetChat)) {
+                    kotlinx.coroutines.delay(100L)
+                }
+                while (isActive && turns < maxTurns && mutableState.value.activeChatId == targetChat) {
+                    mutableState.value = mutableState.value.copy(groupAutoModeTurnCount = turns)
+                    when (val triggered = container.chatFacade.triggerGroupTurn(targetChat, null, autoMode = true)) {
+                        is DomainResult.Err -> break
+                        is DomainResult.Ok -> Unit
+                    }
+                    // Wait until the launched generation actually starts or completes quickly.
+                    var waited = 0
+                    while (isActive && waited < 100) {
+                        if (container.chatFacade.isGenerationActive(targetChat)) break
+                        kotlinx.coroutines.delay(25L)
+                        waited++
+                    }
+                    while (isActive && container.chatFacade.isGenerationActive(targetChat)) {
+                        val streamState = container.chatFacade.streamState.value
+                        if (streamState is GenerationStreamState.Failed && streamState.chatId == targetChat) break
+                        if (streamState is GenerationStreamState.Cancelled && streamState.chatId == targetChat) break
+                        if (mutableState.value.activeChatId != targetChat) return@launch
+                        kotlinx.coroutines.delay(80L)
+                    }
+                    if (!isActive || mutableState.value.activeChatId != targetChat) break
+                    when (val st = container.chatFacade.streamState.value) {
+                        is GenerationStreamState.Failed -> if (st.chatId == targetChat) return@launch
+                        is GenerationStreamState.Cancelled -> if (st.chatId == targetChat) return@launch
+                        else -> Unit
+                    }
+                    turns += 1
+                    mutableState.value = mutableState.value.copy(groupAutoModeTurnCount = turns)
+                    if (turns >= maxTurns) break
+                    kotlinx.coroutines.delay(delayMs)
+                }
+            } catch (_: CancellationException) {
+                // Normal cancellation from stop / chat switch / close.
+            } finally {
+                if (autoModeChatId == targetChat) {
+                    autoModeChatId = null
+                    mutableState.value = mutableState.value.copy(groupAutoModeActive = false)
+                }
+            }
+        }
+        autoModeJob = job
+        job.invokeOnCompletion {
+            if (autoModeJob === job && autoModeChatId == targetChat) {
+                autoModeChatId = null
+                mutableState.value = mutableState.value.copy(groupAutoModeActive = false)
+            }
+        }
+    }
+
+    fun stopGroupAutoMode() {
+        autoModeJob?.cancel()
+        autoModeJob = null
+        autoModeChatId = null
+        if (mutableState.value.groupAutoModeActive || mutableState.value.groupAutoModeTurnCount != 0) {
+            mutableState.value = mutableState.value.copy(groupAutoModeActive = false, groupAutoModeTurnCount = 0)
+        }
+    }
+
+    private fun concreteChatFacade() = container.chatFacade
+
+    suspend fun toggleMessageBookmark(chatId: ChatId, messageId: MessageId): DomainResult<Boolean> {
+        val res = concreteChatFacade().toggleMessageBookmark(chatId, messageId)
+        if (res is DomainResult.Ok) container.chatFacade.openSession(chatId)
+        return res
+    }
+
+    suspend fun addChatBookmark(chatId: ChatId, messageId: MessageId, title: String, note: String): DomainResult<ChatBookmark> {
+        val res = concreteChatFacade().addChatBookmark(chatId, messageId, title, note)
+        if (res is DomainResult.Ok) container.chatFacade.openSession(chatId)
+        return res
+    }
+
+    suspend fun removeChatBookmark(chatId: ChatId, bookmarkId: String): DomainResult<Unit> {
+        val res = concreteChatFacade().removeChatBookmark(chatId, bookmarkId)
+        if (res is DomainResult.Ok) container.chatFacade.openSession(chatId)
+        return res
+    }
+
+    suspend fun listChatBookmarks(chatId: ChatId): List<ChatBookmark> = concreteChatFacade().listChatBookmarks(chatId)
+
+    suspend fun createBookmarkBranch(chatId: ChatId, messageId: MessageId, newTitle: String?) =
+        concreteChatFacade().createBookmarkBranch(chatId, messageId, newTitle)
+
+    suspend fun createChatFromTemplate(sourceChatId: ChatId, newTitle: String? = null) =
+        concreteChatFacade().createChatFromTemplate(sourceChatId, newTitle)
     suspend fun regenerate(chatId: ChatId, messageId: MessageId? = null) = container.chatFacade.regenerate(chatId, messageId)
     suspend fun swipe(chatId: ChatId, messageId: MessageId, index: Int): DomainResult<Unit> = container.chatFacade.swipeMessage(chatId, messageId, index).also {
         if (it is DomainResult.Ok) container.xiaobaiContextBridge.publishAll("message_swiped", mapOf("chatId" to chatId.value, "messageId" to messageId.value, "swipeIndex" to index.toString()))

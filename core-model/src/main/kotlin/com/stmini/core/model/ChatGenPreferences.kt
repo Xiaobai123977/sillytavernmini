@@ -30,6 +30,12 @@ data class ChatGenPreferences(
     val showReasoning: Boolean = true,
     val hideReasoning: Boolean = false,
     val stripReasoningFromPrompt: Boolean = false,
+    val autoRetryEnabled: Boolean = false,
+    val autoRetryMaxAttempts: Int = 2,
+    val autoRetryDelayMs: Long = 1500L,
+    val completionSoundEnabled: Boolean = false,
+    val groupAutoModeDelayMs: Long = 3000L,
+    val groupAutoModeMaxTurns: Int = 20,
 ) {
     /** Convenience alias for the selected reasoning template name. */
     val reasoningTemplate: String get() = reasoningTemplateName
