@@ -171,6 +171,7 @@ fun SettingsBackupScreen(
     var backupReport by remember { mutableStateOf<BackupReport?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    var showDataMaidDialog by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
@@ -238,7 +239,32 @@ fun SettingsBackupScreen(
                     destructive = restoreMode == BackupRestoreMode.OVERWRITE,
                 )
             }
+
+            // Batch 7B：数据管家孤儿媒体清理入口
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("数据管家 · 孤儿媒体清理", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "扫描并清理不再被任何角色、对话、柏宝绘图片或字体引用的孤立媒体文件。仍在使用的文件绝不会被删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryOutlineButton(
+                    text = "扫描并清理孤立文件",
+                    onClick = { showDataMaidDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
+    }
+
+    if (showDataMaidDialog) {
+        com.stmini.app.feature.resources.DataMaidDialog(
+            dataMaid = container.dataMaidScanner,
+            onDismiss = { showDataMaidDialog = false },
+            onNotify = { msg, isErr -> statusText = msg; statusError = isErr },
+        )
     }
 
     if (confirmOverwrite) {

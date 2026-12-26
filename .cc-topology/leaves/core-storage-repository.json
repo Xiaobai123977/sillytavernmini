@@ -10,7 +10,13 @@
       "code_anchors": [
         {
           "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/RepositorySupport.kt",
-          "symbols": ["PageKey", "paginate", "applyPatchAtCurrentRevision", "notFound", "conflict"]
+          "symbols": [
+            "PageKey",
+            "paginate",
+            "applyPatchAtCurrentRevision",
+            "notFound",
+            "conflict"
+          ]
         }
       ]
     },
@@ -26,7 +32,10 @@
       "code_anchors": [
         {
           "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmAssetTransactionRunner.kt",
-          "symbols": ["JvmAssetTransactionRunner", "Participant"]
+          "symbols": [
+            "JvmAssetTransactionRunner",
+            "Participant"
+          ]
         }
       ]
     },
@@ -39,7 +48,12 @@
       "code_anchors": [
         {
           "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmCharacterRepository.kt",
-          "symbols": ["JvmCharacterRepository", "DecodedCharacterCard", "CharacterCardCodecPort", "FacadeCharacterCardCodec"]
+          "symbols": [
+            "JvmCharacterRepository",
+            "DecodedCharacterCard",
+            "CharacterCardCodecPort",
+            "FacadeCharacterCardCodec"
+          ]
         }
       ]
     },
@@ -52,7 +66,13 @@
       "code_anchors": [
         {
           "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmAssetRepositories.kt",
-          "symbols": ["JvmWorldbookRepository", "JvmPresetRepository", "JvmRegexRepository", "JvmQuickReplyRepository", "JvmPersonaRepository"]
+          "symbols": [
+            "JvmWorldbookRepository",
+            "JvmPresetRepository",
+            "JvmRegexRepository",
+            "JvmQuickReplyRepository",
+            "JvmPersonaRepository"
+          ]
         }
       ]
     },
@@ -65,7 +85,36 @@
       "code_anchors": [
         {
           "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmGroupChatSettingsRepositories.kt",
-          "symbols": ["JvmGroupRepository", "JvmChatRepository", "JvmSettingsRepository"]
+          "symbols": [
+            "JvmGroupRepository",
+            "JvmChatRepository",
+            "JvmSettingsRepository"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-storage-repository-tags-datamaid",
+      "name": "Tag Store & Data Maid Scanner",
+      "kind": "class",
+      "summary": "标签/文件夹原子持久化仓储与孤儿媒体安全扫描清理器",
+      "description": "JvmTagAndDataMaidStore 将 AssetTagState 原子持久化于 RecoverableBlobStore 单键 asset_tags_state（自动进入 ZipBackupService 整库备份）并提供 reloadFromStore；JvmDataMaidScanner 仅枚举受管媒体键前缀（media_att:/character_avatar:/custom_font:/persona_avatar:/character_asset:），聚合聊天附件、角色头像、柏宝绘媒体与扩展引用键，报告孤儿键与字节数，clean 仅删除显式确认的孤儿键且绝不触碰核心状态键。",
+      "constraints": [
+        "状态持久化于单键 asset_tags_state，原子提交",
+        "扫描/清理仅限受管媒体键前缀，绝不触碰 characters/chats/worldbooks/presets/memory/runtime/imagegen/asset_tags_state 等核心键",
+        "clean 前重新收集引用集，任何仍被引用的键一律拒绝删除",
+        "删除标签时同步移除全部指派"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-storage/src/main/kotlin/com/stmini/core/storage/repository/JvmTagAndDataMaidStore.kt",
+          "symbols": [
+            "JvmTagAndDataMaidStore",
+            "JvmDataMaidScanner",
+            "JvmDataMaidScanner.ChatMessageView",
+            "JvmDataMaidScanner.MANAGED_MEDIA_PREFIXES",
+            "JvmDataMaidScanner.managedKindOf"
+          ]
         }
       ]
     }
@@ -168,6 +217,24 @@
       "from": "core-storage-repository-chat",
       "to": "core-model-assets",
       "label": "群聊/聊天/设置模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-tags-datamaid",
+      "to": "core-storage-store",
+      "label": "RecoverableBlobStore 原子持久化与媒体键枚举",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-tags-datamaid",
+      "to": "core-model-assets",
+      "label": "AssetTagState/AssetTag 模型",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-storage-repository-tags-datamaid",
+      "to": "core-model-contracts",
+      "label": "TagStorePort/DataMaidPort/DomainResult",
       "direction": "oneway"
     }
   ]

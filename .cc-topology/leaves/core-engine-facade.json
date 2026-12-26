@@ -156,6 +156,32 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-engine-facade-tags-datamaid",
+      "name": "Tags & Data Maid Service",
+      "kind": "service",
+      "summary": "标签/文件夹 CRUD、多条件模糊过滤、批量编辑与数据管家协调服务",
+      "description": "TagAndDataMaidService 协调 TagStorePort 的标签与文件夹增删改、指派/取消指派与角色卡内置标签同步；提供跨角色/群聊/世界书的多条件模糊过滤（大小写不敏感子串 + 词元子序列、包含 ANY/ALL、排除标签、文件夹过滤、确定性排序）；批量加/移除标签、批量设置文件夹与批量删除并返回准确 BulkEditResult（删除成功者同步清理指派）；scan/clean 委托 DataMaidPort。",
+      "constraints": [
+        "过滤确定性排序：RECENT 按 updatedAt 降序，NAME_ASC/DESC 按名称",
+        "bulkSetFolder 先移出旧文件夹再移入新文件夹，null 表示仅移出",
+        "bulkDelete 删除成功后清理该资产的标签指派",
+        "scan/clean 仅委托 DataMaidPort，不直接访问 blob 存储"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/facade/TagAndDataMaidService.kt",
+          "symbols": [
+            "TagAndDataMaidService",
+            "TagFilterAsset",
+            "TagAndDataMaidService.filterAssets",
+            "TagAndDataMaidService.bulkAddTag",
+            "TagAndDataMaidService.bulkSetFolder",
+            "TagAndDataMaidService.bulkDeleteCharacters"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -343,6 +369,18 @@
       "from": "core-engine-facade-speech",
       "to": "core-llm-clients",
       "label": "SpeechClient 语音合成运行时实现",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-tags-datamaid",
+      "to": "core-model-contracts",
+      "label": "TagStorePort/DataMaidPort/DomainResult",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-facade-tags-datamaid",
+      "to": "core-model-assets",
+      "label": "AssetFilterQuery/BulkEditResult 模型",
       "direction": "oneway"
     }
   ]

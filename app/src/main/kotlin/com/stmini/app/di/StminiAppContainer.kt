@@ -154,6 +154,35 @@ class StminiAppContainer(
         imageGenRepository, imageGenClient, modelConfigResolver, llmClient, mediaAttachmentStore, clock, ids,
         transcoder = AndroidImageTranscoder(),
     )
+    val tagStore: com.stmini.core.model.TagStorePort = com.stmini.core.storage.repository.JvmTagAndDataMaidStore(blobStore)
+    val dataMaidScanner: com.stmini.core.model.DataMaidPort = com.stmini.core.storage.repository.JvmDataMaidScanner(
+        blobStore = blobStore,
+        chatsProvider = {
+            chatRepository.sessions.value.mapNotNull { session ->
+                runCatching { (chatRepository.get(session.id) as? DomainResult.Ok)?.value }.getOrNull()
+            }.flatMap { snapshot -> snapshot.messages.map { message ->
+                val attachmentIds = (message.extra.root as? kotlinx.serialization.json.JsonObject)
+                    ?.get("stmini_attachments") as? kotlinx.serialization.json.JsonArray
+                com.stmini.core.storage.repository.JvmDataMaidScanner.ChatMessageView(
+                    attachmentIds.orEmpty().mapNotNull { ref ->
+                        ((ref as? kotlinx.serialization.json.JsonObject)?.get("attachmentId") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    },
+                )
+            } }
+        },
+        charactersProvider = { characterRepository.characters.value.map { it.id.value } },
+        imagegenMediaIdsProvider = {
+            imageGenRepository.floorImages.value.values.flatten().mapNotNull { it.mediaId } +
+                imageGenRepository.config.value.artistPresets.mapNotNull { it.previewMediaId } +
+                imageGenRepository.config.value.vibes.map { it.mediaId } +
+                imageGenRepository.config.value.preciseReferences.map { it.mediaId }
+        },
+        extraReferencedKeysProvider = {
+            _displayPreferences.value.importedFonts.map { font -> "$CUSTOM_FONT_BLOB_PREFIX${font.id}" }
+        },
+    )
+    val tagAndDataMaidService: com.stmini.core.engine.facade.TagAndDataMaidService =
+        com.stmini.core.engine.facade.TagAndDataMaidService(tagStore, dataMaidScanner)
     val chatFacade: ChatFacade = ChatFacadeImpl(characterRepository, worldbookRepository, presetRepository, regexRepository, personaRepository,
         groupRepository, chatRepository, settingsRepository, modelConfigResolver, llmClient, clock, ids,
         memoryHook = memoryFacade as com.stmini.core.engine.memory.ChatMemoryHook,
@@ -608,6 +637,7 @@ class StminiAppContainer(
             (aiConfigRepository as? com.stmini.app.platform.PersistentAiConfigRepository)?.recoverOnStartup()
             (speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.recoverOnStartup()
             (imageGenRepository as? com.stmini.core.storage.image.JvmImageGenRepository)?.reloadFromStore()
+            (tagStore as? com.stmini.core.storage.repository.JvmTagAndDataMaidStore)?.reloadFromStore()
             _embeddingSelection.value = loadEmbeddingSelection()
             _chatGenPreferences.value = AppPrefsCodec.decodeChatGen(chatGenPrefsFile.read())
             _displayPreferences.value = AppPrefsCodec.decodeDisplay(displayPrefsFile.read())
