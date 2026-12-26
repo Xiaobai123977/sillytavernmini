@@ -7,12 +7,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.feature.settings.readXiaobaiUpdaterPrefs
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
 import com.stmini.core.model.*
+import com.stmini.core.runtime.xiaobaix.*
 import com.stmini.core.runtime.tavernhelper.ScriptButtonConfig
 import com.stmini.core.runtime.tavernhelper.ScriptButtonItem
 import com.stmini.core.runtime.tavernhelper.ScriptDimension
@@ -57,7 +61,7 @@ internal fun ExtensionsCenterSection(
         }
 
         SunkenSegmentedBar(
-            items = listOf("脚本管理", "变量管理"),
+            items = listOf("脚本管理", "变量管理", "事件编辑", "状态与更新"),
             selectedIndex = subTab,
             onSelect = { subTab = it },
         )
@@ -489,6 +493,447 @@ internal fun ExtensionsCenterSection(
                 }
                 if (statusNote.isNotBlank()) Text(statusNote, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
                 EditorialTextField(jsonText, { jsonText = it }, label = "变量内容", singleLine = false, minLines = 8, maxLines = 18)
+            }
+            2 -> VareventEditorPanel(container, onMessage)
+            3 -> XiaobaiStateUpdatePanel(container, onMessage)
+        }
+    }
+}
+
+private const val XB_VAREVENT_NAMESPACE = "lwb-varevent"
+
+@Composable
+private fun VareventEditorPanel(
+    container: StminiAppContainer,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val engine = remember { VareventEngine() }
+    val clipboard = LocalClipboardManager.current
+    var sourceText by remember { mutableStateOf("<varevent>\n[event.1]\ncondition: var('hp') < 50\ndisplay: 你感到一阵寒意\n</varevent>") }
+    var events by remember { mutableStateOf<List<VareventEngine.EventDescriptor>>(emptyList()) }
+    var selectedIndex by remember { mutableStateOf(-1) }
+    var editId by remember { mutableStateOf("event1") }
+    var editCondition by remember { mutableStateOf("") }
+    var editDisplay by remember { mutableStateOf("") }
+    var editSetvar by remember { mutableStateOf("") }
+    var editAddvar by remember { mutableStateOf("") }
+    var editState2 by remember { mutableStateOf("") }
+    var editState3 by remember { mutableStateOf("") }
+    var editSlash by remember { mutableStateOf("") }
+    var testValues by remember { mutableStateOf("{}") }
+    var testResult by remember { mutableStateOf("") }
+    var statusNote by remember { mutableStateOf("") }
+
+    fun clearEditor() {
+        selectedIndex = -1
+        editId = "event" + (events.size + 1)
+        editCondition = ""
+        editDisplay = ""
+        editSetvar = ""
+        editAddvar = ""
+        editState2 = ""
+        editState3 = ""
+        editSlash = ""
+    }
+
+    fun selectEvent(index: Int) {
+        selectedIndex = index
+        val event = events.getOrNull(index) ?: return
+        editId = event.id
+        editCondition = event.condition.orEmpty()
+        editDisplay = event.actions["display"].orEmpty()
+        editSetvar = event.actions["setvar"].orEmpty()
+        editAddvar = event.actions["addvar"].orEmpty()
+        editState2 = event.actions["state2"].orEmpty()
+        editState3 = event.actions["state3"].orEmpty()
+        editSlash = event.actions["slash"].orEmpty()
+    }
+
+    fun buildDescriptor(): VareventEngine.EventDescriptor {
+        val actions = linkedMapOf<String, String>()
+        if (editDisplay.isNotBlank()) actions["display"] = editDisplay.trim()
+        if (editSetvar.isNotBlank()) actions["setvar"] = editSetvar.trim()
+        if (editAddvar.isNotBlank()) actions["addvar"] = editAddvar.trim()
+        if (editState2.isNotBlank()) actions["state2"] = editState2.trim()
+        if (editState3.isNotBlank()) actions["state3"] = editState3.trim()
+        if (editSlash.isNotBlank()) actions["slash"] = editSlash.trim()
+        val index = if (selectedIndex in events.indices) selectedIndex else events.size
+        return VareventEngine.EventDescriptor(
+            order = index,
+            id = editId.trim().ifBlank { "event" + (index + 1) },
+            condition = editCondition.trim().takeIf { it.isNotEmpty() },
+            variableTargets = emptyList(),
+            actions = actions,
+            rawPayload = "",
+            blockIndex = 0,
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("事件可视化编辑", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Text("按事件区块解析、编辑并生成可粘贴回世界书的文本；支持 display、setvar、addvar、state2、state3、slash。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(sourceText, { sourceText = it }, label = "事件区块文本（<varevent>…）", singleLine = false, minLines = 5, maxLines = 12)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryOutlineButton("解析文本", onClick = {
+                    val parsed = engine.parse(sourceText).toList()
+                    events = parsed
+                    selectedIndex = -1
+                    statusNote = "解析到 " + parsed.size + " 个事件"
+                    onMessage(statusNote, false)
+                })
+                SecondaryOutlineButton("新增事件", onClick = { clearEditor() })
+                SecondaryOutlineButton("生成事件文本", onClick = {
+                    if (events.isEmpty()) events = engine.parse(sourceText).toList()
+                    sourceText = engine.formatVareventBlock(events)
+                    statusNote = "已生成 " + events.size + " 个事件的可编辑文本"
+                })
+                SecondaryOutlineButton("复制文本", onClick = {
+                    clipboard.setText(AnnotatedString(sourceText))
+                    onMessage("事件文本已复制", false)
+                })
+                SecondaryOutlineButton("保存", onClick = {
+                    scope.launch {
+                        val payload = RawJsonDocument.fromJsonObject(buildJsonObject {
+                            put("source", sourceText)
+                            put("updatedAtEpochMs", System.currentTimeMillis())
+                        })
+                        when (val r = container.xiaobaiStateService.writeNamespace("default", XB_VAREVENT_NAMESPACE, 0L, 0L, payload)) {
+                            is DomainResult.Err -> onMessage(r.error.message, true)
+                            is DomainResult.Ok -> {
+                                statusNote = "事件已保存"
+                                onMessage("事件已保存", false)
+                            }
+                        }
+                    }
+                })
+                SecondaryOutlineButton("读取", onClick = {
+                    scope.launch {
+                        when (val r = container.xiaobaiStateService.readNamespace("default", XB_VAREVENT_NAMESPACE, 0L)) {
+                            is DomainResult.Err -> onMessage(r.error.message, true)
+                            is DomainResult.Ok -> {
+                                val saved = ((r.value.value as? JsonObject)?.get("source") as? JsonPrimitive)?.contentOrNull
+                                if (saved.isNullOrBlank()) onMessage("尚未保存事件文本", true)
+                                else {
+                                    sourceText = saved
+                                    events = engine.parse(saved).toList()
+                                    statusNote = "已读取保存的事件"
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            if (statusNote.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(statusNote, style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            }
+        }
+
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("事件列表（" + events.size + "）", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Spacer(Modifier.height(6.dp))
+            if (events.isEmpty()) {
+                Text("点击「解析文本」载入事件，或点击「新增事件」开始编辑。", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+            }
+            events.forEachIndexed { index, event ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { selectEvent(index) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text((if (index == selectedIndex) "● " else "○ ") + event.id, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                        Text("条件：" + (event.condition ?: "（始终触发）"), style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 2)
+                    }
+                    Text(event.actions["display"].orEmpty().take(18), style = MaterialTheme.typography.labelSmall, color = palette.tertiary, maxLines = 1)
+                }
+                HairlineDivider()
+            }
+        }
+
+        EditorialCard(contentPadding = PaddingValues(14.dp), backgroundColor = palette.surfaceSunk) {
+            Text(if (selectedIndex in events.indices) "编辑事件" else "新建事件", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(editId, { editId = it }, label = "事件编号")
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(editCondition, { editCondition = it }, label = "触发条件（例：var('hp') < 50 && contains(var('背包'), '药水')）", singleLine = false, minLines = 2, maxLines = 4)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(editDisplay, { editDisplay = it }, label = "显示文本 display")
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorialTextField(editSetvar, { editSetvar = it }, label = "setvar（路径=值）", modifier = Modifier.weight(1f))
+                EditorialTextField(editAddvar, { editAddvar = it }, label = "addvar（路径=数值）", modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorialTextField(editState2, { editState2 = it }, label = "state2（状态 2 更新）", modifier = Modifier.weight(1f), singleLine = false, minLines = 2, maxLines = 4)
+                EditorialTextField(editState3, { editState3 = it }, label = "state3（状态 3 JSON 补丁）", modifier = Modifier.weight(1f), singleLine = false, minLines = 2, maxLines = 4)
+            }
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(editSlash, { editSlash = it }, label = "slash（斜杠命令，无需前导 /）")
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryCtaButton("应用事件", onClick = {
+                    val descriptor = buildDescriptor()
+                    val updated = events.toMutableList()
+                    if (selectedIndex in updated.indices) {
+                        updated[selectedIndex] = descriptor
+                    } else {
+                        updated += descriptor
+                        selectedIndex = updated.lastIndex
+                    }
+                    events = updated
+                    sourceText = engine.formatVareventBlock(updated)
+                    statusNote = "事件已更新并同步到文本"
+                    onMessage("事件已更新", false)
+                })
+                SecondaryOutlineButton("删除事件", onClick = {
+                    if (selectedIndex in events.indices) {
+                        val updated = events.toMutableList().also { it.removeAt(selectedIndex) }
+                        events = updated
+                        sourceText = engine.formatVareventBlock(updated)
+                        clearEditor()
+                        statusNote = "事件已删除"
+                    }
+                }, destructive = true)
+                SecondaryOutlineButton("清空编辑", onClick = { clearEditor() })
+            }
+        }
+
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("事件试运行", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(testValues, { testValues = it }, label = "变量取值 JSON", placeholder = "{\"hp\": 30, \"背包\": [\"药水\"]}", singleLine = false, minLines = 3, maxLines = 6)
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton("试运行事件", onClick = {
+                val values = runCatching { Json.parseToJsonElement(testValues.ifBlank { "{}" }) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
+                when (val r = engine.dryRun(sourceText) { path -> XiaobaiVarResolver.resolveInRoot(values, path) }) {
+                    is DomainResult.Err -> testResult = "错误：" + r.error.message
+                    is DomainResult.Ok -> {
+                        val d = r.value
+                        val lines = mutableListOf<String>()
+                        lines += "命中事件：" + d.winners.size + " 个"
+                        d.winners.forEach { w -> lines += "[" + w.event.id + "] " + (w.display ?: "（无显示文本）") + " · 动作 " + w.actions.size + " 个" }
+                        d.actions.forEach { a -> lines += "动作：" + a.kind + (a.path?.let { " " + it } ?: "") + (a.value.takeIf { it.isNotBlank() }?.let { " = " + it } ?: "") }
+                        d.diagnostics.forEach { lines += "提示：" + it }
+                        testResult = if (lines.isEmpty()) "没有命中事件" else lines.joinToString("\n")
+                    }
+                }
+            })
+            if (testResult.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(testResult, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun XiaobaiStateUpdatePanel(
+    container: StminiAppContainer,
+    onMessage: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val palette = StminiThemeTokens.palette
+    val activeSession by container.chatFacade.activeSession.collectAsState()
+    val runtimeState by container.extensionFacade.runtimeState.collectAsState()
+    val updaterPrefs = remember(runtimeState.settings) { readXiaobaiUpdaterPrefs(runtimeState.settings) }
+    val engine2 = remember { XiaobaiState2Engine(container.xiaobaiStateService) }
+    val engine3 = remember { XiaobaiState3Engine(container.xiaobaiStateService) }
+    val updater = remember { XiaobaiVariableUpdater() }
+    var checkpointsText by remember { mutableStateOf("尚未读取状态检查点") }
+    var latestState2CheckpointId by remember { mutableStateOf<String?>(null) }
+    var initialStateText by remember { mutableStateOf("{\"hp\":100,\"mood\":\"平静\"}") }
+    var recordsText by remember { mutableStateOf("[{\"messageId\":\"m1\",\"text\":\"<state2>\\nadd hp -10\\n</state2>\"}]") }
+    var rebuildText by remember { mutableStateOf("") }
+    var diffBeforeText by remember { mutableStateOf("{\"hp\":100,\"mood\":\"平静\"}") }
+    var diffAfterText by remember { mutableStateOf("{\"hp\":80,\"mood\":\"紧张\",\"addFlag\":true}") }
+    var diffText by remember { mutableStateOf("") }
+    var rawResponse by remember { mutableStateOf("") }
+
+    fun loadCheckpoints() {
+        val session = activeSession
+        if (session == null) {
+            onMessage("请先打开一个聊天", true)
+            return
+        }
+        scope.launch {
+            val key = ScopeKey.of(VariableScopeKind.CHAT, chatId = session.summary.id)
+            val epoch = container.scopedVariableRepository.activeEpochFor(key)
+            val lines = mutableListOf<String>()
+            when (val r = container.xiaobaiStateService.listCheckpoints(key, epoch, XiaobaiStateService.STATE2_NAMESPACE, session.summary.id.value)) {
+                is DomainResult.Ok -> r.value.forEach { cp ->
+                    val id = (cp["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val msg = (cp["messageId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val swipe = (cp["swipeId"] as? JsonPrimitive)?.contentOrNull ?: "0"
+                    val floor = (cp["floor"] as? JsonPrimitive)?.contentOrNull ?: "-1"
+                    lines += "状态 2 · 消息 " + msg + " · 候选 #" + swipe + " · 楼层 " + floor + " · " + id
+                    latestState2CheckpointId = id
+                }
+                is DomainResult.Err -> lines += "状态 2 读取失败：" + r.error.message
+            }
+            when (val r = container.xiaobaiStateService.listCheckpoints(key, epoch, XiaobaiStateService.STATE3_NAMESPACE, session.summary.id.value)) {
+                is DomainResult.Ok -> r.value.forEach { cp ->
+                    val id = (cp["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val msg = (cp["messageId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val swipe = (cp["swipeId"] as? JsonPrimitive)?.contentOrNull ?: "0"
+                    lines += "状态 3 · 消息 " + msg + " · 候选 #" + swipe + " · " + id
+                }
+                is DomainResult.Err -> lines += "状态 3 读取失败：" + r.error.message
+            }
+            checkpointsText = if (lines.isEmpty()) "暂无状态检查点" else lines.joinToString("\n")
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("状态 2 / 3 检查点", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Text(
+                "自动更新变量 " + (if (updaterPrefs.autoUpdateEnabled) "开" else "关") +
+                    " · 应用前预览差异 " + (if (updaterPrefs.showDiffBeforeApply) "开" else "关") +
+                    " · 检查点上限 " + updaterPrefs.checkpointLimit + " 个 / 聊天",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.tertiary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "当前聊天：" + (activeSession?.summary?.title?.takeIf { it.isNotBlank() } ?: activeSession?.summary?.id?.value ?: "未打开聊天"),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.secondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryOutlineButton("读取检查点", onClick = { loadCheckpoints() })
+                SecondaryOutlineButton("回滚到最新状态 2 检查点", onClick = {
+                    val session = activeSession
+                    val checkpointId = latestState2CheckpointId
+                    if (session == null || checkpointId.isNullOrBlank()) {
+                        onMessage("请先读取状态 2 检查点", true)
+                    } else {
+                        scope.launch {
+                            val key = ScopeKey.of(VariableScopeKind.CHAT, chatId = session.summary.id)
+                            val epoch = container.scopedVariableRepository.activeEpochFor(key)
+                            when (val r = engine2.rollbackToCheckpoint(key, epoch, checkpointId)) {
+                                is DomainResult.Err -> onMessage(r.error.message, true)
+                                is DomainResult.Ok -> {
+                                    onMessage("已回滚状态 2 到最新检查点", false)
+                                    loadCheckpoints()
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(checkpointsText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
+        }
+
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("状态 2 历史重建预览", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Text("按楼层顺序重放状态更新，不修改真实状态；用于核对候选分支或修复后的结果。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(initialStateText, { initialStateText = it }, label = "初始状态 JSON", singleLine = false, minLines = 3, maxLines = 8)
+            Spacer(Modifier.height(6.dp))
+            EditorialTextField(recordsText, { recordsText = it }, label = "历史消息记录 JSON（messageId / text）", singleLine = false, minLines = 4, maxLines = 10)
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton("生成重建预览", onClick = {
+                val initial = runCatching { Json.parseToJsonElement(initialStateText.trim()) as? JsonObject }.getOrNull()
+                val recordsArray = runCatching { Json.parseToJsonElement(recordsText.trim()) as? JsonArray }.getOrNull()
+                if (initial == null || recordsArray == null) {
+                    onMessage("初始状态或历史记录 JSON 格式无效", true)
+                } else {
+                    val records = recordsArray.mapIndexedNotNull { index, item ->
+                        when (item) {
+                            is JsonObject -> {
+                                val ops = (item["operations"] as? JsonArray)?.let { arr ->
+                                    engine2.parseBlock(JsonObject(mapOf("updates" to arr)).toString()).orEmpty()
+                                } ?: emptyList()
+                                State2RebuildRecord(
+                                    messageId = (item["messageId"] as? JsonPrimitive)?.contentOrNull ?: (item["id"] as? JsonPrimitive)?.contentOrNull ?: ("message-" + index),
+                                    swipeId = (item["swipeId"] as? JsonPrimitive)?.contentOrNull ?: "0",
+                                    text = (item["text"] as? JsonPrimitive)?.contentOrNull ?: (item["content"] as? JsonPrimitive)?.contentOrNull ?: "",
+                                    operations = ops,
+                                )
+                            }
+                            is JsonPrimitive -> State2RebuildRecord(messageId = "message-" + index, text = item.content)
+                            else -> null
+                        }
+                    }
+                    when (val r = engine2.previewRebuild(initial, emptyList(), records)) {
+                        is DomainResult.Err -> rebuildText = "错误：" + r.error.message
+                        is DomainResult.Ok -> {
+                            val p = r.value
+                            val lines = mutableListOf<String>()
+                            lines += "重放 " + p.steps.size + " 层 · 变更 " + p.diffs.size + " 项"
+                            p.diffs.forEach { lines += XiaobaiStateDiff.describe(it) }
+                            p.diagnostics.forEach { lines += "提示：" + it }
+                            lines += "预览结果：" + p.after.toString()
+                            rebuildText = lines.joinToString("\n")
+                        }
+                    }
+                }
+            })
+            if (rebuildText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(rebuildText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
+            }
+        }
+
+        EditorialCard(contentPadding = PaddingValues(14.dp)) {
+            Text("AI 变量更新 Diff 预览", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+            Text("写入前查看字段级新增、修改与删除；也可以粘贴模型输出，解析为状态 2 更新预览。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorialTextField(diffBeforeText, { diffBeforeText = it }, label = "更新前 JSON", modifier = Modifier.weight(1f), singleLine = false, minLines = 3, maxLines = 8)
+                EditorialTextField(diffAfterText, { diffAfterText = it }, label = "更新后 JSON", modifier = Modifier.weight(1f), singleLine = false, minLines = 3, maxLines = 8)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryOutlineButton("计算字段差异", onClick = {
+                    val before = runCatching { Json.parseToJsonElement(diffBeforeText.trim()) }.getOrNull()
+                    val after = runCatching { Json.parseToJsonElement(diffAfterText.trim()) }.getOrNull()
+                    if (before == null || after == null) {
+                        onMessage("更新前或更新后 JSON 格式无效", true)
+                    } else {
+                        val diffs = XiaobaiStateDiff.compute(before, after)
+                        diffText = if (diffs.isEmpty()) "没有字段变化" else diffs.joinToString("\n") { XiaobaiStateDiff.describe(it) }
+                    }
+                })
+            }
+            Spacer(Modifier.height(8.dp))
+            EditorialTextField(rawResponse, { rawResponse = it }, label = "模型输出（可选，粘贴 JSON / 补丁 / 内联区块）", singleLine = false, minLines = 4, maxLines = 10)
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton("解析模型输出 Diff", onClick = {
+                val beforeObj = runCatching { Json.parseToJsonElement(diffBeforeText.trim()) as? JsonObject }.getOrNull()
+                if (beforeObj == null || rawResponse.isBlank()) {
+                    onMessage("需要合法的状态 2 JSON 与模型输出", true)
+                } else {
+                    val input = VariableUpdateInput(
+                        state2 = beforeObj,
+                        recentMessages = listOf(UpdaterMessage("assistant", "当前对话上下文"), UpdaterMessage("user", "触发变量更新")),
+                    )
+                    when (val r = updater.proposeFromResponse(input, rawResponse)) {
+                        is DomainResult.Err -> diffText = "解析失败：" + r.error.message
+                        is DomainResult.Ok -> {
+                            val p = r.value
+                            val lines = mutableListOf<String>()
+                            lines += "识别到 " + p.updates.size + " 条操作 · 变更 " + p.diffs.size + " 项"
+                            p.diffs.forEach { lines += XiaobaiStateDiff.describe(it) }
+                            p.reason?.takeIf { it.isNotBlank() }?.let { lines += "原因：" + it }
+                            p.diagnostics.forEach { lines += "提示：" + it }
+                            diffText = lines.joinToString("\n")
+                        }
+                    }
+                }
+            })
+            if (diffText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(diffText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = palette.secondary)
             }
         }
     }

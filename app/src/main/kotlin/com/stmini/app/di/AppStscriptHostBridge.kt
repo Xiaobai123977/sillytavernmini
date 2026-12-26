@@ -16,6 +16,7 @@ import com.stmini.core.engine.stscript.StscriptPromptInjectionStore
 import com.stmini.core.engine.stscript.StscriptUiBroker
 import com.stmini.core.engine.tokenizer.TokenizerEngine
 import com.stmini.core.model.*
+import com.stmini.core.runtime.xiaobaix.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -37,6 +38,7 @@ import kotlin.coroutines.CoroutineContext
 
 private object RunDepthKey : CoroutineContext.Key<RunDepthElement>
 private data class RunDepthElement(val depth: Int) : AbstractCoroutineContextElement(RunDepthKey)
+private val xbSlashPrettyJson = Json { prettyPrint = true }
 
 /** Routes host-dependent STscript commands through application facades. */
 class AppStscriptHostBridge(
@@ -50,8 +52,20 @@ class AppStscriptHostBridge(
     private val ui: StscriptUiBroker = StscriptUiBroker.shared,
     private val tokenizer: TokenizerEngine = TokenizerEngine(),
     private val promptManager: PromptManager = PromptManager(),
+    private val xiaobaiStateService: XiaobaiStateService? = null,
+    private val xiaobaiVarResolver: XiaobaiVarResolver? = null,
+    private val xiaobaiVariableRepository: ScopedVariableRepository? = null,
+    private val xiaobaiState2Engine: XiaobaiState2Engine? = null,
+    private val xiaobaiState3Engine: XiaobaiState3Engine? = null,
+    private val xiaobaiVariableUpdater: XiaobaiVariableUpdater? = null,
+    private val vareventEngine: VareventEngine = VareventEngine(),
 ) : StscriptHostBridge {
     private val rerollSeeds = ConcurrentHashMap<String, Int>()
+    private val resolvedState2: XiaobaiState2Engine by lazy { xiaobaiState2Engine ?: XiaobaiState2Engine(xiaobaiStateService) }
+    private val resolvedState3: XiaobaiState3Engine by lazy { xiaobaiState3Engine ?: XiaobaiState3Engine(xiaobaiStateService) }
+    private val resolvedUpdater: XiaobaiVariableUpdater by lazy { xiaobaiVariableUpdater ?: XiaobaiVariableUpdater() }
+    private val resolvedResolver: XiaobaiVarResolver?
+        get() = xiaobaiVarResolver ?: xiaobaiVariableRepository?.let { XiaobaiVarResolver(it) }
 
     override suspend fun execute(commandName: String, context: ScriptCommandContext): DomainResult<ScriptExecutionResult> =
         execute(commandName, context, emptyMap(), emptyMap(), null)
@@ -541,6 +555,12 @@ class AppStscriptHostBridge(
                 rerollSeeds[key] = next
                 ok(next.toString())
             }
+            "xbgetvar" -> handleXbGetVar(args, named, context, activeChat)
+            "xbsetvar" -> handleXbSetVar(args, named, context, activeChat)
+            "xb-state2-rebuild" -> handleXbState2Rebuild(args, named, context)
+            "xb-state3-eval" -> handleXbState3Eval(args, named, context)
+            "xb-var-diff" -> handleXbVarDiff(args, named, context)
+            "xb-varevent" -> handleXbVarevent(args, named, context)
             else -> {
                 @Suppress("UNUSED_VARIABLE") val boundFacades = listOf(extensions)
                 if (name in com.stmini.core.engine.stscript.StscriptCommandNames.browserUi) unsupported(name)
@@ -863,6 +883,596 @@ class AppStscriptHostBridge(
 
     private fun describeClosure(closure: StscriptClosure): String =
         closure.program.commands.joinToString(" | ") { call -> "/${call.name}" }.ifBlank { "[Closure]" }
+
+    // ------------------------------------------------------ XiaobaiX slash
+
+    private fun JsonObject.xbStr(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun xbScope(context: ScriptCommandContext, named: Map<String, String>, activeChat: ChatId?): ScopeKey? =
+        context.scopeKey
+            ?: named["chatId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { ScopeKey.of(VariableScopeKind.CHAT, chatId = ChatId(it)) }
+            ?: (activeChat ?: context.chatId)?.let { ScopeKey.of(VariableScopeKind.CHAT, chatId = it) }
+
+    private fun xbPretty(payload: JsonObject): String = xbSlashPrettyJson.encodeToString(JsonElement.serializer(), payload)
+
+    private fun xbOkJson(payload: JsonObject): DomainResult<ScriptExecutionResult> =
+        ok(xbPretty(payload), RawJsonDocument.fromJsonObject(payload))
+
+    private fun xbParseJson(raw: String?): JsonElement? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        runCatching { Json.parseToJsonElement(text) }.getOrNull()?.let { parsed ->
+            if (parsed is JsonObject || parsed is JsonArray || parsed is JsonPrimitive && parsed.isString) return parsed
+        }
+        return runCatching { XiaobaiVarResolver.parseYaml(text) }.getOrNull()
+    }
+
+    private fun xbParseScalar(raw: String): JsonElement {
+        val text = raw.trim()
+        if (text.isEmpty()) return JsonPrimitive("")
+        if (text.startsWith("{") || text.startsWith("[")) {
+            runCatching { Json.parseToJsonElement(text) }.getOrNull()?.let { return it }
+        }
+        if (text.length >= 2 && ((text.first() == '"' && text.last() == '"') || (text.first() == '\'' && text.last() == '\''))) {
+            return JsonPrimitive(text.substring(1, text.length - 1))
+        }
+        if (text.equals("true", true)) return JsonPrimitive(true)
+        if (text.equals("false", true)) return JsonPrimitive(false)
+        if (text.equals("null", true) || text == "~") return JsonNull
+        text.toLongOrNull()?.let { return JsonPrimitive(it) }
+        text.toDoubleOrNull()?.let { return JsonPrimitive(it) }
+        return JsonPrimitive(text)
+    }
+
+    private fun xbRequestObject(args: List<String>, named: Map<String, String>): JsonObject? {
+        named["request"]?.let { raw -> (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject)?.let { return it } }
+        val joined = args.joinToString(" ").trim()
+        if (joined.startsWith("{")) {
+            (runCatching { Json.parseToJsonElement(joined) }.getOrNull() as? JsonObject)?.let { return it }
+        }
+        return null
+    }
+
+    private fun xbFieldString(named: Map<String, String>, request: JsonObject?, vararg keys: String): String? {
+        for (key in keys) {
+            named[key]?.takeIf { it.isNotBlank() }?.let { return it }
+            val element = request?.get(key)
+            val text = when (element) {
+                is JsonPrimitive -> element.contentOrNull
+                null, is JsonNull -> null
+                else -> element.toString()
+            }
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    private fun xbJsonObjectField(named: Map<String, String>, request: JsonObject?, vararg keys: String): JsonObject? {
+        for (key in keys) {
+            (request?.get(key) as? JsonObject)?.let { return it }
+            named[key]?.takeIf { it.isNotBlank() }?.let { raw ->
+                val parsed = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
+                (parsed as? JsonObject)?.let { return it }
+                (XiaobaiVarResolver.parseYaml(raw) as? JsonObject)?.let { return it }
+            }
+            (request?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { raw ->
+                (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun xbJsonArrayField(named: Map<String, String>, request: JsonObject?, vararg keys: String): JsonArray? {
+        for (key in keys) {
+            (request?.get(key) as? JsonArray)?.let { return it }
+            named[key]?.takeIf { it.isNotBlank() }?.let { raw ->
+                (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonArray)?.let { return it }
+            }
+            (request?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { raw ->
+                (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonArray)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun xbBoolField(named: Map<String, String>, request: JsonObject?, key: String, default: Boolean = false): Boolean {
+        named[key]?.takeIf { it.isNotBlank() }?.let { return boolArg(it, default) }
+        (request?.get(key) as? JsonPrimitive)?.booleanOrNull?.let { return it }
+        return default
+    }
+
+    private fun xbDiffJson(entry: VariableDiffEntry): JsonObject = buildJsonObject {
+        put("path", entry.path)
+        put("kind", entry.kind.name)
+        put("oldValue", entry.oldValue ?: JsonNull)
+        put("newValue", entry.newValue ?: JsonNull)
+    }
+
+    private fun xbDiagnosticJson(d: State3Diagnostic): JsonObject = buildJsonObject {
+        put("code", d.code)
+        put("severity", d.severity.name.lowercase())
+        put("message", d.message)
+        put("path", d.path?.let { JsonPrimitive(it) } ?: JsonNull)
+    }
+
+    private fun xbFieldViewJson(view: State3FieldView): JsonObject = buildJsonObject {
+        put("key", view.key)
+        put("label", view.label)
+        put("type", view.type.name.lowercase())
+        put("value", view.value ?: JsonNull)
+        put("computed", view.computed)
+        put("mutable", view.mutable)
+        view.min?.let { put("min", it) }
+        view.max?.let { put("max", it) }
+        if (view.enumValues.isNotEmpty()) put("enum", JsonArray(view.enumValues.map { JsonPrimitive(it) }))
+        if (view.description.isNotBlank()) put("description", view.description)
+    }
+
+    private fun xbDefinitionSummary(def: State3Definition): JsonObject = buildJsonObject {
+        put("ok", true)
+        put("id", def.id)
+        put("title", def.title)
+        put("version", def.version)
+        put("digest", def.digest)
+        put("fields", JsonArray(def.fields.map { field ->
+            buildJsonObject {
+                put("key", field.key)
+                put("label", field.label)
+                put("type", field.type.name.lowercase())
+                put("computed", field.computed)
+                put("mutable", field.mutable)
+                field.defaultValue?.let { put("default", it) }
+                field.min?.let { put("min", it) }
+                field.max?.let { put("max", it) }
+                field.expression?.let { put("expression", it) }
+                if (field.enumValues.isNotEmpty()) put("enum", JsonArray(field.enumValues.map { JsonPrimitive(it) }))
+                if (field.description.isNotBlank()) put("description", field.description)
+            }
+        }))
+        put("settlement", buildJsonObject {
+            put("enabled", def.settlement.enabled)
+            put("clamp", def.settlement.clamp)
+            put("maxRuleSteps", def.settlement.maxRuleSteps)
+            put("ruleCount", def.settlement.rules.size)
+            put("validationRuleCount", def.settlement.validationRules.size)
+            put("rules", JsonArray(def.settlement.rules.map { rule ->
+                buildJsonObject {
+                    put("name", rule.name)
+                    put("condition", rule.condition ?: "")
+                    put("set", JsonObject(rule.set))
+                    put("add", JsonObject(rule.add.mapValues { JsonPrimitive(it.value) }))
+                    rule.message?.let { put("message", it) }
+                }
+            }))
+            put("validationRules", JsonArray(def.settlement.validationRules.map { rule ->
+                buildJsonObject {
+                    put("name", rule.name)
+                    put("path", rule.path ?: "")
+                    put("expression", rule.expression ?: "")
+                    put("required", rule.required)
+                    rule.min?.let { put("min", it) }
+                    rule.max?.let { put("max", it) }
+                    rule.message?.let { put("message", it) }
+                }
+            }))
+        })
+    }
+
+    private fun xbActionJson(action: VareventAction): JsonObject = buildJsonObject {
+        put("kind", action.kind)
+        put("value", action.value)
+        put("path", action.path?.let { JsonPrimitive(it) } ?: JsonNull)
+        action.payload?.let { put("payload", it) }
+        if (action.operations.isNotEmpty()) {
+            put("operations", JsonArray(action.operations.map { op ->
+                buildJsonObject {
+                    put("op", op.type)
+                    put("path", op.path)
+                    op.value?.let { put("value", it) }
+                    op.min?.let { put("min", it) }
+                    op.max?.let { put("max", it) }
+                }
+            }))
+        }
+    }
+
+    private fun xbVareventEventJson(event: VareventEngine.EventDescriptor): JsonObject = buildJsonObject {
+        put("order", event.order)
+        put("id", event.id)
+        put("condition", event.condition ?: "")
+        put("blocks", event.blockIndex)
+        put("blockIndex", event.blockIndex)
+        put("actions", JsonObject(event.actions.mapValues { JsonPrimitive(it.value) }))
+    }
+
+    private suspend fun handleXbGetVar(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+        activeChat: ChatId?,
+    ): DomainResult<ScriptExecutionResult> {
+        val request = xbRequestObject(args, named)
+        val path = xbFieldString(named, request, "path", "name", "key")
+            ?: args.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: return validation("xbgetvar_path_required", "/xbgetvar 需要变量路径")
+        val yamlMode = xbBoolField(named, request, "yaml", false) ||
+            xbFieldString(named, request, "format")?.equals("yaml", true) == true
+        val resolver = resolvedResolver
+        val scope = xbScope(context, named, activeChat)
+        if (resolver != null && scope != null) {
+            val epoch = context.scopeEpoch
+            val result = if (yamlMode) {
+                resolver.xbgetvarYaml(scope, epoch, path, xbBoolField(named, request, "yamlIdx", false))
+            } else {
+                resolver.xbgetvar(scope, epoch, path)
+            }
+            return when (result) {
+                is DomainResult.Err -> result
+                is DomainResult.Ok -> {
+                    val payload = buildJsonObject {
+                        put("ok", true)
+                        put("path", path)
+                        put("text", result.value)
+                    }
+                    ok(result.value, RawJsonDocument.fromJsonObject(payload))
+                }
+            }
+        }
+        val root = (request?.get("variables") as? JsonObject) ?: (context.variables.root as? JsonObject) ?: JsonObject(emptyMap())
+        val value = XiaobaiVarResolver.resolveInRoot(root, path)
+        if (value == null) {
+            val payload = buildJsonObject {
+                put("ok", true)
+                put("path", path)
+                put("value", JsonNull)
+                put("text", "")
+            }
+            return ok("", RawJsonDocument.fromJsonObject(payload))
+        }
+        val output = if (yamlMode) value.toString() else XiaobaiVarResolver.compactValue(value)
+        val payload = buildJsonObject {
+            put("ok", true)
+            put("path", path)
+            put("value", value)
+            put("text", output)
+        }
+        return ok(output, RawJsonDocument.fromJsonObject(payload))
+    }
+
+    private suspend fun handleXbSetVar(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+        activeChat: ChatId?,
+    ): DomainResult<ScriptExecutionResult> {
+        val request = xbRequestObject(args, named)
+        val pathFromNamed = named["path"]?.takeIf { it.isNotBlank() }
+        val requestPath = request?.xbStr("path")?.takeIf { it.isNotBlank() }
+        val path = pathFromNamed ?: requestPath ?: args.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: return validation("xbsetvar_path_required", "/xbsetvar 需要变量路径")
+        val positionalValue = if (pathFromNamed != null || requestPath != null) args.joinToString(" ") else args.drop(1).joinToString(" ")
+        val explicitValue: JsonElement? = when {
+            request != null && request.containsKey("value") -> request["value"]
+            named.containsKey("json") -> runCatching { Json.parseToJsonElement(named["json"].orEmpty()) }.getOrNull() ?: xbParseScalar(named["json"].orEmpty())
+            named.containsKey("value") -> xbParseScalar(named["value"].orEmpty())
+            positionalValue.isNotBlank() -> xbParseScalar(positionalValue)
+            !context.input.isNullOrBlank() -> xbParseScalar(context.input!!)
+            else -> null
+        }
+        val value = explicitValue ?: return validation("xbsetvar_value_required", "/xbsetvar 需要写入值")
+        val resolver = resolvedResolver
+            ?: return validation("xiaobai_vars_service_unavailable", "/xbsetvar 需要可用的变量仓库服务")
+        val scope = xbScope(context, named, activeChat)
+            ?: return validation("scope_required", "/xbsetvar 需要作用域编号或活跃聊天")
+        val result = resolver.xbsetvar(scope, context.scopeEpoch, path, value)
+        if (result is DomainResult.Err) return result
+        val value2 = (result as DomainResult.Ok).value
+        val payload = buildJsonObject {
+            put("ok", true)
+            put("path", value2.path)
+            put("previous", value2.previous ?: JsonNull)
+            put("current", value2.current)
+            put("revision", value2.revision)
+        }
+        return xbOkJson(payload)
+    }
+
+    private fun handleXbState2Rebuild(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> {
+        val inputJson = context.input?.trim()?.takeIf { it.startsWith("{") }
+            ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        val request = xbRequestObject(args, named) ?: inputJson
+        val engine = resolvedState2
+        val initialState = xbJsonObjectField(named, request, "initialState", "state") ?: JsonObject(emptyMap())
+        val guardsRaw = xbJsonArrayField(named, request, "guards")
+        val guards = engine.parseGuards(guardsRaw)
+        val recordsRaw = xbJsonArrayField(named, request, "records", "messages")
+        val records = mutableListOf<State2RebuildRecord>()
+        if (recordsRaw != null) {
+            recordsRaw.forEachIndexed { index, item ->
+                when (item) {
+                    is JsonObject -> {
+                        val messageId = item.xbStr("messageId") ?: item.xbStr("id") ?: ("message-" + index)
+                        val opsRaw = item["operations"] as? JsonArray ?: item["ops"] as? JsonArray
+                        val operations = opsRaw?.let { ops ->
+                            engine.parseBlock(JsonObject(mapOf("updates" to ops)).toString()).orEmpty()
+                        } ?: emptyList()
+                        val floor = (item["floor"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: -1
+                        records += State2RebuildRecord(
+                            messageId = messageId,
+                            swipeId = item.xbStr("swipeId") ?: "0",
+                            floor = floor,
+                            text = item.xbStr("text") ?: item.xbStr("content") ?: "",
+                            operations = operations,
+                        )
+                    }
+                    is JsonPrimitive -> records += State2RebuildRecord(messageId = "message-" + index, text = item.content)
+                    else -> Unit
+                }
+            }
+        }
+        if (records.isEmpty()) {
+            val text = named["text"]?.takeIf { it.isNotBlank() }
+                ?: request?.xbStr("text")?.takeIf { it.isNotBlank() }
+                ?: context.input?.takeUnless { it.trim().startsWith("{") }?.takeIf { it.isNotBlank() }
+                ?: args.joinToString(" ").takeIf { it.isNotBlank() }
+            if (!text.isNullOrBlank()) {
+                records += State2RebuildRecord(messageId = named["messageId"] ?: request?.xbStr("messageId") ?: "message-1", text = text)
+            }
+        }
+        val preview = engine.previewRebuild(initialState, guards, records)
+        if (preview is DomainResult.Err) return preview
+        val p = (preview as DomainResult.Ok).value
+        val payload = buildJsonObject {
+            put("ok", true)
+            put("before", p.before)
+            put("after", p.after)
+            put("steps", JsonArray(p.steps.map { step ->
+                buildJsonObject {
+                    put("messageId", step.messageId)
+                    put("swipeId", step.swipeId)
+                    put("operationCount", step.operationCount)
+                    put("appliedCount", step.appliedCount)
+                    put("rejectedCount", step.rejectedCount)
+                    put("changedPaths", JsonArray(step.changedPaths.map { JsonPrimitive(it) }))
+                    put("diagnostics", JsonArray(step.diagnostics.map { JsonPrimitive(it) }))
+                    put("after", step.after)
+                }
+            }))
+            put("diffs", JsonArray(p.diffs.map { xbDiffJson(it) }))
+            put("diagnostics", JsonArray(p.diagnostics.map { JsonPrimitive(it) }))
+        }
+        return xbOkJson(payload)
+    }
+
+    private fun handleXbState3Eval(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> {
+        val inputJson = context.input?.trim()?.takeIf { it.startsWith("{") }
+            ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        val request = xbRequestObject(args, named) ?: inputJson
+        val engine = resolvedState3
+        val definitionFromRequest = request?.get("definition")
+        val compiled: DomainResult<State3Definition> = when {
+            definitionFromRequest is JsonObject -> engine.compileDefinition(definitionFromRequest)
+            definitionFromRequest is JsonPrimitive && !definitionFromRequest.contentOrNull.isNullOrBlank() ->
+                engine.compileDefinition(definitionFromRequest.contentOrNull!!)
+            named["definition"]?.isNotBlank() == true -> {
+                val raw = named["definition"]!!.trim()
+                val obj = if (raw.startsWith("{")) runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject else null
+                if (obj != null) engine.compileDefinition(obj) else engine.compileDefinition(raw)
+            }
+            definitionFromRequest != null && definitionFromRequest !is JsonNull -> engine.compileDefinition(definitionFromRequest.toString())
+            else -> return validation("xb_state3_definition_required", "/xb-state3-eval 需要状态 3 定义 definition")
+        }
+        if (compiled is DomainResult.Err) return compiled
+        val def = (compiled as DomainResult.Ok).value
+        val state = xbJsonObjectField(named, request, "state") ?: JsonObject(emptyMap())
+        val action = (named["action"] ?: request?.xbStr("action"))?.lowercase()
+        val expression = xbFieldString(named, request, "expression", "expr")
+        val event = xbFieldString(named, request, "event") ?: "turn"
+        return when (action) {
+            "compile" -> xbOkJson(xbDefinitionSummary(def))
+            "init", "initialize" -> {
+                val init = engine.initializeState(def)
+                if (init is DomainResult.Err) return init
+                val initial = (init as DomainResult.Ok).value
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("state", initial)
+                    put("view", engine.projectHostView(initial, def))
+                })
+            }
+            "view" -> {
+                val target = if (state.isEmpty()) (engine.initializeState(def) as? DomainResult.Ok)?.value ?: JsonObject(emptyMap()) else state
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("view", engine.projectHostView(target, def))
+                })
+            }
+            "expr", "eval", "evaluate" -> {
+                if (expression.isNullOrBlank()) return validation("xb_state3_expression_required", "/xb-state3-eval expression 需要表达式")
+                val evaluated = engine.evaluateExpression(expression, state, def)
+                if (evaluated is DomainResult.Err) return evaluated
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("expression", expression)
+                    put("value", (evaluated as DomainResult.Ok).value)
+                })
+            }
+            null, "settle" -> {
+                if (action == null && !expression.isNullOrBlank()) {
+                    val evaluated = engine.evaluateExpression(expression, state, def)
+                    if (evaluated is DomainResult.Err) return evaluated
+                    return xbOkJson(buildJsonObject {
+                        put("ok", true)
+                        put("expression", expression)
+                        put("value", (evaluated as DomainResult.Ok).value)
+                    })
+                }
+                val settled = engine.settle(state, def, event)
+                if (settled is DomainResult.Err) return settled
+                val r = (settled as DomainResult.Ok).value
+                xbOkJson(buildJsonObject {
+                    put("ok", r.valid)
+                    put("definitionId", r.definitionId)
+                    put("event", r.event)
+                    put("changed", r.changed)
+                    put("valid", r.valid)
+                    put("appliedRules", JsonArray(r.appliedRules.map { JsonPrimitive(it) }))
+                    put("diagnostics", JsonArray(r.diagnostics.map { xbDiagnosticJson(it) }))
+                    put("fields", JsonArray(r.fields.map { xbFieldViewJson(it) }))
+                    put("before", r.before)
+                    put("after", r.after)
+                    put("diffs", JsonArray(r.diffs.map { xbDiffJson(it) }))
+                    put("view", engine.projectHostView(r.after, def))
+                })
+            }
+            else -> validation("xb_state3_unknown_action", "未知的状态 3 操作：" + action)
+        }
+    }
+
+    private fun handleXbVarDiff(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> {
+        val inputJson = context.input?.trim()?.takeIf { it.startsWith("{") }
+            ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        val request = xbRequestObject(args, named) ?: inputJson
+        val before: JsonElement? = request?.get("before")
+            ?: named["before"]?.let { xbParseJson(it) }
+            ?: args.getOrNull(0)?.let { xbParseJson(it) }
+        val after: JsonElement? = request?.get("after")
+            ?: named["after"]?.let { xbParseJson(it) }
+            ?: args.getOrNull(1)?.let { xbParseJson(it) }
+        if (before == null || after == null) {
+            return validation("xb_var_diff_input_required", "/xb-var-diff 需要 before 与 after")
+        }
+        val includeUnchanged = xbBoolField(named, request, "includeUnchanged", false)
+        val diffs = XiaobaiStateDiff.compute(before, after, includeUnchanged)
+        val payload = buildJsonObject {
+            put("ok", true)
+            put("count", diffs.size)
+            put("diffs", JsonArray(diffs.map { xbDiffJson(it) }))
+            put("lines", JsonArray(diffs.map { JsonPrimitive(XiaobaiStateDiff.describe(it)) }))
+        }
+        return xbOkJson(payload)
+    }
+
+    private fun handleXbVarevent(
+        args: List<String>,
+        named: Map<String, String>,
+        context: ScriptCommandContext,
+    ): DomainResult<ScriptExecutionResult> {
+        val modes = setOf("parse", "test", "dryrun", "format", "serialize", "actions", "apply")
+        val inputJson = context.input?.trim()?.takeIf { it.startsWith("{") }
+            ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        val explicitMode = (named["action"] ?: named["mode"] ?: inputJson?.xbStr("action"))?.lowercase()?.takeIf { it in modes }
+        val firstArg = args.firstOrNull()?.lowercase()
+        val mode = explicitMode ?: if (firstArg in modes) firstArg!! else "test"
+        val sourceFromArgs = if (firstArg in modes) args.drop(1).joinToString(" ") else args.joinToString(" ")
+        val source = named["source"]?.takeIf { it.isNotBlank() }
+            ?: inputJson?.xbStr("source")?.takeIf { it.isNotBlank() }
+            ?: sourceFromArgs.takeIf { it.isNotBlank() }
+            ?: context.input?.takeUnless { it.trim().startsWith("{") }.orEmpty()
+        val values = (inputJson?.get("values") as? JsonObject)
+            ?: xbJsonObjectField(named, inputJson, "values")
+            ?: JsonObject(emptyMap())
+        return when (mode) {
+            "parse" -> {
+                val parsed = vareventEngine.parse(source)
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("count", parsed.size)
+                    put("blocks", parsed.blocks.size)
+                    put("events", JsonArray(parsed.map { xbVareventEventJson(it) }))
+                })
+            }
+            "format", "serialize" -> {
+                val eventsRaw = named["events"]?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonArray }
+                    ?: (inputJson?.get("events") as? JsonArray)
+                    ?: (if (source.trim().startsWith("[")) runCatching { Json.parseToJsonElement(source.trim()) }.getOrNull() as? JsonArray else null)
+                    ?: return validation("xb_varevent_events_required", "/xb-varevent format 需要事件数组")
+                val events = eventsRaw.mapIndexedNotNull { index, item ->
+                    val obj = item as? JsonObject ?: return@mapIndexedNotNull null
+                    val actions = LinkedHashMap<String, String>()
+                    (obj["actions"] as? JsonObject)?.forEach { (key, value) ->
+                        (value as? JsonPrimitive)?.contentOrNull?.let { actions[key] = it }
+                    }
+                    if (obj.containsKey("display") && !actions.containsKey("display")) {
+                        (obj["display"] as? JsonPrimitive)?.contentOrNull?.let { actions["display"] = it }
+                    }
+                    VareventEngine.EventDescriptor(
+                        order = (obj["order"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: index,
+                        id = obj.xbStr("id") ?: ("event" + (index + 1)),
+                        condition = obj.xbStr("condition"),
+                        variableTargets = emptyList(),
+                        actions = actions,
+                        rawPayload = "",
+                        blockIndex = (obj["blockIndex"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0,
+                    )
+                }
+                val block = vareventEngine.formatVareventBlock(events)
+                val reparsed = vareventEngine.parse(block)
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("block", block)
+                    put("roundtripCount", reparsed.size)
+                })
+            }
+            "actions", "apply" -> {
+                val dry = vareventEngine.dryRun(source) { path -> XiaobaiVarResolver.resolveInRoot(values, path) }
+                if (dry is DomainResult.Err) return dry
+                val result = (dry as DomainResult.Ok).value
+                val initialState = xbJsonObjectField(named, inputJson, "state") ?: JsonObject(emptyMap())
+                val applied = vareventEngine.applyActions(result.actions, initialState, resolvedState2)
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("display", result.display ?: "")
+                    put("displays", JsonArray(applied.displays.map { JsonPrimitive(it) }))
+                    put("slashCommands", JsonArray(applied.slashCommands.map { JsonPrimitive(it) }))
+                    put("setvarPaths", JsonArray(applied.setvarPaths.map { JsonPrimitive(it) }))
+                    put("addvarPaths", JsonArray(applied.addvarPaths.map { JsonPrimitive(it) }))
+                    put("state2Operations", JsonArray(applied.state2Operations.map { op ->
+                        buildJsonObject {
+                            put("op", op.type)
+                            put("path", op.path)
+                            op.value?.let { put("value", it) }
+                        }
+                    }))
+                    put("state3Patches", JsonArray(applied.state3Patches.map { it }))
+                    put("state", applied.state)
+                    put("diagnostics", JsonArray(applied.diagnostics.map { JsonPrimitive(it) }))
+                })
+            }
+            else -> {
+                val dry = vareventEngine.dryRun(source) { path -> XiaobaiVarResolver.resolveInRoot(values, path) }
+                if (dry is DomainResult.Err) return dry
+                val result = (dry as DomainResult.Ok).value
+                xbOkJson(buildJsonObject {
+                    put("ok", true)
+                    put("matched", result.winners.size)
+                    put("display", result.display ?: "")
+                    put("winners", JsonArray(result.winners.map { winner ->
+                        buildJsonObject {
+                            put("eventId", winner.event.id)
+                            put("blockIndex", winner.event.blockIndex)
+                            put("display", winner.display ?: "")
+                            put("actions", JsonArray(winner.actions.map { xbActionJson(it) }))
+                        }
+                    }))
+                    put("actions", JsonArray(result.actions.map { xbActionJson(it) }))
+                    put("diagnostics", JsonArray(result.diagnostics.map { JsonPrimitive(it) }))
+                })
+            }
+        }
+    }
 
     private fun intNamed(named: Map<String, String>, key: String): Int? = named[key]?.trim()?.toIntOrNull()
 

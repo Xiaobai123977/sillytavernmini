@@ -5,41 +5,76 @@ import com.stmini.core.model.DomainResult
 import com.stmini.core.model.RawJsonDocument
 import com.stmini.core.model.ScopeKey
 import com.stmini.core.model.ScopedVariableRepository
+import com.stmini.core.model.VariableCommitResult
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+
+data class XbSetResult(
+    val path: String,
+    val previous: JsonElement?,
+    val current: JsonElement,
+    val revision: Long,
+)
 
 /** Resolves XiaobaiX variable paths against the runtime's revisioned scope snapshot. */
 class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
     suspend fun resolve(scope: ScopeKey, scopeEpoch: Long, path: String): DomainResult<JsonElement?> {
-        val segments = parsePath(path) ?: return DomainResult.Err(DomainError.Validation("invalid_variable_path", "Invalid XiaobaiX variable path"))
+        if (parsePath(path) == null) return DomainResult.Err(DomainError.Validation("invalid_variable_path", "Invalid XiaobaiX variable path"))
         val result = variables.read(scope, scopeEpoch)
         if (result is DomainResult.Err) return result
         val root = (result as DomainResult.Ok).value.data.root
-        var current: JsonElement? = root
-        for (segment in segments) {
-            current = when (val node = current) {
-                is JsonObject -> (segment as? PathSegment.Key)?.let { node[it.value] }
-                is JsonArray -> (segment as? PathSegment.Index)?.let { node.getOrNull(it.value) }
-                is JsonPrimitive -> node.content.takeIf { node.isString }?.let { parseYaml(it) }?.let { nested -> when (nested) {
-                    is JsonObject -> (segment as? PathSegment.Key)?.let { nested[it.value] }
-                    is JsonArray -> (segment as? PathSegment.Index)?.let { nested.getOrNull(it.value) }
-                    else -> null
-                } }
-                else -> null
-            }
-            if (current == null) return DomainResult.Ok(null)
-        }
-        return DomainResult.Ok(current)
+        return DomainResult.Ok(if (root is JsonObject) resolveInRoot(root, path) else null)
     }
 
-    suspend fun xbgetvar(scope: ScopeKey, epoch: Long, path: String): DomainResult<String> = resolve(scope, epoch, path).mapValue(::compactValue)
+    suspend fun xbgetvar(scope: ScopeKey, epoch: Long, path: String): DomainResult<String> =
+        resolve(scope, epoch, path).mapValue { compactValue(it) }
+
     suspend fun xbgetvarYaml(scope: ScopeKey, epoch: Long, path: String, withArrayIndices: Boolean = false): DomainResult<String> =
         resolve(scope, epoch, path).mapValue { value -> if (value == null) "" else toYaml(value, 0, withArrayIndices) }
+
+    /** Writes a variable path into the scoped snapshot using revision-checked read/modify/write with retry. */
+    suspend fun xbsetvar(
+        scope: ScopeKey,
+        epoch: Long,
+        path: String,
+        value: JsonElement,
+        maxAttempts: Int = 3,
+    ): DomainResult<XbSetResult> {
+        val segments = parsePath(path) ?: return DomainResult.Err(DomainError.Validation("invalid_variable_path", "Invalid XiaobaiX variable path"))
+        if (segments.size > XiaobaiStatePaths.MAX_PATH_DEPTH) {
+            return DomainResult.Err(DomainError.Validation("invalid_variable_path", "XiaobaiX variable path is too deep"))
+        }
+        var lastConflict: DomainResult<XbSetResult>? = null
+        repeat(maxAttempts.coerceAtLeast(1)) {
+            val read = variables.read(scope, epoch)
+            if (read is DomainResult.Err) return read
+            val snapshot = (read as DomainResult.Ok).value
+            val root = snapshot.data.root as? JsonObject
+                ?: return DomainResult.Err(DomainError.Validation("invalid_state_root", "Scoped variable root must be a JSON object"))
+            val updated = applyWrite(root, path, value)
+                ?: return DomainResult.Err(DomainError.Validation("invalid_variable_path", "Cannot write XiaobaiX variable path"))
+            val previous = readValue(root, path, resolveStateBacked = true)
+            val write = variables.write(scope, epoch, snapshot.revision, RawJsonDocument.fromJsonObject(updated.first))
+            when (write) {
+                is DomainResult.Err -> return write
+                is DomainResult.Ok -> when (val commit = write.value) {
+                    is VariableCommitResult.Committed -> return DomainResult.Ok(
+                        XbSetResult(path = path, previous = previous, current = value, revision = commit.snapshot.revision)
+                    )
+                    is VariableCommitResult.Conflict -> {
+                        lastConflict = DomainResult.Err(DomainError.Conflict.of("variable", path, setOf("revision"), "变量版本发生变化，请重试"))
+                    }
+                    is VariableCommitResult.ExpiredEpoch -> return DomainResult.Err(
+                        DomainError.AuthOrConfig("expired_epoch", "作用域周期已过期（当前 " + commit.currentEpoch + "）")
+                    )
+                }
+            }
+        }
+        return lastConflict ?: DomainResult.Err(DomainError.Conflict.of("variable", path, setOf("revision"), "变量写入冲突"))
+    }
 
     suspend fun replaceMacros(scope: ScopeKey, epoch: Long, text: String): DomainResult<String> {
         val output = StringBuilder()
@@ -59,8 +94,58 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
         return DomainResult.Ok(output.toString())
     }
 
+    private fun applyWrite(root: JsonObject, path: String, value: JsonElement): Pair<JsonObject, String>? {
+        val normalized = normalizeNamespacePath(path)
+        if (normalized.second != null) {
+            val namespace = normalized.second!!
+            val rest = normalized.third ?: return null
+            val existing = root[namespace] as? JsonObject
+            val doc = LinkedHashMap<String, JsonElement>()
+            existing?.let { doc.putAll(it) }
+            if (doc["state"] is JsonObject) {
+                val state = doc["state"] as? JsonObject ?: JsonObject(emptyMap())
+                val assignedState = XiaobaiStatePaths.assign(state, rest, value) ?: return null
+                doc["state"] = assignedState
+            } else {
+                val assignSource = JsonObject(doc)
+                val assigned = XiaobaiStatePaths.assign(assignSource, rest, value) ?: return null
+                doc.clear()
+                doc.putAll(assigned)
+            }
+            val updatedRoot = LinkedHashMap(root)
+            updatedRoot[namespace] = JsonObject(doc)
+            return JsonObject(updatedRoot) to rest
+        }
+        val assigned = XiaobaiStatePaths.assign(root, path, value) ?: return null
+        return assigned to path
+    }
+
+    private fun readValue(root: JsonObject, path: String, resolveStateBacked: Boolean): JsonElement? {
+        if (!resolveStateBacked) return resolveInRoot(root, path)
+        return resolveInRoot(root, path)
+    }
+
+    private fun normalizeNamespacePath(path: String): Triple<String, String?, String?> {
+        val trimmed = path.trim()
+        val lower = trimmed.lowercase()
+        val prefixPairs = listOf(
+            "littlewhitebox_state2." to XiaobaiStateService.STATE2_NAMESPACE,
+            "state2." to XiaobaiStateService.STATE2_NAMESPACE,
+            "lwb-state3." to XiaobaiStateService.STATE3_NAMESPACE,
+            "state3." to XiaobaiStateService.STATE3_NAMESPACE,
+        )
+        for ((prefix, namespace) in prefixPairs) {
+            if (lower.startsWith(prefix)) {
+                return Triple(namespace, namespace, trimmed.substring(prefix.length))
+            }
+        }
+        return Triple(trimmed, null, null)
+    }
+
     companion object {
         private val XB_GETVAR_MACRO_REGEX = Regex("\\{\\{(xbgetvar|xbgetvar_yaml_idx|xbgetvar_yaml)::([^}]+)\\}\\}", RegexOption.IGNORE_CASE)
+        private val STATE2_PREFIXES = listOf("littlewhitebox_state2.", "state2.", "xbs2.")
+        private val STATE3_PREFIXES = listOf("lwb-state3.", "state3.", "xbs3.")
         private sealed interface PathSegment { data class Key(val value: String) : PathSegment; data class Index(val value: Int) : PathSegment }
 
         private fun parsePath(path: String): List<PathSegment>? {
@@ -104,7 +189,69 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
             return result.takeIf { it.isNotEmpty() }
         }
 
-        private fun compactValue(value: JsonElement?): String = when (value) {
+        /** Reads a path from a JSON root including embedded YAML strings, with State 2/State 3 namespace fallback. */
+        fun resolveInRoot(root: JsonObject, path: String): JsonElement? {
+            val segments = parsePath(path) ?: return null
+            navigate(root, segments)?.let { return it }
+            val trimmed = path.trim()
+            val lower = trimmed.lowercase()
+            if (STATE2_PREFIXES.any { lower.startsWith(it) }) {
+                val prefix = STATE2_PREFIXES.first { lower.startsWith(it) }
+                val rest = trimmed.substring(prefix.length)
+                return resolveInNamespace(root, XiaobaiStateService.STATE2_NAMESPACE, rest)
+            }
+            if (STATE3_PREFIXES.any { lower.startsWith(it) }) {
+                val prefix = STATE3_PREFIXES.first { lower.startsWith(it) }
+                val rest = trimmed.substring(prefix.length)
+                return resolveInNamespace(root, XiaobaiStateService.STATE3_NAMESPACE, rest)
+            }
+            // Fallback: same path inside state namespace documents
+            resolveInNamespace(root, XiaobaiStateService.STATE2_NAMESPACE, trimmed)?.let { return it }
+            resolveInNamespace(root, XiaobaiStateService.STATE3_NAMESPACE, trimmed)?.let { return it }
+            return null
+        }
+
+        private fun resolveInNamespace(root: JsonObject, namespace: String, rest: String): JsonElement? {
+            val doc = root[namespace] ?: return null
+            val restSegments = parsePath(rest)
+            if (rest.isEmpty()) return doc
+            if (restSegments == null) {
+                // maybe numeric/plain key fallback
+                if (doc is JsonObject) return doc[rest]
+                return null
+            }
+            if (doc is JsonObject) {
+                val state = doc["state"]
+                if (state != null) {
+                    navigate(state, restSegments)?.let { return it }
+                }
+                navigate(doc, restSegments)?.let { return it }
+                // doc might itself be the state value when it's a container
+            }
+            return null
+        }
+
+        private fun navigate(start: JsonElement?, segments: List<PathSegment>): JsonElement? {
+            var current: JsonElement? = start
+            for (segment in segments) {
+                current = when (val node = current) {
+                    is JsonObject -> (segment as? PathSegment.Key)?.let { node[it.value] }
+                    is JsonArray -> (segment as? PathSegment.Index)?.let { node.getOrNull(it.value) }
+                    is JsonPrimitive -> node.content.takeIf { node.isString }?.let { parseYaml(it) }?.let { nested -> when (nested) {
+                        is JsonObject -> (segment as? PathSegment.Key)?.let { nested[it.value] }
+                        is JsonArray -> (segment as? PathSegment.Index)?.let { nested.getOrNull(it.value) }
+                        else -> null
+                    } }
+                    else -> null
+                }
+                if (current == null) return null
+            }
+            return current
+        }
+
+        private fun readSingle(root: JsonObject, segments: List<PathSegment>): JsonElement? = navigate(root, segments)
+
+        fun compactValue(value: JsonElement?): String = when (value) {
             null -> ""
             is JsonPrimitive -> if (value.isString) value.content else value.toString()
             else -> value.toString()
@@ -113,29 +260,29 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
         private fun toYaml(value: JsonElement, indent: Int, indexed: Boolean): String {
             val pad = "  ".repeat(indent)
             return when (value) {
-                is JsonObject -> if (value.isEmpty()) "$pad{}" else value.entries.joinToString("\n") { (key, child) ->
+                is JsonObject -> if (value.isEmpty()) pad + "{}" else value.entries.joinToString("\n") { (key, child) ->
                     val formatted = yamlScalar(JsonPrimitive(key))
-                    if (child is JsonObject || child is JsonArray) "$pad$formatted:\n${toYaml(child, indent + 1, indexed)}"
-                    else "$pad$formatted: ${yamlScalar(child)}"
+                    if (child is JsonObject || child is JsonArray) pad + formatted + ":\n" + toYaml(child, indent + 1, indexed)
+                    else pad + formatted + ": " + yamlScalar(child)
                 }
-                is JsonArray -> if (value.isEmpty()) "$pad[]" else value.mapIndexed { index, child ->
+                is JsonArray -> if (value.isEmpty()) pad + "[]" else value.mapIndexed { index, child ->
                     val marker = if (indexed) "  # [$index]" else ""
                     when (child) {
-                        is JsonObject -> if (child.isEmpty()) "$pad- {}$marker" else {
+                        is JsonObject -> if (child.isEmpty()) pad + "- {}" + marker else {
                             val fields = child.entries.toList()
                             val (firstKey, firstValue) = fields.first()
-                            val firstPrefix = "$pad- ${yamlScalar(JsonPrimitive(firstKey))}:"
-                            val firstLine = if (firstValue is JsonObject || firstValue is JsonArray) "$firstPrefix$marker\n${toYaml(firstValue, indent + 2, indexed)}" else "$firstPrefix ${yamlScalar(firstValue)}$marker"
+                            val firstPrefix = pad + "- " + yamlScalar(JsonPrimitive(firstKey)) + ":"
+                            val firstLine = if (firstValue is JsonObject || firstValue is JsonArray) firstPrefix + marker + "\n" + toYaml(firstValue, indent + 2, indexed) else firstPrefix + " " + yamlScalar(firstValue) + marker
                             (listOf(firstLine) + fields.drop(1).map { (key, item) ->
-                                val prefix = "${"  ".repeat(indent + 1)}${yamlScalar(JsonPrimitive(key))}:"
-                                if (item is JsonObject || item is JsonArray) "$prefix\n${toYaml(item, indent + 2, indexed)}" else "$prefix ${yamlScalar(item)}"
+                                val prefix = "  ".repeat(indent + 1) + yamlScalar(JsonPrimitive(key)) + ":"
+                                if (item is JsonObject || item is JsonArray) prefix + "\n" + toYaml(item, indent + 2, indexed) else prefix + " " + yamlScalar(item)
                             }).joinToString("\n")
                         }
-                        is JsonArray -> "$pad-$marker\n${toYaml(child, indent + 1, indexed)}"
-                        else -> "$pad- ${yamlScalar(child)}$marker"
+                        is JsonArray -> pad + "-" + marker + "\n" + toYaml(child, indent + 1, indexed)
+                        else -> pad + "- " + yamlScalar(child) + marker
                     }
                 }.joinToString("\n")
-                else -> "$pad${yamlScalar(value)}"
+                else -> pad + yamlScalar(value)
             }
         }
 
@@ -144,7 +291,7 @@ class XiaobaiVarResolver(private val variables: ScopedVariableRepository) {
             val primitive = value as? JsonPrimitive ?: return value.toString()
             if (!primitive.isString) return primitive.toString()
             val text = primitive.content
-            return if (text.isEmpty() || text.trim() != text || text in setOf("null", "true", "false", "~") || text.toDoubleOrNull() != null || text.any { it in ":#{}[],&*!|>'\"%@`\n\r" })
+            return if (text.isEmpty() || text.trim() != text || text in setOf("null", "true", "false", "~") || text.toDoubleOrNull() != null || text.any { it in ":#{}[],&*!|>'\"%@\u0060\n\r" })
                 JsonPrimitive(text).toString() else text
         }
 
