@@ -328,7 +328,7 @@ class ZipBackupService(
         }
 
     private fun isBinaryBlob(key: String): Boolean {
-        if (key.startsWith("media_att:") || key.startsWith(CHAT_BG_KEY_PREFIX)) return true
+        if (key.startsWith("media_att:") || key.startsWith(CHAT_BG_KEY_PREFIX) || key.startsWith(CHAR_SPRITE_KEY_PREFIX) || key.startsWith(AUDIO_TRACK_KEY_PREFIX)) return true
         val head = ByteArray(8)
         val n = blobStore.openInputStream(key)?.use { it.read(head) } ?: return false
         if (n < 4) return false
@@ -459,6 +459,16 @@ class ZipBackupService(
 
         fun isAppearanceKey(key: String): Boolean =
             key == APPEARANCE_CONFIG_KEY || key.startsWith(CHAT_BG_KEY_PREFIX)
+
+        /** Batch 9A (P2-06): expression sprites and BGM/ambient audio tracks + their config JSON keys. */
+        const val EXPRESSIONS_CONFIG_KEY = "expressions_config"
+        const val AUDIO_PLAYER_CONFIG_KEY = "audio_player_config"
+        const val CHAR_SPRITE_KEY_PREFIX = "char_sprite:"
+        const val AUDIO_TRACK_KEY_PREFIX = "audio_track:"
+
+        fun isExpressionAudioKey(key: String): Boolean =
+            key == EXPRESSIONS_CONFIG_KEY || key == AUDIO_PLAYER_CONFIG_KEY ||
+                key.startsWith(CHAR_SPRITE_KEY_PREFIX) || key.startsWith(AUDIO_TRACK_KEY_PREFIX)
 
         private const val BUFFER_SIZE = 64 * 1024
         private const val MAX_ENTRIES = 10_000

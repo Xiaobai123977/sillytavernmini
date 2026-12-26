@@ -1,0 +1,95 @@
+{
+  "parent": "app-platform",
+  "nodes": [
+    {
+      "id": "app-platform-expression-sprite-store",
+      "name": "ExpressionSpriteStore",
+      "kind": "store",
+      "summary": "基于 RecoverableBlobStore 的角色立绘与表情配置存储（expressions_config + char_sprite:*）",
+      "description": "ExpressionSpriteStore.kt 管理 StateFlow<ExpressionConfig>、单角色立绘增删与 reload、12 MiB 上限、无引用 blob 清理与精确->默认->neutral->首张立绘解析优先级，按 characterId 严格隔离。",
+      "constraints": [
+        "立绘大小上限 12 MiB，超出返回 Validation 错误且不写入配置",
+        "替换与删除立绘时清理不再被引用的 char_sprite:* blob",
+        "解析立绘严格限定在目标 characterId 的映射内"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/ExpressionSpriteStore.kt",
+          "symbols": ["ExpressionSpriteStore"]
+        }
+      ]
+    },
+    {
+      "id": "app-platform-bgm-ambient-player",
+      "name": "AndroidBgmAmbientPlayer",
+      "kind": "adapter",
+      "summary": "实现 AudioPlayerPort 的双通道 BGM/环境音播放器，桥接 Tavern api_audio 与 /audio 指令",
+      "description": "AndroidBgmAmbientPlayer.kt 以两个独立 MediaPlayer 管理 BGM 与 AMBIENT 播放、列表/单曲/随机/单次循环、音量与静音；播放列表与音量持久化在 audio_player_config，本地音频字节存于 audio_track:*（<= 32 MiB）并落盘 cache 临时文件；JVM 或 MediaPlayer 不可用时安全退化为纯状态机；release 幂等清理全部 MediaPlayer 与临时文件。",
+      "constraints": [
+        "BGM 与 AMBIENT 互不干扰且可并发播放",
+        "本地音频单文件上限 32 MiB，未引用 audio_track:* blob 自动清理",
+        "所有 MediaPlayer 操作包裹 try/catch，release 后所有操作安全无副作用"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/platform/AndroidBgmAmbientPlayer.kt",
+          "symbols": ["AndroidBgmAmbientPlayer"]
+        }
+      ]
+    },
+    {
+      "id": "app-feature-chat-expression-audio-overlays",
+      "name": "Expression Sprite & Audio Overlays",
+      "kind": "ui",
+      "summary": "聊天下沉立绘浮层、迷你音频胶囊与双通道音频播放控制面板",
+      "description": "ExpressionAndAudioOverlays.kt 提供 ChatExpressionSpriteOverlay（1280px 降采样 + FLOATING/VISUAL_NOVEL 双形态）、ChatAudioMiniBar 与 AudioPlayerControlPanel（列表、URL 添加、本地导入、循环/音量/静音控制）。",
+      "constraints": [
+        "立绘使用 BitmapFactory.Options.inSampleSize 降采样至 <= 1280px 防 OOM",
+        "聊天页无曲目且无播放时不显示迷你音频条"
+      ],
+      "code_anchors": [
+        {
+          "path": "app/src/main/kotlin/com/stmini/app/feature/chat/ExpressionAndAudioOverlays.kt",
+          "symbols": [
+            "decodeSpriteImageBitmap",
+            "ChatExpressionSpriteOverlay",
+            "ChatAudioMiniBar",
+            "AudioPlayerControlPanel"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "app-platform-expression-sprite-store",
+      "to": "core-engine-expression-classifier-store",
+      "label": "使用 ExpressionConfigCodec 与情绪标准化",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-expression-sprite-store",
+      "to": "core-storage-store",
+      "label": "通过 RecoverableBlobStore 原子持久化",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-bgm-ambient-player",
+      "to": "core-model-expression-audio-models",
+      "label": "实现 AudioPlayerPort 双通道契约",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-platform-bgm-ambient-player",
+      "to": "core-storage-store",
+      "label": "持久化 audio_player_config 与 audio_track:* blob",
+      "direction": "oneway"
+    },
+    {
+      "from": "app-feature-chat-expression-audio-overlays",
+      "to": "app-platform-bgm-ambient-player",
+      "label": "本地音频导入支持 AndroidBgmAmbientPlayer.saveLocalTrack",
+      "direction": "oneway"
+    }
+  ]
+}

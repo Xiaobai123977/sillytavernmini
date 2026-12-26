@@ -935,6 +935,7 @@ internal fun XiaobaiAudioPreviewDialog(
     chatId: ChatId,
     currentMessage: ChatMessage?,
     onDismiss: () -> Unit,
+    audioPlayer: com.stmini.core.model.AudioPlayerPort? = null,
 ) {
     val palette = StminiThemeTokens.palette
     val scope = rememberCoroutineScope()
@@ -1049,6 +1050,15 @@ internal fun XiaobaiAudioPreviewDialog(
             }
         }
 
+        if (audioPlayer != null) {
+            XiaobaiSectionTitle("双通道播放器（BGM + 环境音）", subtitle = "实时控制音乐与环境音播放列表")
+            AudioPlayerControlPanel(
+                player = audioPlayer,
+                onImportLocalTrack = { kind -> notice = "请通过音频控制面板导入 ${kind.labelZh}"; noticeError = false },
+                onNotify = { msg, isErr -> notice = msg; noticeError = isErr },
+            )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SecondaryOutlineButton(
                 "停止全部音频",
@@ -1078,6 +1088,7 @@ internal fun XiaobaiTasksAndTemplatesHost(
     onInsertText: (String) -> Unit,
     onDismiss: () -> Unit,
     onBanner: (String, Boolean) -> Unit,
+    audioPlayer: com.stmini.core.model.AudioPlayerPort? = null,
 ) {
     when (dialog) {
         null -> Unit
@@ -1103,6 +1114,7 @@ internal fun XiaobaiTasksAndTemplatesHost(
             chatId = chatId,
             currentMessage = currentMessage,
             onDismiss = onDismiss,
+            audioPlayer = audioPlayer,
         )
     }
 }

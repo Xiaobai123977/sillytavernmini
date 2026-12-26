@@ -235,6 +235,30 @@
     "app-feature-chat-translate-caption": {
       "status": "probed",
       "note": "Batch 8C (P2-05): SettingsTranslateCaptionScreen + MessageTranslationWidgets + SettingsScreen optional onOpenTranslateCaption row verified via :app:compileDebugKotlin + :app:testDebugUnitTest green."
+    },
+    "core-model-expression-audio-models": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): Pure-JVM ExpressionAndAudioModels.kt (ExpressionDisplayMode, ExpressionCatalog 18 emotions + zh labels, CharacterSpriteBinding, ExpressionConfig, AudioChannelKind, AudioRepeatMode, AudioTrackItem, AudioChannelState, AudioPlayerState, AudioPlayerPort) 0 Android/File imports; :core-model:test green."
+    },
+    "core-engine-expression-classifier-store": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): ExpressionClassifier (explicit [emotion:x]/[表情:x]/<emotion>/{{emotion::x}} tags, zh/en aliases + keyword scoring, <think> strip, availableEmotions fallback) + ExpressionConfigCodec + AudioTrackCodec verified via Batch9ExpressionClassifierTest (7/7) and AndroidIcuRegexGuardTest."
+    },
+    "app-platform-expression-sprite-store": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): ExpressionSpriteStore (expressions_config + char_sprite:* via RecoverableBlobStore, 12 MiB cap, orphan cleanup, characterId-scoped exact->default->neutral->first resolution) verified via Batch9ExpressionAndAudioPlayerTest."
+    },
+    "app-platform-bgm-ambient-player": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): AndroidBgmAmbientPlayer dual independent MediaPlayer channels (BGM+AMBIENT), audio_player_config + audio_track:* persistence (32 MiB cap), safe JVM/headless fallback, handleTavernAudioEvent/applyTavernAudioCommand/executeSlashAudio + idempotent release verified via Batch9ExpressionAndAudioPlayerTest."
+    },
+    "app-feature-chat-expression-audio-overlays": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): ChatExpressionSpriteOverlay (inSampleSize <=1280px decode, FLOATING & VISUAL_NOVEL cards), ChatAudioMiniBar, AudioPlayerControlPanel verified via :app:compileDebugKotlin + :app:testDebugUnitTest (139 tests)."
+    },
+    "zip-backup-batch9a": {
+      "status": "probed",
+      "note": "Batch 9A (P2-06): ZipBackupService routes char_sprite:* and audio_track:* as binary STORED blobs and includes expressions_config/audio_player_config in backup/restore; Batch9ExpressionAudioBackupTest 2/2 OVERWRITE & MERGE byte-for-byte + legacy archive compatibility."
     }
   },
   "checks": [
@@ -612,6 +636,26 @@
       "name": "batch8-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 8 (P2-03 + P2-04 + P2-05) coordinator final verification after merging all 3 parallel workers, fixing MessageTranslateActionButton clickable, and wiring AppearanceAndThemeStore/MainActivity/StminiWebViewHost customCss/ChatBackgroundLayer/TranslateAndCaptionService/ChatFacadeImpl imageCaptionHook/StminiNavGraph: 830/830 unit tests passed (core-model 30, core-storage 117, core-llm 89, core-engine 356, core-runtime 103, app 135), :app:assembleDebug passed (19.83 MB, 0 new deps), topology coverage 269/269 (0 gaps)."
+    },
+    {
+      "name": "batch9a-core-model-and-storage-tests",
+      "status": "passed",
+      "note": "gradlew :core-model:test :core-storage:test --no-daemon BUILD SUCCESSFUL (incl. Batch9ExpressionAudioBackupTest 2/2 OVERWRITE & MERGE + legacy archive)."
+    },
+    {
+      "name": "batch9a-core-engine-and-icu-guard",
+      "status": "passed",
+      "note": "gradlew :core-engine:test --tests \"com.stmini.core.engine.expression.*\" --tests \"com.stmini.core.engine.regex.AndroidIcuRegexGuardTest\" --no-daemon BUILD SUCCESSFUL (Batch9ExpressionClassifierTest 7/7 + ICU4C guard 3/3)."
+    },
+    {
+      "name": "batch9a-app-tests-and-compile",
+      "status": "passed",
+      "note": "gradlew :app:testDebugUnitTest :app:compileDebugKotlin --no-daemon BUILD SUCCESSFUL (139/139 app unit tests incl. Batch9ExpressionAndAudioPlayerTest 4/4)."
+    },
+    {
+      "name": "batch9a-topology-coverage-and-boundaries",
+      "status": "passed",
+      "note": "worker topology --mode coverage: 274/274 owned_files, 0 unowned_files, 0 gaps. 0 new Gradle deps; forbidden parallel-worker files untouched."
     }
   ],
   "passes": {}

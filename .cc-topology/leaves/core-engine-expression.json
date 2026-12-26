@@ -1,0 +1,35 @@
+{
+  "parent": "core-engine-facade",
+  "nodes": [
+    {
+      "id": "core-engine-expression-classifier-store",
+      "name": "Expression Classifier & Expression/Audio Codecs",
+      "kind": "component",
+      "summary": "显式标签与中英关键词表情分类器 + ExpressionConfigCodec 与 AudioTrackCodec",
+      "description": "ExpressionClassifierAndStore.kt 提供 ExpressionClassifier.detectEmotion（支持 [emotion:x]、[表情:x]、<emotion>、{{emotion::x}}、中英文别名、<think> 剥离、availableEmotions 约束回退）以及纯 JVM JSON 编解码 ExpressionConfigCodec 和 AudioTrackCodec。",
+      "constraints": [
+        "所有正则兼容 Android ICU4C（无未转义花括号或非法字符类闭合符）",
+        "<think> 内内容绝不参与表情判断",
+        "非空 availableEmotions 时返回值必定属于 availableEmotions"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/expression/ExpressionClassifierAndStore.kt",
+          "symbols": [
+            "ExpressionClassifier",
+            "ExpressionConfigCodec",
+            "AudioTrackCodec"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "core-engine-expression-classifier-store",
+      "to": "core-model-expression-audio-models",
+      "label": "编解码与分类表达式依赖 core-model 表情与音频模型",
+      "direction": "oneway"
+    }
+  ]
+}
