@@ -508,6 +508,11 @@
       "name": "batch7c-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files 258, owned_files 258, unowned_files 0, gaps 0. Registered core-llm-clients-edge-tts (EdgeTtsClient.kt) and app-platform-speech-input (AndroidSpeechInput.kt) in 2-space UTF-8 leaf JSON."
+    },
+    {
+      "name": "batch7c-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 7C (P2-08) coordinator final verification: 768/768 unit tests passed (core-model 30, core-storage 115, core-llm 71, core-engine 327, core-runtime 103, app 122), :app:assembleDebug passed (20.31 MB, 0 new deps), topology coverage 258/258 (0 gaps)."
     }
   ],
   "passes": {}

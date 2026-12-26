@@ -146,8 +146,8 @@ fun SettingsSpeechScreen(
             sttKey.isNotBlank() -> SecretUpdate.Set(SecretMaterial.of(sttKey))
             else -> SecretUpdate.Keep
         }
-        if (sttUpdate != SecretUpdate.Keep && container.speechConfigRepository is com.stmini.app.platform.PersistentSpeechConfigRepository) {
-            (container.speechConfigRepository as com.stmini.app.platform.PersistentSpeechConfigRepository).saveSttSecret(sttUpdate)
+        if (sttUpdate != SecretUpdate.Keep) {
+            (container.speechConfigRepository as? com.stmini.app.platform.PersistentSpeechConfigRepository)?.saveSttSecret(sttUpdate)
         }
         ttsKey = ""
         sttKey = ""
