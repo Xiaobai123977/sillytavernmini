@@ -125,6 +125,27 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
         }
     }
 
+    /**
+     * Requests an in-place DOM update of an already-registered card.
+     * Pure HTML/CSS fragments reuse the existing iframe; script cards defer until a full render.
+     */
+    fun updateCardHtml(
+        floorId: String,
+        html: String,
+        scripts: List<String> = emptyList(),
+        allowFullReload: Boolean = false,
+    ): WebViewCardUpdateResult {
+        if (floorId.isBlank()) return WebViewCardUpdateResult.NO_CARD
+        val active = attachedHost ?: return WebViewCardUpdateResult.NO_CARD
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            kotlinx.coroutines.MainScope().launch {
+                if (attachedHost === active) active.updateCardHtml(floorId, html, scripts, allowFullReload)
+            }
+            return WebViewCardUpdateResult.DEFERRED
+        }
+        return active.updateCardHtml(floorId, html, scripts, allowFullReload)
+    }
+
     fun submitRenderRequest(request: WebViewRenderRequest) {
         val active = attachedHost
         if (statusMutable.value.generation == generationMutable.value && statusMutable.value.state == HostLifecycleState.READY && active != null) render(active, request)

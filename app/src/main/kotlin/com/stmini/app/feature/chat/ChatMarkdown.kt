@@ -13,7 +13,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -40,88 +44,20 @@ internal data class ParsedVoiceMessage(
 internal data class ExtractedHtmlContent(
     val visibleMarkdown: String,
     val htmlBlocks: List<String>,
-)
-
-private val htmlTagInBlockRegex = Regex("""<\s*(?:!doctype|html|head|body|style|script|div|details|iframe|canvas|svg)\b""", RegexOption.IGNORE_CASE)
-private val bareHtmlDocumentRegex = Regex("""<!doctype\s+html\b[\s\S]*?</html>|<html\b[\s\S]*?</html>""", RegexOption.IGNORE_CASE)
-private val standaloneHtmlBlockRegex = Regex("""^\s*(?:<!doctype\s+html\b[\s\S]*?</html>|<(?:body|details|style|script|iframe|canvas|div)\b[\s\S]*?</(?:body|details|style|script|iframe|canvas|div)>)\s*$""", RegexOption.IGNORE_CASE)
-private val openingFenceRegex = Regex("""^[ \t]*(`{3,})(.*)$""")
-private val excessiveBlankLinesRegex = Regex("""\n{3,}""")
+    val segments: List<MixedContentSegment> = emptyList(),
+) {
+    val orderedSegments: List<MixedContentSegment>
+        get() = segments.ifEmpty {
+            buildList {
+                if (visibleMarkdown.isNotBlank()) add(MixedContentSegment.Markdown(visibleMarkdown))
+                htmlBlocks.forEach { html -> if (html.isNotBlank()) add(MixedContentSegment.Html(html)) }
+            }
+        }
+}
 
 internal fun extractHtmlCardBlocks(body: String): ExtractedHtmlContent {
     if (body.isBlank()) return ExtractedHtmlContent("", emptyList())
-    val normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    val lines = normalized.split('\n')
-    val htmlBlocks = mutableListOf<String>()
-    val visibleParts = mutableListOf<String>()
-    val proseBuffer = mutableListOf<String>()
-
-    fun flushProseSegment() {
-        if (proseBuffer.isEmpty()) return
-        val segment = proseBuffer.joinToString("\n")
-        proseBuffer.clear()
-        val stripped = bareHtmlDocumentRegex.replace(segment) { match ->
-            val rawHtml = match.value.trim()
-            if (rawHtml.isNotEmpty()) htmlBlocks += rawHtml
-            ""
-        }
-        if (stripped.trim().isNotEmpty() && standaloneHtmlBlockRegex.matches(stripped.trim())) {
-            htmlBlocks += stripped.trim()
-            visibleParts += ""
-        } else {
-            visibleParts += stripped
-        }
-    }
-
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        val openMatch = openingFenceRegex.matchEntire(line)
-        if (openMatch == null) {
-            proseBuffer += line
-            i++
-            continue
-        }
-        val fenceChars = openMatch.groupValues[1]
-        val infoString = openMatch.groupValues[2].trim()
-        val lang = infoString.substringBefore(' ').substringBefore('\t').lowercase()
-        val closeRegex = Regex("""^[ \t]*`{${fenceChars.length},}[ \t]*$""")
-
-        val codeLines = mutableListOf<String>()
-        var j = i + 1
-        var closed = false
-        while (j < lines.size) {
-            if (closeRegex.matches(lines[j])) {
-                closed = true
-                break
-            }
-            codeLines += lines[j]
-            j++
-        }
-
-        val code = codeLines.joinToString("\n")
-        val isHtmlFence = lang == "html" || lang == "htm" ||
-            (lang.isEmpty() && htmlTagInBlockRegex.containsMatchIn(code))
-
-        if (isHtmlFence && (closed || lang == "html" || lang == "htm")) {
-            flushProseSegment()
-            val cleanHtml = code.trim()
-            if (cleanHtml.isNotEmpty()) htmlBlocks += cleanHtml
-        } else {
-            // Preserve non-HTML fenced code blocks untouched without running bare-HTML stripping inside them.
-            flushProseSegment()
-            val endIndex = if (closed) j else lines.lastIndex
-            visibleParts += lines.subList(i, endIndex + 1).joinToString("\n")
-        }
-        i = if (closed) j + 1 else lines.size
-    }
-    flushProseSegment()
-
-    val visibleMarkdown = visibleParts
-        .joinToString("\n")
-        .let { excessiveBlankLinesRegex.replace(it, "\n\n") }
-        .trim()
-    return ExtractedHtmlContent(visibleMarkdown = visibleMarkdown, htmlBlocks = htmlBlocks)
+    return extractMixedHtmlContent(body)
 }
 
 internal fun containsCommunityHtmlCard(text: String): Boolean =
@@ -249,6 +185,9 @@ internal sealed interface MdBlock {
     data class Quote(val text: String) : MdBlock
     data class CodeBlock(val lang: String, val code: String) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
+    data class Details(val summary: String, val body: String, val open: Boolean = false) : MdBlock
+    data class Centered(val text: String) : MdBlock
+    data object Divider : MdBlock
 }
 
 private val tableSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
@@ -267,10 +206,50 @@ private fun isTableSeparatorLine(line: String): Boolean {
     return cells.isNotEmpty() && cells.all { tableSeparatorCellRegex.matches(it) }
 }
 
+private const val MAX_NATIVE_HTML_DEPTH = 8
+
 internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     if (raw.isBlank()) return emptyList()
-    val lines = raw.lines()
+    val normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    return parseMarkdownBlocksInternal(normalized, depth = 0)
+}
+
+private fun parseMarkdownBlocksInternal(normalized: String, depth: Int): List<MdBlock> {
+    if (normalized.isBlank()) return emptyList()
     val blocks = mutableListOf<MdBlock>()
+    val ranges = if (depth <= MAX_NATIVE_HTML_DEPTH) findTopLevelNativeHtmlBlocks(normalized) else emptyList()
+    var cursor = 0
+    ranges.forEach { range ->
+        if (range.start > cursor) {
+            parseRegularMarkdownChunk(normalized.substring(cursor, range.start), blocks)
+        }
+        val innerStart = range.openTagEnd.coerceIn(0, normalized.length)
+        val innerEnd = range.closeTagStart.coerceIn(innerStart, normalized.length)
+        val inner = normalized.substring(innerStart, innerEnd)
+        when (range.tag) {
+            "details" -> {
+                val (summary, body) = splitDetailsContent(inner)
+                if (depth < MAX_NATIVE_HTML_DEPTH) {
+                    blocks += MdBlock.Details(summary = summary, body = body, open = range.open)
+                } else {
+                    val visible = listOf(summary, body).filter { it.isNotBlank() }.joinToString("\n\n")
+                    if (visible.isNotBlank()) blocks += MdBlock.Paragraph(visible)
+                }
+            }
+            "center" -> if (inner.isNotBlank()) blocks += MdBlock.Centered(inner.trim())
+            "blockquote" -> if (inner.isNotBlank()) blocks += MdBlock.Quote(inner.trim())
+        }
+        cursor = range.endExclusive.coerceIn(cursor, normalized.length)
+    }
+    if (cursor < normalized.length) {
+        parseRegularMarkdownChunk(normalized.substring(cursor), blocks)
+    }
+    return blocks
+}
+
+private fun parseRegularMarkdownChunk(raw: String, blocks: MutableList<MdBlock>) {
+    if (raw.isBlank()) return
+    val lines = raw.split('\n')
     var i = 0
     val para = mutableListOf<String>()
     fun flushPara() {
@@ -331,66 +310,67 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 blocks += MdBlock.Quote(quoteLines.joinToString("\n"))
                 continue
             }
+            isStandaloneHrLine(trimmed.trimEnd()) -> {
+                flushPara()
+                blocks += MdBlock.Divider
+            }
             line.isBlank() -> flushPara()
             else -> para += line
         }
         i++
     }
     flushPara()
-    return blocks
 }
 
-private fun buildInlineMarkdown(
+private fun isStandaloneHrLine(line: String): Boolean {
+    if (!line.startsWith("<hr", ignoreCase = true)) return false
+    if (line.length <= 3) return false
+    val next = line[3]
+    if (!next.isWhitespace() && next != '>' && next != '/') return false
+    val tag = scanHtmlTagAt(line, 0) ?: return false
+    return !tag.closing && tag.name == "hr" && tag.endExclusive == line.length
+}
+
+internal fun buildInlineMarkdown(
     text: String,
-    codeBg: androidx.compose.ui.graphics.Color,
-    codeFg: androidx.compose.ui.graphics.Color,
+    codeBg: Color,
+    codeFg: Color,
 ): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    while (i < text.length) {
-        when {
-            text.startsWith("**", i) -> {
-                val end = text.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(text.substring(i + 2, end))
-                    }
-                    i = end + 2
-                } else {
-                    append(text[i]); i++
-                }
-            }
-            text[i] == '*' && !text.startsWith("**", i) -> {
-                val end = text.indexOf('*', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
-                    }
-                    i = end + 1
-                } else {
-                    append(text[i]); i++
-                }
-            }
-            text[i] == '`' -> {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBg,
-                            color = codeFg,
-                        ),
-                    ) {
-                        append(" ${text.substring(i + 1, end)} ")
-                    }
-                    i = end + 1
-                } else {
-                    append(text[i]); i++
-                }
-            }
-            else -> {
-                append(text[i])
-                i++
-            }
+    val spans = parseInlineRichSpans(text)
+    spans.forEach { span ->
+        if (span.text.isEmpty()) return@forEach
+        val st = span.style
+        val decorations = buildList {
+            if (st.underline) add(TextDecoration.Underline)
+            if (st.lineThrough) add(TextDecoration.LineThrough)
+        }
+        val baseStyle = SpanStyle(
+            color = when {
+                st.colorArgb != null -> Color(st.colorArgb)
+                st.monospace -> codeFg
+                else -> Color.Unspecified
+            },
+            background = when {
+                st.backgroundArgb != null -> Color(st.backgroundArgb)
+                st.monospace -> codeBg
+                else -> Color.Unspecified
+            },
+            fontWeight = if (st.bold) FontWeight.Bold else null,
+            fontStyle = if (st.italic) FontStyle.Italic else null,
+            textDecoration = when {
+                decorations.isEmpty() -> null
+                decorations.size == 1 -> decorations[0]
+                else -> TextDecoration.combine(decorations)
+            },
+            fontFamily = if (st.monospace) FontFamily.Monospace else null,
+        )
+        val style = if (st.fontSizeScale != 1f) baseStyle.copy(fontSize = (14f * st.fontSizeScale).sp) else baseStyle
+        val ruby = span.rubyText
+        if (!ruby.isNullOrEmpty()) {
+            withStyle(style) { append(span.text) }
+            withStyle(style.copy(fontSize = (10f * st.fontSizeScale).sp)) { append("(" + ruby + ")") }
+        } else {
+            withStyle(style) { append(span.text) }
         }
     }
 }
@@ -407,6 +387,74 @@ internal fun EditorialMarkdownText(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { block ->
             when (block) {
+                is MdBlock.Details -> {
+                    var expanded by remember(block.summary, block.body, block.open) { mutableStateOf(block.open) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(StminiShapes.Medium)
+                            .background(palette.surfaceSunk.copy(alpha = 0.55f))
+                            .border(1.dp, palette.hairline, StminiShapes.Medium),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expanded = !expanded }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (expanded) "▾" else "▸",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondary,
+                            )
+                            Text(
+                                buildInlineMarkdown(block.summary.ifBlank { "详情" }, palette.surfaceSunk, palette.ink),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = voice.fontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (expanded) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (block.body.isNotBlank()) {
+                                    EditorialMarkdownText(
+                                        markdown = block.body,
+                                        collapseAllCodeBlocks = collapseAllCodeBlocks,
+                                    )
+                                } else {
+                                    Text(
+                                        "（无内容）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.tertiary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                is MdBlock.Centered -> {
+                    Text(
+                        buildInlineMarkdown(block.text, palette.surfaceSunk, palette.ink),
+                        modifier = Modifier.fillMaxWidth(),
+                        style = voice,
+                        color = palette.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                is MdBlock.Divider -> {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                    }
+                }
                 is MdBlock.Heading -> {
                     val headingStyle = when (block.level) {
                         1, 2 -> MaterialTheme.typography.headlineSmall

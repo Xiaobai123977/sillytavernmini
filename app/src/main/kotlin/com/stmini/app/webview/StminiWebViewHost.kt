@@ -36,6 +36,15 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/** Result of a streaming card DOM update request. */
+enum class WebViewCardUpdateResult {
+    UPDATED_IN_PLACE,
+    THROTTLED,
+    FULL_RELOADED,
+    DEFERRED,
+    NO_CARD,
+}
+
 /** Activity-scoped WebView. Lifecycle and transport callbacks run on the main thread. */
 class StminiWebViewHost internal constructor(
     val view: WebView,
@@ -53,9 +62,19 @@ class StminiWebViewHost internal constructor(
     private val localAssetResolver: WebViewLocalAssetResolver? = null,
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
-    private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
-                            val chatId: ChatId?, val messageId: MessageId?, val swipeIndex: Int?, val extensionId: String?,
-                            val scripts: List<String>, val initContext: kotlinx.serialization.json.JsonObject) {
+    private data class Card(
+        val id: String,
+        val documentId: String,
+        val capabilities: Set<String>,
+        val chatId: ChatId?,
+        val messageId: MessageId?,
+        val swipeIndex: Int?,
+        val extensionId: String?,
+        val scripts: List<String>,
+        val initContext: kotlinx.serialization.json.JsonObject,
+        val streamingEligible: Boolean,
+        val streamGate: StreamingHtmlUpdateGate,
+    ) {
         val path get() = "/card/$documentId"
         var frame: NativeFrameSession.Frame? = null
     }
@@ -194,12 +213,81 @@ class StminiWebViewHost internal constructor(
             val documentId = UUID.randomUUID().toString()
             cards.remove(id)?.let { old -> resources.remove(old.path); old.frame?.let { session.remove(it.id) } }
             session[id]?.let { session.installDocument(it, documentId) }
-            val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId, scripts, initContext)
+            val streamingEligible = scripts.isEmpty() && WebViewBootstrapBuilder.isPureStreamingFragment(html)
+            val card = Card(
+                id = id,
+                documentId = documentId,
+                capabilities = grants,
+                chatId = trustedChatId,
+                messageId = messageId,
+                swipeIndex = swipeIndex,
+                extensionId = extensionId,
+                scripts = scripts,
+                initContext = initContext,
+                streamingEligible = streamingEligible,
+                streamGate = StreamingHtmlUpdateGate(initialHash = stableHtmlHash64(html)),
+            )
             resources[card.path] = requestInterceptor
                 .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext, themeTokens))
             cards[id] = card
             if (hostFrame != null) mount(card)
         }
+    }
+
+    /**
+     * Streams a pure HTML/CSS fragment into the same floor card in place when possible.
+     * Script-bearing documents fall back to a full card load only when allowFullReload is true.
+     */
+    fun updateCardHtml(
+        floorId: String,
+        html: String,
+        scripts: List<String> = emptyList(),
+        allowFullReload: Boolean = true,
+    ): WebViewCardUpdateResult {
+        checkMain()
+        if (closing || floorId.isBlank() || floorId == "host") return WebViewCardUpdateResult.NO_CARD
+        require(html.length <= 16 * 1024 * 1024)
+        val id = session.cardId(floorId)
+        val card = cards[id] ?: return WebViewCardUpdateResult.NO_CARD
+        val pureNew = scripts.isEmpty() && WebViewBootstrapBuilder.isPureStreamingFragment(html)
+        if (card.streamingEligible && pureNew) {
+            if (!card.streamGate.shouldApply(html)) return WebViewCardUpdateResult.THROTTLED
+            resources[card.path] = requestInterceptor.cardDocument(
+                WebViewBootstrapBuilder.cardHtml(
+                    frameId = id,
+                    documentId = card.documentId,
+                    html = html,
+                    scripts = emptyList(),
+                    initContext = card.initContext,
+                    themeTokens = currentThemeTokens,
+                ),
+            )
+            if (hostFrame != null) {
+                send(buildJsonObject {
+                    put("kind", "stmini:stream-html")
+                    put("frameId", card.id)
+                    put("documentId", card.documentId)
+                    put("html", html)
+                })
+            }
+            return WebViewCardUpdateResult.UPDATED_IN_PLACE
+        }
+        if (!allowFullReload) return WebViewCardUpdateResult.DEFERRED
+        val summary = floors.floors().firstOrNull { it.id == floorId }?.summary.orEmpty()
+        putCard(
+            floorId = floorId,
+            html = html,
+            summary = summary,
+            capabilities = card.capabilities,
+            chatId = card.chatId,
+            messageId = card.messageId,
+            swipeIndex = card.swipeIndex,
+            extensionId = card.extensionId,
+            scripts = scripts,
+            initContext = card.initContext,
+            themeTokens = currentThemeTokens,
+        )
+        return WebViewCardUpdateResult.FULL_RELOADED
     }
 
     fun removeCard(floorId: String) {
