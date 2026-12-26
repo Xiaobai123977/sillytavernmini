@@ -63,17 +63,19 @@ internal fun MemoryCenterSection(
     var deleteTarget by remember { mutableStateOf<RecallAtom?>(null) }
 
     // Batch 10: structured entities + advanced config + backfill states
+    val persistedAdv by container.memoryAdvancedConfig.collectAsState()
     var structuredEntities by remember { mutableStateOf<Map<MemoryEntityCategory, List<MemoryStructuredEntity>>>(emptyMap()) }
     var entityFilter by remember { mutableStateOf<MemoryEntityCategory?>(null) }
-    var rewriteEnabled by remember { mutableStateOf(false) }
-    var rewriteUseLlm by remember { mutableStateOf(false) }
-    var rerankEnabled by remember { mutableStateOf(false) }
-    var rerankPreset by remember { mutableStateOf(RerankProviderPreset.OPENAI_COMPATIBLE) }
-    var rerankBaseUrl by remember { mutableStateOf("") }
-    var rerankModel by remember { mutableStateOf("") }
-    var rerankBlendText by remember { mutableStateOf("0.65") }
-    var rerankTopNText by remember { mutableStateOf("12") }
-    var showFloorInline by remember { mutableStateOf(true) }
+    var rewriteEnabled by remember(persistedAdv) { mutableStateOf(persistedAdv.queryRewriteConfig.enabled) }
+    var rewriteUseLlm by remember(persistedAdv) { mutableStateOf(persistedAdv.queryRewriteConfig.useLlm) }
+    var rerankEnabled by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.enabled) }
+    var rerankPreset by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.preset) }
+    var rerankBaseUrl by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.baseUrl) }
+    var rerankModel by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.model) }
+    var rerankApiKeyInput by remember { mutableStateOf("") }
+    var rerankBlendText by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.blendWeight.toString()) }
+    var rerankTopNText by remember(persistedAdv) { mutableStateOf(persistedAdv.rerankConfig.topN.toString()) }
+    var showFloorInline by remember(persistedAdv) { mutableStateOf(persistedAdv.showFloorInlineSummary) }
     var forceReDistill by remember { mutableStateOf(false) }
     var backfillRunning by remember { mutableStateOf(false) }
     var backfillProgress by remember { mutableStateOf<BatchBackfillProgress?>(null) }
@@ -384,9 +386,43 @@ internal fun MemoryCenterSection(
                     EditorialTextField(rerankBlendText, { rerankBlendText = it }, label = "融合权重 0..1", modifier = Modifier.weight(1f))
                     EditorialTextField(rerankTopNText, { rerankTopNText = it }, label = "Top N", modifier = Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(6.dp))
+                EditorialTextField(
+                    rerankApiKeyInput,
+                    { rerankApiKeyInput = it },
+                    label = if (persistedAdv.rerankConfig.secretRef.isNotBlank()) "Rerank API Key（留空保持已保存密钥）" else "Rerank API Key（可选）",
+                )
             }
             Spacer(Modifier.height(4.dp))
             EditorialSwitchRow("楼层内联记忆摘要条", showFloorInline, { showFloorInline = it })
+            Spacer(Modifier.height(8.dp))
+            SecondaryOutlineButton("保存改写与重排配置", onClick = {
+                scope.launch {
+                    val secretRef = if (rerankApiKeyInput.isNotBlank()) {
+                        container.saveRerankSecret(rerankApiKeyInput).also { rerankApiKeyInput = "" }
+                    } else {
+                        persistedAdv.rerankConfig.secretRef
+                    }
+                    val next = com.stmini.app.di.MemoryAdvancedSettings(
+                        rerankConfig = RerankConfig(
+                            enabled = rerankEnabled,
+                            preset = rerankPreset,
+                            baseUrl = rerankBaseUrl.trim(),
+                            model = rerankModel.trim(),
+                            secretRef = secretRef,
+                            topN = (rerankTopNText.toIntOrNull() ?: 12).coerceIn(1, 64),
+                            blendWeight = (rerankBlendText.toDoubleOrNull() ?: 0.65).coerceIn(0.0, 1.0),
+                        ),
+                        queryRewriteConfig = QueryRewriteConfig(
+                            enabled = rewriteEnabled,
+                            useLlm = rewriteUseLlm,
+                        ),
+                        showFloorInlineSummary = showFloorInline,
+                    )
+                    container.updateMemoryAdvancedConfig(next)
+                    onMessage("已保存查询改写与 Rerank 配置", false)
+                }
+            })
         }
 
         // ===== Batch 10: Batch backfill / re-distill controls =====

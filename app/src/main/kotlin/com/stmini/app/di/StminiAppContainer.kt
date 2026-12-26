@@ -141,20 +141,113 @@ class StminiAppContainer(
     val memoryStore = JvmMemoryStore(blobStore, assetTransactionRunner, clock)
     val vectorIndex = JvmDerivedVectorIndex(File(filesDirectory, "memory/vectors.json"))
     val embeddingClient: EmbeddingClient = OkHttpEmbeddingClient(aiConfigRepository, secretStore, requestLogRepository, clock = clock)
+    val rerankClient: RerankClient = OkHttpRerankClient(secretStore)
+    val memoryQueryRewriter: MemoryQueryRewriter = com.stmini.core.engine.memory.HeuristicMemoryQueryRewriter()
+    private val _memoryAdvancedConfig = MutableStateFlow(loadMemoryAdvancedSettings())
+    val memoryAdvancedConfig: StateFlow<MemoryAdvancedSettings> = _memoryAdvancedConfig.asStateFlow()
+
+    fun updateMemoryAdvancedConfig(settings: MemoryAdvancedSettings) {
+        _memoryAdvancedConfig.value = settings
+        saveMemoryAdvancedSettings(settings)
+    }
+
+    suspend fun saveRerankSecret(apiKey: String): String {
+        val ref = "rerank_api_key"
+        val trimmed = apiKey.trim()
+        if (trimmed.isNotEmpty()) {
+            secretStore.put(ref, SecretMaterial.of(trimmed))
+        }
+        return ref
+    }
+
+    private fun loadMemoryAdvancedSettings(): MemoryAdvancedSettings {
+        val raw = runCatching { blobStore.read("memory_advanced_config")?.decodeToString() }.getOrNull() ?: return MemoryAdvancedSettings()
+        return runCatching {
+            val root = Json.parseToJsonElement(raw).jsonObject
+            val rerankObj = root["rerank"] as? JsonObject
+            val rewriteObj = root["queryRewrite"] as? JsonObject
+            val presetName = (rerankObj?.get("preset") as? JsonPrimitive)?.contentOrNull
+            val preset = RerankProviderPreset.entries.firstOrNull { it.name == presetName } ?: RerankProviderPreset.OPENAI_COMPATIBLE
+            MemoryAdvancedSettings(
+                rerankConfig = RerankConfig(
+                    enabled = (rerankObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false,
+                    preset = preset,
+                    baseUrl = (rerankObj?.get("baseUrl") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    model = (rerankObj?.get("model") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    secretRef = (rerankObj?.get("secretRef") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    topN = ((rerankObj?.get("topN") as? JsonPrimitive)?.intOrNull ?: 12).coerceIn(1, 64),
+                    blendWeight = ((rerankObj?.get("blendWeight") as? JsonPrimitive)?.doubleOrNull ?: 0.65).coerceIn(0.0, 1.0),
+                    timeoutMs = ((rerankObj?.get("timeoutMs") as? JsonPrimitive)?.longOrNull ?: 15_000L).coerceIn(1_000L, 120_000L),
+                ),
+                queryRewriteConfig = QueryRewriteConfig(
+                    enabled = (rewriteObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false,
+                    useLlm = (rewriteObj?.get("useLlm") as? JsonPrimitive)?.booleanOrNull ?: false,
+                    maxExpandedTerms = ((rewriteObj?.get("maxExpandedTerms") as? JsonPrimitive)?.intOrNull ?: 8).coerceIn(1, 24),
+                ),
+                showFloorInlineSummary = (root["showFloorInlineSummary"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            )
+        }.getOrDefault(MemoryAdvancedSettings())
+    }
+
+    private fun saveMemoryAdvancedSettings(settings: MemoryAdvancedSettings) {
+        val payload = buildJsonObject {
+            put("rerank", buildJsonObject {
+                put("enabled", settings.rerankConfig.enabled)
+                put("preset", settings.rerankConfig.preset.name)
+                put("baseUrl", settings.rerankConfig.baseUrl)
+                put("model", settings.rerankConfig.model)
+                put("secretRef", settings.rerankConfig.secretRef)
+                put("topN", settings.rerankConfig.topN)
+                put("blendWeight", settings.rerankConfig.blendWeight)
+                put("timeoutMs", settings.rerankConfig.timeoutMs)
+            })
+            put("queryRewrite", buildJsonObject {
+                put("enabled", settings.queryRewriteConfig.enabled)
+                put("useLlm", settings.queryRewriteConfig.useLlm)
+                put("maxExpandedTerms", settings.queryRewriteConfig.maxExpandedTerms)
+            })
+            put("showFloorInlineSummary", settings.showFloorInlineSummary)
+        }.toString()
+        runCatching { blobStore.put("memory_advanced_config", payload.toByteArray(Charsets.UTF_8)) }
+    }
+
     val memoryGardener = MemoryGardener(ids, clock)
-    val recallCoordinator = RecallCoordinator(memoryStore, embeddingClient, vectorIndex, gardener = memoryGardener, identityProvider = ::embeddingIdentity)
+    val recallCoordinator = RecallCoordinator(
+        memoryStore,
+        embeddingClient,
+        vectorIndex,
+        gardener = memoryGardener,
+        identityProvider = ::embeddingIdentity,
+        rerankClient = rerankClient,
+        queryRewriter = memoryQueryRewriter,
+        rerankConfigProvider = { _memoryAdvancedConfig.value.rerankConfig },
+        queryRewriteConfigProvider = { _memoryAdvancedConfig.value.queryRewriteConfig },
+    )
     val memoryDistiller = AppMemoryDistiller(llmClient, modelConfigResolver, memoryGardener, recallCoordinator, memoryStore, chatRepository, clock, ids)
-    val memoryFacade: MemoryFacade = MemoryFacadeImpl(memoryStore, recallCoordinator, clock, ids,
+    val memoryFacade: MemoryFacade = MemoryFacadeImpl(
+        memoryStore, recallCoordinator, clock, ids,
         compactor = memoryDistiller::compact,
         distiller = { chatId, through -> memoryDistiller.distill(chatId, through) },
-        turnDistiller = { snapshot -> memoryDistiller.distillAutomatically(snapshot) })
+        turnDistiller = { snapshot -> memoryDistiller.distillAutomatically(snapshot) },
+        rerankClient = rerankClient,
+        queryRewriter = memoryQueryRewriter,
+    )
     val chatMemoryAtomicCoordinator: ChatMemoryAtomicCoordinator = JvmChatMemoryAtomicCoordinator(chatRepository, memoryStore, assetTransactionRunner)
     val imageGenClient: ImageGenClient = OkHttpImageGenClient(secretStore, media = mediaAttachmentStore)
     val imageGenRepository: ImageGenRepository = com.stmini.core.storage.image.JvmImageGenRepository(blobStore)
     val imageGenFacade: ImageGenFacade = com.stmini.core.engine.image.ImageGenFacadeImpl(
         imageGenRepository, imageGenClient, modelConfigResolver, llmClient, mediaAttachmentStore, clock, ids,
         transcoder = AndroidImageTranscoder(),
+        memorySummaryProvider = { chatId ->
+            val atoms = (memoryStore.listAtoms(MemoryScopeKind.CHAT, chatId.value) as? DomainResult.Ok)?.value.orEmpty()
+            atoms.sortedByDescending { it.updatedAtEpochMs }.take(6).joinToString("\n") { "- ${it.text.take(180)}" }
+        },
     )
+    val editorToolboxStore: EditorToolboxStorePort = JvmEditorToolboxStore(blobStore).also { store ->
+        com.stmini.app.feature.editors.EditorToolboxHost.inject(store)
+    }
+    val baiBaiPenService: com.stmini.core.engine.tools.BaiBaiPenService =
+        com.stmini.core.engine.tools.BaiBaiPenService(modelConfigResolver, llmClient)
     val tagStore: com.stmini.core.model.TagStorePort = com.stmini.core.storage.repository.JvmTagAndDataMaidStore(blobStore)
     val appearanceStore: com.stmini.app.platform.AppearanceAndThemeStore =
         com.stmini.app.platform.AppearanceAndThemeStore(blobStore, clock)
@@ -1650,3 +1743,9 @@ private class ContainerTavernGeneratePort(
         return DomainResult.Ok(aiConfigRepository.poolEntries.value.filter { it.enabled }.map { it.modelId }.distinct())
     }
 }
+
+data class MemoryAdvancedSettings(
+    val rerankConfig: RerankConfig = RerankConfig(),
+    val queryRewriteConfig: QueryRewriteConfig = QueryRewriteConfig(),
+    val showFloorInlineSummary: Boolean = true,
+)

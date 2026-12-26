@@ -15,6 +15,8 @@ class RecallCoordinator(
     private val queryRewriter: MemoryQueryRewriter? = null,
     private val rerankConfig: RerankConfig = RerankConfig(),
     private val queryRewriteConfig: QueryRewriteConfig = QueryRewriteConfig(),
+    private val rerankConfigProvider: (() -> RerankConfig)? = null,
+    private val queryRewriteConfigProvider: (() -> QueryRewriteConfig)? = null,
 ) {
     suspend fun recallForTurn(scope: String, query: String, topK: Int = 8, budgetChars: Int = 4000, includeGlobal: Boolean = true): DomainResult<List<MemoryRecallHit>> {
         if (query.isBlank() || topK <= 0) return DomainResult.Ok(emptyList())
@@ -44,18 +46,23 @@ class RecallCoordinator(
                 }
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* lexical fallback */ }
         }
-        val effectiveQuery = applyQueryRewrite(query, atoms)
-        val ranked = scorer.rank(effectiveQuery, atoms, vectorScores, topK, budgetChars)
-        val blended = applyRerank(effectiveQuery, ranked, atoms, topK, budgetChars)
+        val activeRewriteConfig = queryRewriteConfigProvider?.invoke() ?: queryRewriteConfig
+        val activeRerankConfig = rerankConfigProvider?.invoke() ?: rerankConfig
+        val effectiveQuery = applyQueryRewrite(query, atoms, activeRewriteConfig)
+        val rerankActive = rerankClient != null && activeRerankConfig.enabled
+        val candidateTopK = if (rerankActive) maxOf(topK * 2, activeRerankConfig.topN) else topK
+        val candidateBudget = if (rerankActive) maxOf(budgetChars, budgetChars * 2) else budgetChars
+        val ranked = scorer.rank(effectiveQuery, atoms, vectorScores, candidateTopK, candidateBudget)
+        val blended = applyRerank(effectiveQuery, ranked, atoms, activeRerankConfig, topK, budgetChars)
         return DomainResult.Ok(blended.map { MemoryRecallHit(it.atom.id, it.fusedScore, it.atom.text) })
     }
 
-    private suspend fun applyQueryRewrite(query: String, atoms: List<RecallAtom>): String {
+    private suspend fun applyQueryRewrite(query: String, atoms: List<RecallAtom>, activeConfig: QueryRewriteConfig): String {
         val rewriter = queryRewriter ?: return query
-        if (!queryRewriteConfig.enabled) return query
+        if (!activeConfig.enabled) return query
         return try {
             val context = atoms.takeLast(4).joinToString(" ") { it.text }
-            val rewritten = rewriter.rewrite(query, context, queryRewriteConfig)
+            val rewritten = rewriter.rewrite(query, context, activeConfig)
             rewritten.ifBlank { query }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -68,32 +75,48 @@ class RecallCoordinator(
         query: String,
         ranked: List<ScoredRecall>,
         atoms: List<RecallAtom>,
+        activeConfig: RerankConfig,
         topK: Int,
         budgetChars: Int,
     ): List<ScoredRecall> {
-        val client = rerankClient ?: return ranked
-        if (!rerankConfig.enabled || ranked.isEmpty()) return ranked
+        val client = rerankClient ?: return trimToFinalBudget(ranked, topK, budgetChars)
+        if (!activeConfig.enabled || ranked.isEmpty()) return trimToFinalBudget(ranked, topK, budgetChars)
         return try {
             val candidateIds = ranked.map { it.atom.id }.toSet()
             val pool = atoms.filter { it.id in candidateIds }
             val documents = pool.map { it.text }
-            when (val result = client.rerank(query, documents, rerankConfig)) {
-                is DomainResult.Err -> ranked
+            when (val result = client.rerank(query, documents, activeConfig)) {
+                is DomainResult.Err -> trimToFinalBudget(ranked, topK, budgetChars)
                 is DomainResult.Ok -> {
-                    if (result.value.isEmpty()) return ranked
+                    if (result.value.isEmpty()) return trimToFinalBudget(ranked, topK, budgetChars)
                     val scoresById = buildMap {
                         for (score in result.value) {
                             if (score.index in pool.indices) put(pool[score.index].id, score.score)
                         }
                     }
-                    if (scoresById.isEmpty()) ranked else scorer.blendWithRerank(ranked, scoresById, rerankConfig, topK, budgetChars)
+                    if (scoresById.isEmpty()) trimToFinalBudget(ranked, topK, budgetChars)
+                    else scorer.blendWithRerank(ranked, scoresById, activeConfig, topK, budgetChars)
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            ranked
+            trimToFinalBudget(ranked, topK, budgetChars)
         }
+    }
+
+    private fun trimToFinalBudget(ranked: List<ScoredRecall>, topK: Int, budgetChars: Int): List<ScoredRecall> {
+        if (ranked.size <= topK && ranked.sumOf { it.atom.text.length } <= budgetChars) return ranked
+        val out = mutableListOf<ScoredRecall>()
+        var usedChars = 0
+        for (item in ranked) {
+            if (out.size >= topK) break
+            val len = item.atom.text.length
+            if (out.isNotEmpty() && usedChars + len > budgetChars) continue
+            out += item
+            usedChars += len
+        }
+        return out
     }
 
     suspend fun distillAndCommit(

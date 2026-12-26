@@ -241,6 +241,10 @@ fun ChatRoomScreen(
     var lightboxRecord by remember { mutableStateOf<FloorImageRecord?>(null) }
     var avatarLightbox by remember { mutableStateOf<CharacterSummary?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    val penHost = remember { BaiBaiPenHost() }
+    val memoryAdvancedCfg by container.memoryAdvancedConfig.collectAsState()
+    var floorSummaries by remember(chatId) { mutableStateOf<Map<MessageId, com.stmini.core.model.FloorInlineSummary>>(emptyMap()) }
+    var floorSummaryRefreshTick by remember(chatId) { mutableStateOf(0) }
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteSwipeTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var quickReplies by remember { mutableStateOf<List<QuickReplyChipItem>>(emptyList()) }
@@ -276,6 +280,20 @@ fun ChatRoomScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     val routeChat = if (active?.summary?.id == chatId) active else null
+    LaunchedEffect(chatId, routeChat?.messages?.size, memoryAdvancedCfg.showFloorInlineSummary, floorSummaryRefreshTick) {
+        if (!memoryAdvancedCfg.showFloorInlineSummary) {
+            floorSummaries = emptyMap()
+        } else {
+            val loaded = (container.memoryFacade.listRecallAtoms(
+                com.stmini.core.model.MemoryScopeKind.CHAT,
+                chatId.value,
+                com.stmini.core.model.PageRequest(limit = 200),
+            ) as? DomainResult.Ok)?.value?.items.orEmpty()
+            floorSummaries = com.stmini.core.engine.memory.FloorSummaryMapper
+                .buildFloorSummaries(chatId.value, loaded)
+                .associateBy { MessageId(it.messageId) }
+        }
+    }
     val resolvedBackground = remember(appearanceConfig, chatId, routeChat?.summary?.characterId) {
         container.appearanceStore.resolveBackground(chatId.value, routeChat?.summary?.characterId?.value)
     }
@@ -1077,6 +1095,26 @@ fun ChatRoomScreen(
                 showingTranslations = showingTranslations,
                 translatingIds = translatingIds,
                 showBilingualTranslation = container.translateAndCaptionService.translationConfig.showBothOriginalAndTranslation,
+                floorSummaries = floorSummaries,
+                onReDistillFloor = { msg ->
+                    scope.launch {
+                        bannerText = "正在重摘本楼记忆…"
+                        bannerError = false
+                        when (val r = container.memoryFacade.distillMemories(chatId, msg.id)) {
+                            is DomainResult.Ok -> {
+                                floorSummaryRefreshTick += 1
+                                bannerText = "本楼记忆摘要已更新"
+                                bannerError = false
+                            }
+                            is DomainResult.Err -> {
+                                bannerText = r.error.message
+                                bannerError = true
+                            }
+                        }
+                    }
+                },
+                onOpenBaiBaiPen = { msg -> penHost.open(chatId.value, msg.id.value, msg.text) },
+                onOpenFocusedImage = { msg -> BaiBaiImageHost.openFocusedExcerpt(chatId, msg.id, msg.text) },
                 onTranslateClick = { msg, forceRefresh ->
                     val alreadyHas = translations[msg.id] != null && !forceRefresh
                     if (alreadyHas) {
@@ -1410,7 +1448,10 @@ fun ChatRoomScreen(
             editTarget = null
             scope.launch {
                 when (val r = vm.editMessage(chatId, target.id, session.summary.revision, draft)) {
-                    is DomainResult.Ok -> vm.openSession(chatId)
+                    is DomainResult.Ok -> {
+                        container.imageGenFacade.relocateFloorAnchors(chatId, target.id, draft)
+                        vm.openSession(chatId)
+                    }
                     is DomainResult.Err -> { bannerText = r.error.message; bannerError = true }
                 }
             }
@@ -1468,6 +1509,41 @@ fun ChatRoomScreen(
         onBanner = { msg, err -> bannerText = msg; bannerError = err },
         audioPlayer = container.bgmAmbientPlayer,
     )
+    BaiBaiImageDialogsHost(
+        container = container,
+        onMessage = { msg, err -> bannerText = msg; bannerError = err },
+    )
+    penHost.pending?.let { req ->
+        BaiBaiPenDialog(
+            chatId = req.chatId,
+            messageId = req.messageId,
+            fullText = req.fullText,
+            penService = container.baiBaiPenService,
+            onApplyNewText = { updated ->
+                val session = routeChat
+                penHost.close()
+                if (session != null) {
+                    scope.launch {
+                        val msgId = MessageId(req.messageId)
+                        when (val r = vm.editMessage(chatId, msgId, session.summary.revision, updated)) {
+                            is DomainResult.Ok -> {
+                                container.imageGenFacade.relocateFloorAnchors(chatId, msgId, updated)
+                                vm.openSession(chatId)
+                                bannerText = "已应用柏宝砚局部改写"
+                                bannerError = false
+                            }
+                            is DomainResult.Err -> {
+                                bannerText = r.error.message
+                                bannerError = true
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { penHost.close() },
+        )
+    }
+
     StscriptInteractionHost(vm)
     if (showBackgroundPicker) {
         ChatBackgroundPickerDialog(
@@ -1884,6 +1960,10 @@ private fun ChatMessageList(
     showingTranslations: Set<MessageId> = emptySet(),
     translatingIds: Set<MessageId> = emptySet(),
     showBilingualTranslation: Boolean = false,
+    floorSummaries: Map<MessageId, com.stmini.core.model.FloorInlineSummary> = emptyMap(),
+    onReDistillFloor: (ChatMessage) -> Unit = {},
+    onOpenBaiBaiPen: (ChatMessage) -> Unit = {},
+    onOpenFocusedImage: (ChatMessage) -> Unit = {},
     onTranslateClick: (ChatMessage, Boolean) -> Unit = { _, _ -> },
     onHideTranslation: (MessageId) -> Unit = {},
     showCardSource: Boolean,
@@ -2054,6 +2134,7 @@ private fun ChatMessageList(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 MessageTranslateActionButton(
                                     isTranslating = isTranslatingNow,
@@ -2061,7 +2142,39 @@ private fun ChatMessageList(
                                     showingTranslation = isShowingTrans,
                                     onClick = { onTranslateClick(message, false) },
                                 )
+                                if (showActions && message.text.isNotBlank()) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        "局部改写",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondary,
+                                        modifier = Modifier
+                                            .clip(StminiShapes.Pill)
+                                            .background(palette.surfaceSunk)
+                                            .clickable { onOpenBaiBaiPen(message) }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                    if (!isUser) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "聚焦配图",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.secondary,
+                                            modifier = Modifier
+                                                .clip(StminiShapes.Pill)
+                                                .background(palette.surfaceSunk)
+                                                .clickable { onOpenFocusedImage(message) }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
                             }
+                        }
+                        floorSummaries[message.id]?.let { floorSummary ->
+                            FloorInlineSummaryBar(
+                                summary = floorSummary,
+                                onReDistillFloor = { onReDistillFloor(message) },
+                            )
                         }
                         if (isShowingTrans && translationEntry != null) {
                             MessageTranslationCard(

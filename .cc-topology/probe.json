@@ -845,6 +845,11 @@
       "name": "batch10-topology-coverage",
       "status": "passed",
       "note": "worker topology --mode coverage: total_files=289, unowned_files=0, gaps=0."
+    },
+    {
+      "name": "batch10-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 10 (P3-01 + P3-02 + P3-03) coordinator final verification after merging all 3 parallel workers and wiring RecallCoordinator dynamic config providers + expanded rerank pool, StminiAppContainer persistent memory_advanced_config / OkHttpRerankClient / HeuristicMemoryQueryRewriter / ImageGen memorySummaryProvider / JvmEditorToolboxStore / BaiBaiPenService, MemoryCenterSection save+secret persistence, and ChatScreen BaiBaiImageDialogsHost + BaiBaiPenDialog + edit-time anchor relocation + FloorInlineSummaryBar: 929/929 unit tests passed (core-model 31, core-storage 128, core-llm 102, core-engine 422, core-runtime 103, app 143), :app:assembleDebug passed (20.45 MB, 0 new deps, core-model/core-runtime 0 Android/File/Path), topology coverage 295/295 (0 gaps)."
     }
   ],
   "passes": {}
