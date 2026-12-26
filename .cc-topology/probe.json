@@ -71,6 +71,18 @@
     "core-storage-codec-zip": {
       "status": "probed",
       "note": "Batch 2 (P0-11b): Streaming CharX assets/ extraction & traversal rejection verified via CardEmbeddedAssetExtractionTest (4/4)."
+    },
+    "core-engine-text-stream-regex": {
+      "status": "probed",
+      "note": "Batch 3 (P0-07): StreamRegexSession incremental display/trigger deduplication & StreamRegexRuleManager CRUD verified via StreamRegexEngineTest (7/7) and wired into ChatFacadeImpl."
+    },
+    "core-engine-prompt-reasoning": {
+      "status": "probed",
+      "note": "Batch 3 (P0-07): ReasoningTemplateCatalog multi-template auto-parse/streaming/strip verified via ReasoningTemplateMultiTest (5/5) + ChatReasoningExtractionTest (3/3) and wired into ChatFacadeImpl."
+    },
+    "core-engine-facade-chat": {
+      "status": "probed",
+      "note": "Batch 3 (P0-01b/P0-03b/P0-05b/P0-06/P0-07): EJS, Tokenizer/Itemized Prompt, timedEffects persistence/rollback, 3-tier Author's Note + depth_prompt, PromptPostProcessingMode, 3-layer scoped regex, StreamRegex & multi-Reasoning wired and verified."
     }
   },
   "checks": [
@@ -128,6 +140,11 @@
       "name": "batch3-gradle-required-tests",
       "status": "passed",
       "note": "Batch 3 Worker 1 full required command `gradlew.bat :core-model:test :core-storage:test :core-engine:test :app:testDebugUnitTest --no-daemon` passed 425/425 (core-model 22, core-storage 102, core-engine 240, app 61), 0 failures/errors. Note: upstream-fixture-dependent tests (OpenAiPresetParserTest real Default.json, WorldInfoEngineTest docs_archive fixtures) resolve D:/STmini sibling folders; in the isolated temp checkout those fixture junctions were temporarily linked during verification and moved out afterwards, no code changes needed."
+    },
+    {
+      "name": "batch3-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 3 coordinator final verification after merging both workers + wiring ChatFacadeImpl preset regex / StreamRegex / multi-Reasoning bridge: 545/545 unit tests passed (core-model 22, core-storage 102, core-llm 60, core-engine 257, core-runtime 40, app 64), :app:assembleDebug passed (18.26 MB, 0 new deps), topology coverage 231/231 (0 gaps)."
     }
   ],
   "passes": {}

@@ -44,11 +44,13 @@ import com.stmini.core.engine.tokenizer.ItemizedPromptBreakdown
 import com.stmini.core.engine.tokenizer.PromptTokenCategory
 import com.stmini.core.engine.tokenizer.TokenizerEngine
 import com.stmini.core.engine.reasoning.ReasoningParser
+import com.stmini.core.engine.reasoning.ReasoningTemplateCatalog
 import com.stmini.core.engine.regex.RegexApplyOptions
 import com.stmini.core.engine.regex.RegexPlacement
 import com.stmini.core.engine.regex.RegexScript
 import com.stmini.core.engine.regex.RegexScriptParser
 import com.stmini.core.engine.regex.RegexEngine
+import com.stmini.core.engine.regex.StreamRegexSession
 import com.stmini.core.engine.worldinfo.WorldInfoActivationRequest
 import com.stmini.core.engine.worldinfo.WorldInfoEngine
 import com.stmini.core.engine.worldinfo.WorldInfoEntry
@@ -598,6 +600,14 @@ class ChatFacadeImpl(
             val raw = StringBuilder()
             val thinking = StringBuilder()
             var lastPublish = 0L
+            val reasoningTemplate = ReasoningTemplateCatalog.resolveByName(
+                built.preferences.reasoningTemplateName,
+                built.preferences.customReasoningTemplates,
+            )
+            val streamRegex = StreamRegexSession(
+                built.preferences.streamRegexRules,
+                enabled = built.preferences.streamRegexEnabled,
+            )
             val requestedPrompt = if (built.squashSystemMessages) {
                 PromptConverters.squashSystemMessages(built.assembled.messages)
             } else {
@@ -612,14 +622,31 @@ class ChatFacadeImpl(
                     is LlmStreamEvent.Failed -> throw GenerationFailure(event.error)
                     is LlmStreamEvent.Completed -> Unit
                 }
-                val parsed = ReasoningParser.parseStreaming(raw.toString(), strict = false)
+                val parsed = ReasoningParser.parseStreamingAuto(
+                    raw.toString(),
+                    template = reasoningTemplate,
+                    customTemplates = built.preferences.customReasoningTemplates,
+                    autoParse = built.preferences.autoParseReasoning,
+                    strict = false,
+                )
+                val visibleStream = if (built.preferences.streamRegexEnabled && built.preferences.streamRegexRules.isNotEmpty()) {
+                    streamRegex.update(parsed.content).displayText
+                } else {
+                    parsed.content
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastPublish >= 25L || event is LlmStreamEvent.Completed) {
                     lastPublish = now
-                    _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, parsed.content, thinking.toString().ifBlank { parsed.reasoning })
+                    _streamState.value = GenerationStreamState.Streaming(generation.requestId, chatId, visibleStream, thinking.toString().ifBlank { parsed.reasoning })
                 }
             }
-            val finalParsed = ReasoningParser.parseStreaming(raw.toString(), strict = false)
+            val finalParsed = ReasoningParser.parseStreamingAuto(
+                raw.toString(),
+                template = reasoningTemplate,
+                customTemplates = built.preferences.customReasoningTemplates,
+                autoParse = built.preferences.autoParseReasoning,
+                strict = false,
+            )
             val text = applyRegex(finalParsed.content, built.character, RegexPlacement.AI_OUTPUT)
             val reasoning = applyRegex(thinking.toString().ifBlank { finalParsed.reasoning }, built.character, RegexPlacement.REASONING)
             val speaker = built.speaker ?: built.character
@@ -882,19 +909,31 @@ class ChatFacadeImpl(
     )
 
     private fun visibleTextWithoutReasoning(text: String): String {
+        val prefs = preferencesProvider()
+        val template = ReasoningTemplateCatalog.resolveByName(prefs.reasoningTemplateName, prefs.customReasoningTemplates)
         var visible = text
-        while (true) {
-            val parsed = ReasoningParser.parseStreaming(visible, strict = false)
+        var guard = 0
+        while (guard++ < 16) {
+            val parsed = ReasoningParser.parseStreamingAuto(
+                visible,
+                template = template,
+                customTemplates = prefs.customReasoningTemplates,
+                autoParse = prefs.autoParseReasoning,
+                strict = false,
+            )
             if (!parsed.matched) break
             visible = parsed.content
         }
         return visible
     }
 
+    private suspend fun activePresetRawDocument(): RawJsonDocument? {
+        val id = settings.activePresetId.value ?: return null
+        return (presets.get(id) as? DomainResult.Ok)?.value?.rawDocument
+    }
+
     private suspend fun activePreset(): OpenAiPreset {
-        val id = settings.activePresetId.value
-        val document = id?.let { (presets.get(it) as? DomainResult.Ok)?.value?.rawDocument }
-        return document?.let { OpenAiPresetParser.parse(it) } ?: defaultPreset()
+        return activePresetRawDocument()?.let { OpenAiPresetParser.parse(it) } ?: defaultPreset()
     }
 
     private fun defaultPreset(): OpenAiPreset {
@@ -918,8 +957,16 @@ class ChatFacadeImpl(
         depth: Int? = null,
     ): String {
         val scripts = regex.globalScripts.value.mapNotNull { (regex.get(it.id) as? DomainResult.Ok)?.value }.flatMap { RegexScriptParser.parseGlobal(it.rawDocument) }
+        val presetDoc = activePresetRawDocument()
         val card = character?.let { RegexScriptParser.parseCard(it.rawDocument) }.orEmpty()
-        return RegexEngine.apply(scripts + card, text, RegexApplyOptions(placement, isMarkdown, isPrompt, isEdit, depth), macro)
+        return RegexEngine.applyScoped(
+            globalScripts = scripts,
+            presetDocument = presetDoc,
+            characterScripts = card,
+            input = text,
+            options = RegexApplyOptions(placement, isMarkdown, isPrompt, isEdit, depth),
+            macroSubstitution = macro,
+        )
     }
 
     private suspend fun cleanupUnreferencedAttachments(attachmentIds: Set<String>): Unit = mediaReferenceMutex.withLock {
