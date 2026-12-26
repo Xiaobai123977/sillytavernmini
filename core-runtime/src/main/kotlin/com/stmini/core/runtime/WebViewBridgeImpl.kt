@@ -1,6 +1,7 @@
 package com.stmini.core.runtime
 
 import com.stmini.core.model.*
+import com.stmini.core.runtime.xiaobaix.XiaobaiContextBridge
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +104,53 @@ class WebViewBridgeImpl(
     }
 
     fun frameRegistration(frameId: String): FrameRegistration? = synchronized(stateLock) { frames[frameId]?.spec }
+
+    @Volatile private var attachedContextBridge: XiaobaiContextBridge? = null
+
+    /** Binds the per-frame chat-filtered context/event bridge used by this bridge instance. */
+    fun attachContextBridge(bridge: XiaobaiContextBridge) { attachedContextBridge = bridge }
+
+    /** Registered, non-closed frames bound to [chatId] in an active epoch. */
+    fun activeFrameIdsForChat(chatId: ChatId?): List<String> = synchronized(stateLock) {
+        frames.values.filter { frame ->
+            !frame.closed && frame.spec.scopeEpoch in activeEpochs && frame.spec.scopeEpoch !in revokedEpochs && frame.spec.chatId == chatId
+        }.map { it.spec.frameId }
+    }
+
+    /** Broadcasts an event only to active frames registered for the event's chatId. */
+    suspend fun dispatchEvent(event: TavernEvent, bridge: XiaobaiContextBridge? = attachedContextBridge): Int {
+        val allowed = activeFrameIdsForChat(event.chatId).toSet()
+        if (allowed.isEmpty() || bridge == null) return 0
+        return bridge.dispatchEvent(event, allowed)
+    }
+
+    /** Returns the realtime getContext snapshot for a registered frame, refusing cross-chat reads. */
+    fun contextSnapshot(frameId: String, requestedChatId: String? = null, bridge: XiaobaiContextBridge? = attachedContextBridge): TavernContextSnapshot? {
+        val registration = synchronized(stateLock) { frames[frameId]?.takeIf { !it.closed }?.spec } ?: return null
+        if (registration.scopeEpoch !in activeEpochs || registration.scopeEpoch in revokedEpochs) return null
+        val boundChat = registration.chatId?.value
+        if (boundChat != null && requestedChatId != null && requestedChatId != boundChat) return null
+        val target = bridge ?: return null
+        val snapshot = target.contextSnapshot(frameId, registration.scopeEpoch, boundChat ?: requestedChatId) ?: return null
+        if (boundChat != null && snapshot.chatId != boundChat) return null
+        if (boundChat == null && requestedChatId != null && snapshot.chatId != null && snapshot.chatId != requestedChatId) return null
+        return snapshot
+    }
+
+    fun contextJson(frameId: String, requestedChatId: String? = null, bridge: XiaobaiContextBridge? = attachedContextBridge): JsonObject? =
+        contextSnapshot(frameId, requestedChatId, bridge)?.toJson()
+
+    /** Publishes the latest getContext snapshot into the attached bridge for active frames. */
+    fun updateChatContext(snapshot: TavernContextSnapshot, bridge: XiaobaiContextBridge? = attachedContextBridge): Boolean {
+        val target = bridge ?: return false
+        val epoch = synchronized(stateLock) {
+            frames.values.filter { !it.closed && it.spec.scopeEpoch in activeEpochs && it.spec.scopeEpoch !in revokedEpochs }
+                .maxOfOrNull { it.spec.scopeEpoch } ?: return false
+        }
+        target.updateContext(snapshot, epoch)
+        return true
+    }
+
 
     fun isEpochActive(scopeEpoch: Long): Boolean = synchronized(stateLock) {
         scopeEpoch in activeEpochs && scopeEpoch !in revokedEpochs

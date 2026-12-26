@@ -8,6 +8,8 @@ import kotlin.random.Random
  */
 object MacroDefinitions {
     const val ELSE_MARKER: String = "\u0000\u001FELSE\u001F\u0000"
+    const val DEFAULT_CHAR_AVATAR_PATH: String = "/avatar/char"
+    const val DEFAULT_USER_AVATAR_PATH: String = "/avatar/user"
     private const val MAX_ROLL_COUNT: Int = 1000
     private const val MAX_REPEAT_COUNT: Int = 1000
 
@@ -248,13 +250,15 @@ object MacroDefinitions {
             name = "char_avatar",
             aliases = listOf(MacroAliasDef("charAvatar", visible = false)),
             category = MacroCategory.CHARACTER,
-            handler = { it.env.character.charAvatar },
+            description = "Character avatar path; falls back to the local virtual route /avatar/char.",
+            handler = { it.env.character.charAvatar.ifBlank { DEFAULT_CHAR_AVATAR_PATH } },
         )
         registry.registerMacro(
             name = "user_avatar",
             aliases = listOf(MacroAliasDef("userAvatar", visible = false)),
             category = MacroCategory.CHARACTER,
-            handler = { it.env.character.userAvatar },
+            description = "User persona avatar path; falls back to the local virtual route /avatar/user.",
+            handler = { it.env.character.userAvatar.ifBlank { DEFAULT_USER_AVATAR_PATH } },
         )
 
         registry.registerMacro(

@@ -839,3 +839,247 @@ class ChatAttachmentE2ETest {
         assertEquals(777, lastResolve?.globalDefaultSampling?.maxOutputTokens)
     }
 }
+
+class Batch5FacadeEventsAndInterceptorsTest {
+    private val charId = CharacterId("character-1")
+    private val worldbookId = WorldbookId("wb-batch5")
+
+    private fun character(): CharacterDetail {
+        val summary = CharacterSummary.of(charId, "Ada", "creator", emptyList(), CardContainerFormat.JSON, CardSpecVersion.V3, true, false, 0, 0)
+        return CharacterDetail.of(summary, "{{char}} knows magic", "curious", "scenario", "Hello", emptyList(), "", "", "", null, RawJsonDocument.fromJsonString("{\"spec\":\"chara_card_v3\",\"data\":{\"name\":\"Ada\",\"description\":\"{{char}} knows magic\",\"first_mes\":\"Hello\"}}"))
+    }
+
+    private fun worldbook(): WorldbookDetail = WorldbookDetail(
+        WorldbookSummary(worldbookId, "Lore", 1, 0, 0),
+        RawJsonDocument.fromJsonString("""{"entries":[{"uid":"e1","key":["hello"],"content":"Lore content","comment":"Lore Entry"}]}"""),
+    )
+
+    private fun createFacade(
+        chats: TestChatRepository,
+        llm: TestLlmClient,
+        eventSink: suspend (TavernEvent) -> Unit = {},
+        swipeDeletionHook: suspend (SwipeDeletion) -> Unit = {},
+    ): ChatFacadeImpl = ChatFacadeImpl(
+        TestCharacterRepository(character()),
+        TestWorldbookRepository(worldbook()),
+        TestPresetRepository(),
+        TestRegexRepository(),
+        TestPersonaRepository(),
+        TestGroupRepository(),
+        chats,
+        TestSettings(),
+        TestResolver(),
+        llm,
+        TestClock,
+        TestIds(),
+        CoroutineScope(Dispatchers.Default),
+        eventSink = eventSink,
+        swipeDeletionHook = swipeDeletionHook,
+    )
+
+    private suspend fun bindLore(facade: ChatFacadeImpl, session: ChatSessionSnapshot): ChatSessionSnapshot {
+        val bound = facade.bindSessionResources(
+            session.summary.id,
+            session.summary.revision,
+            OptionalField.Unset,
+            OptionalField.Explicit.ofList(listOf(worldbookId)),
+        )
+        return (bound as DomainResult.Ok).value
+    }
+
+    @Test
+    fun `generation lifecycle broadcasts events with world info entries prompt ready and chat change`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val recorded = java.util.concurrent.CopyOnWriteArrayList<TavernEvent>()
+        val ended = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val facade = createFacade(chats, llm, { event ->
+            recorded += event
+            if (event.type == TavernEventType.GENERATION_ENDED) ended.complete(Unit)
+        })
+        val created = (facade.createSession(charId) as DomainResult.Ok).value
+        val session = bindLore(facade, created)
+        val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.sendUserMessage(session.summary.id, "hello", "batch5-send") is DomainResult.Ok)
+        withTimeout(5000) { completed.await() }
+        withTimeout(5000) { ended.await() }
+
+        val types = recorded.map { it.type }
+        assertTrue(TavernEventType.CHAT_CHANGED in types)
+        assertTrue(TavernEventType.GENERATION_STARTED in types)
+        assertTrue(TavernEventType.GENERATION_AFTER_COMMANDS in types)
+        assertTrue(TavernEventType.WORLD_INFO_ACTIVATED in types)
+        assertTrue(TavernEventType.CHAT_COMPLETION_PROMPT_READY in types)
+        assertTrue(TavernEventType.MESSAGE_SENT in types)
+        assertTrue(TavernEventType.USER_MESSAGE_RENDERED in types)
+        assertTrue(TavernEventType.MESSAGE_RECEIVED in types)
+        assertTrue(TavernEventType.CHARACTER_MESSAGE_RENDERED in types)
+        assertTrue(TavernEventType.GENERATION_ENDED in types)
+        assertTrue(types.indexOf(TavernEventType.GENERATION_STARTED) < types.indexOf(TavernEventType.WORLD_INFO_ACTIVATED))
+        assertTrue(types.indexOf(TavernEventType.WORLD_INFO_ACTIVATED) < types.indexOf(TavernEventType.CHAT_COMPLETION_PROMPT_READY))
+        assertTrue(types.indexOf(TavernEventType.CHAT_COMPLETION_PROMPT_READY) < types.indexOf(TavernEventType.GENERATION_ENDED))
+        assertTrue(types.indexOf(TavernEventType.MESSAGE_SENT) < types.indexOf(TavernEventType.CHAT_COMPLETION_PROMPT_READY))
+
+        val worldEvent = recorded.first { it.type == TavernEventType.WORLD_INFO_ACTIVATED }
+        assertEquals(session.summary.id, worldEvent.chatId)
+        assertTrue(worldEvent.payload["entryIds"].orEmpty().contains("e1"), "world info event should carry activated entry uid")
+        assertTrue(worldEvent.payload["worldbookIds"].orEmpty().contains("wb-batch5"))
+        val promptEvent = recorded.first { it.type == TavernEventType.CHAT_COMPLETION_PROMPT_READY }
+        assertEquals(session.summary.id, promptEvent.chatId)
+        assertTrue((promptEvent.payload["messageCount"]?.toIntOrNull() ?: 0) > 0)
+        assertTrue(promptEvent.payload["prompt"].orEmpty().contains("hello"))
+        val sentEvent = recorded.first { it.type == TavernEventType.MESSAGE_SENT }
+        assertTrue(sentEvent.payload["messageId"].orEmpty().isNotBlank())
+        val rendered = recorded.first { it.type == TavernEventType.CHARACTER_MESSAGE_RENDERED }
+        assertEquals(session.summary.id, rendered.chatId)
+
+        // Opening a session emits CHAT_CHANGED with the previous chat id.
+        val reopened = facade.openSession(session.summary.id)
+        assertTrue(reopened is DomainResult.Ok)
+        val lastChanged = recorded.last { it.type == TavernEventType.CHAT_CHANGED }
+        assertEquals("opened", lastChanged.payload["reason"])
+        assertEquals(session.summary.id.value, lastChanged.payload["previousChatId"])
+    }
+
+    @Test
+    fun `generation interceptors rewrite prompt messages and sampling before llm stream`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val facade = createFacade(chats, llm)
+        val session = (facade.createSession(charId) as DomainResult.Ok).value
+        val off = facade.generationInterceptors.register("rewrite", order = 0) { request ->
+            GenerationInterceptorResult.proceed(
+                request,
+                messages = request.messages.map { it.copy(content = it.content + " [guard]") },
+                sampling = SamplingConfig.of(temperature = 0.33, topP = 0.8),
+            )
+        }
+        try {
+            val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+            assertTrue(facade.sendUserMessage(session.summary.id, "original question", "batch5-interceptor") is DomainResult.Ok)
+            withTimeout(5000) { completed.await() }
+            val request = llm.lastRequest
+            assertTrue(request != null)
+            assertEquals(0.33, request!!.samplingOverride.temperature)
+            assertEquals(0.8, request.samplingOverride.topP)
+            assertTrue(request.messages.isNotEmpty())
+            assertTrue(request.messages.all { it.content.endsWith(" [guard]") })
+            assertTrue(request.messages.any { it.content.contains("original question") })
+        } finally {
+            off.close()
+        }
+    }
+
+    @Test
+    fun `aborting interceptor stops generation before any provider call and emits stopped`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val stopped = kotlinx.coroutines.CompletableDeferred<TavernEvent>()
+        val promptReadySeen = java.util.concurrent.atomic.AtomicInteger()
+        val facade = createFacade(chats, llm, { event ->
+            if (event.type == TavernEventType.CHAT_COMPLETION_PROMPT_READY) promptReadySeen.incrementAndGet()
+            if (event.type == TavernEventType.GENERATION_STOPPED) stopped.complete(event)
+        })
+        val session = (facade.createSession(charId) as DomainResult.Ok).value
+        facade.generationInterceptors.register("abort", order = 0) { request ->
+            GenerationInterceptorResult.abort(request, "blocked by guard")
+        }
+        val failed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationFailed } }
+        assertTrue(facade.sendUserMessage(session.summary.id, "should not reach llm", "batch5-abort") is DomainResult.Ok)
+        val stopEvent = withTimeout(5000) { stopped.await() }
+        val failedEvent = withTimeout(5000) { failed.await() } as ChatUiEvent.GenerationFailed
+        assertTrue(llm.lastRequest == null)
+        assertEquals("interceptor_aborted", stopEvent.payload["reason"])
+        assertEquals("interceptor_aborted", failedEvent.error.code)
+        assertEquals("blocked by guard", failedEvent.error.message)
+        assertEquals(0, promptReadySeen.get()) // prompt-ready must not be emitted on abort
+    }
+
+    @Test
+    fun `throwing interceptor is isolated and later interceptors still rewrite generation`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val recorded = java.util.concurrent.CopyOnWriteArrayList<TavernEvent>()
+        val facade = createFacade(chats, llm, { recorded += it })
+        val session = (facade.createSession(charId) as DomainResult.Ok).value
+        facade.generationInterceptors.register("boom", order = 0) { _ -> error("boom") }
+        facade.generationInterceptors.register("tag", order = 1) { request ->
+            GenerationInterceptorResult.proceed(request, messages = request.messages.map { it.copy(content = it.content + "-tagged") })
+        }
+        val completed = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { facade.events.first { it is ChatUiEvent.GenerationCompleted } }
+        assertTrue(facade.sendUserMessage(session.summary.id, "still works", "batch5-isolate") is DomainResult.Ok)
+        withTimeout(5000) { completed.await() }
+        val request = llm.lastRequest
+        assertTrue(request != null)
+        assertTrue(request!!.messages.all { it.content.endsWith("-tagged") })
+        val promptEvent = recorded.first { it.type == TavernEventType.CHAT_COMPLETION_PROMPT_READY }
+        assertEquals("1", promptEvent.payload["interceptorExecuted"])
+        assertEquals("1", promptEvent.payload["interceptorFailures"])
+    }
+
+    @Test
+    fun `delete swipe notifies hook emits swipe deleted and message edit swipe delete events work`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val events = java.util.concurrent.CopyOnWriteArrayList<TavernEvent>()
+        val deletions = java.util.concurrent.CopyOnWriteArrayList<SwipeDeletion>()
+        val facade = createFacade(chats, llm, { events += it }, { deletions += it })
+        val created = (facade.createSession(charId) as DomainResult.Ok).value
+        val swipeData = listOf(
+            RawJsonDocument.fromJsonString("{\"swipe\":0}"),
+            RawJsonDocument.fromJsonString("{\"swipe\":1}"),
+            RawJsonDocument.fromJsonString("{\"swipe\":2}"),
+        )
+        val message = ChatMessage.of(
+            MessageId("m-swipe"), "assistant", "Ada", charId, "one", listOf("one", "two", "three"), 1, false, 5L,
+            RawJsonDocument.empty(), swipeData, listOf(RawJsonDocument.empty(), RawJsonDocument.empty(), RawJsonDocument.empty()),
+        )
+        val current = (chats.get(created.summary.id) as DomainResult.Ok).value
+        assertTrue(chats.save(ChatSessionSnapshot.of(current.summary, listOf(message), current.activePersonaId, current.boundWorldbookIds, current.integritySlug, current.chatMetadata), current.summary.revision) is DomainResult.Ok)
+
+        val deleted = facade.deleteSwipe(created.summary.id, message.id, 0)
+        assertTrue(deleted is DomainResult.Ok)
+        val deletion = deletions.single()
+        assertEquals(created.summary.id, deletion.chatId)
+        assertEquals(message.id, deletion.messageId)
+        assertEquals(0, deletion.swipeIndex)
+        assertEquals(3, deletion.previousSwipeCount)
+        assertEquals(2, deletion.remainingSwipeCount)
+        assertEquals(0, deletion.activeSwipeIndex)
+        val deletedEvent = events.last { it.type == TavernEventType.MESSAGE_SWIPE_DELETED }
+        assertEquals("0", deletedEvent.payload["swipeIndex"])
+        assertEquals("3", deletedEvent.payload["previousSwipeCount"])
+        assertEquals("2", deletedEvent.payload["remainingSwipeCount"])
+        val afterDelete = (chats.get(created.summary.id) as DomainResult.Ok).value.messages.single()
+        assertEquals(listOf("two", "three"), afterDelete.swipes)
+        assertEquals(0, afterDelete.activeSwipeIndex)
+
+        // Swipe switch, edit and delete still emit their events.
+        assertTrue(facade.swipeMessage(created.summary.id, message.id, 1) is DomainResult.Ok)
+        assertTrue(events.last { it.type == TavernEventType.MESSAGE_SWIPED }.payload["swipeIndex"] == "1")
+        val revision = (chats.get(created.summary.id) as DomainResult.Ok).value.summary.revision
+        assertTrue(facade.editMessage(created.summary.id, message.id, revision, "edited") is DomainResult.Ok)
+        assertTrue(events.last { it.type == TavernEventType.MESSAGE_UPDATED }.payload["messageId"] == message.id.value)
+        assertTrue(facade.deleteMessage(created.summary.id, message.id) is DomainResult.Ok)
+        assertTrue(events.last { it.type == TavernEventType.MESSAGE_DELETED }.payload["messageId"] == message.id.value)
+    }
+
+    @Test
+    fun `tavern context snapshot exposes realtime chat character model and event types`() = runBlocking {
+        val chats = TestChatRepository()
+        val llm = TestLlmClient()
+        val facade = createFacade(chats, llm)
+        val session = (facade.createSession(charId) as DomainResult.Ok).value
+        val context = (facade.tavernContextSnapshot(session.summary.id, model = "test-model") as DomainResult.Ok).value
+        assertEquals(session.summary.id.value, context.chatId)
+        assertEquals(charId.value, context.characterId)
+        assertEquals("You", context.name1)
+        assertEquals("Ada", context.name2)
+        assertEquals("test-model", context.model)
+        assertEquals(1, context.chat.size)
+        assertEquals("Hello", context.chat.single().message)
+        assertTrue(context.eventTypes.containsKey("CHAT_COMPLETION_PROMPT_READY"))
+        assertTrue(context.eventTypes.containsKey("WORLD_INFO_ACTIVATED"))
+    }
+}
+

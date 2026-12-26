@@ -10,6 +10,8 @@ import com.stmini.core.model.FrameHandle
 import com.stmini.core.model.FrameKind
 import com.stmini.core.model.FrameRegistration
 import com.stmini.core.model.OriginAuthMode
+import com.stmini.core.model.TavernContextSnapshot
+import com.stmini.core.model.TavernEvent
 import com.stmini.core.runtime.WebViewBridgeImpl
 import com.stmini.core.runtime.xiaobaix.XiaobaiContextBridge
 import kotlinx.coroutines.CancellationException
@@ -53,6 +55,10 @@ internal class NativeFrameSession(
     var closed = false
         private set
 
+    init {
+        contextBridge?.let { bridge.attachContextBridge(it) }
+    }
+
     fun cardId(floorId: String): String = "$runtimeId:card:$floorId"
     operator fun get(frameId: String): Frame? = frames[frameId]
 
@@ -65,7 +71,7 @@ internal class NativeFrameSession(
             authMode = OriginAuthMode.STANDARD_ORIGIN)
         val frame = Frame(spec, bridge.registerFrame(spec).requireOk(), UUID.randomUUID().toString())
         frames[id] = frame
-        contextBridge?.registerFrame(id, epoch, delivery = { frameId, event -> contextEventSink(frameId, event) })
+        contextBridge?.registerFrame(id, epoch, delivery = { frameId, event -> contextEventSink(frameId, event) }, chatId = chatId)
         if (!bridge.bindWindowProxy(id, frame.proxy)) {
             remove(id)
             error("Native frame binding failed")
@@ -98,6 +104,31 @@ internal class NativeFrameSession(
     }
 
     suspend fun markReady(frame: Frame): Int = if (frames[frame.id] === frame && frame.activated) contextBridge?.markReady(frame.id, epoch) ?: 0 else 0
+
+    /** Dispatches a chat-scoped event only to frames bound to the same chat. */
+    suspend fun dispatchEvent(event: TavernEvent): Int {
+        val context = contextBridge ?: return 0
+        return bridge.dispatchEvent(event, context)
+    }
+
+    /** Publishes the latest SillyTavern.getContext() snapshot for this session epoch. */
+    fun updateContext(snapshot: TavernContextSnapshot) {
+        contextBridge?.updateContext(snapshot, epoch)
+    }
+
+    /** Realtime getContext snapshot for an activated frame; cross-chat reads return null. */
+    fun contextSnapshot(frame: Frame, requestedChatId: String? = null): TavernContextSnapshot? {
+        if (closed || frames[frame.id] !== frame || !frame.activated) return null
+        val bound = frame.registration.chatId?.value
+        if (bound != null && requestedChatId != null && requestedChatId != bound) return null
+        val snapshot = contextBridge?.contextSnapshot(frame.id, epoch, bound ?: requestedChatId) ?: return null
+        if (bound != null && snapshot.chatId != bound) return null
+        if (bound == null && requestedChatId != null && snapshot.chatId != null && snapshot.chatId != requestedChatId) return null
+        return snapshot
+    }
+
+    fun contextJson(frame: Frame, requestedChatId: String? = null): JsonObject? = contextSnapshot(frame, requestedChatId)?.toJson()
+
 
     suspend fun remove(id: String) {
         val frame = frames.remove(id) ?: return

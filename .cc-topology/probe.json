@@ -223,6 +223,21 @@
       "name": "batch4-combined-6-modules-test-and-assembleDebug",
       "status": "passed",
       "note": "Batch 4 coordinator final verification after merging all 3 workers + mounting StscriptInteractionHost(vm) in ChatScreen: 604/604 unit tests passed (core-model 26, core-storage 102, core-llm 67, core-engine 279, core-runtime 40, app 90), :app:assembleDebug passed (18.26 MB, 0 new deps), topology coverage 235/235 (0 gaps)."
+    },
+    {
+      "name": "batch5-worker1-core-model-runtime-tests",
+      "status": "passed",
+      "note": "Batch 5 Worker 1 (P1-01 + P1-02b): :core-model:test + :core-runtime:test passed 75/75 (core-model 30 including Batch5CoreModelsTest 4/4, core-runtime 45 including Batch5RuntimeEventSchemaTest 5/5), 0 failures. Covers 16 TavernEventType wire constants, SillyTavern.getContext() snapshot assembler+JSON, JSON Schema validator/defaults, GenerationInterceptor ordering/rewrite/abort/exception/timeout/chain-cap, persisted variable schema per global/preset/character/chat/message scope with reload, schema-validated variable saves, VARIABLE_UPDATED emission, swipe deletion slot clear + index shift alignment, MVU SWIPE_DELETED hook, XiaobaiContextBridge chatId-filtered bounded pre-ready queue and snapshot isolation, and WebViewBridgeImpl frame-chat dispatch/context enforcement."
+    },
+    {
+      "name": "batch5-worker1-core-engine-targeted-tests",
+      "status": "passed",
+      "note": "Batch 5 Worker 1: :core-engine:test --tests com.stmini.core.engine.macro.* --tests com.stmini.core.engine.pipeline.* --tests com.stmini.core.engine.facade.* passed 64/64 (0 failures), including Batch5FacadeEventsAndInterceptorsTest 6/6 (generation lifecycle events + WORLD_INFO_ACTIVATED entryIds + sync CHAT_COMPLETION_PROMPT_READY, interceptor prompt/sampling rewrite, abort before provider call, exception isolation, deleteSwipe hook + MESSAGE_SWIPE_DELETED + edit/swipe/delete events, tavernContextSnapshot) and Batch5AvatarMacroTest 2/2 (char_avatar/user_avatar/charAvatar/userAvatar fallback to /avatar/char and /avatar/user while preserving explicit paths)."
+    },
+    {
+      "name": "batch5-worker1-app-tests-and-compile",
+      "status": "passed",
+      "note": "Batch 5 Worker 1: :core-model:compileKotlin :core-runtime:compileKotlin :core-engine:compileKotlin :app:compileDebugKotlin and full :app:testDebugUnitTest passed (22 suites, 92/92 tests, 0 failures), including Batch5NativeFrameEventsTest 2/2 for NativeFrameSession same-chat event delivery, bounded pre-ready queue (oldest dropped), realtime context snapshot cross-chat rejection, and bridge auth path. Note: Gradle 9 task-scoped --tests options bind to the following task, so the combined one-liner with --tests before :app:testDebugUnitTest applies engine filters to the app task; equivalent task-scoped invocations (:core-model:test :core-runtime:test; :core-engine:test --tests ...; :app:testDebugUnitTest) all passed with 0 failures and 0 new Gradle dependencies."
     }
   ],
   "passes": {}
