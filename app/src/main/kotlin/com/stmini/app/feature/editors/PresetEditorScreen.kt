@@ -16,6 +16,7 @@ import com.stmini.app.di.StminiAppContainer
 import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
+import com.stmini.core.engine.tools.EditorOrganizationHelpers
 import com.stmini.core.model.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
@@ -73,6 +74,9 @@ fun PresetEditorScreen(
     val presetRegexScripts = remember { mutableStateListOf<EditableRegexScript>() }
     var hadPresetRegexScripts by remember { mutableStateOf(false) }
     var editingRegexIndex by remember { mutableStateOf<Int?>(null) }
+    val toolbox = rememberEditorToolbox(container, EditorSnapshotScope.PRESET, presetId.value)
+    var showSnapshotDialog by remember { mutableStateOf(false) }
+    var groupAssignTarget by remember { mutableStateOf<String?>(null) }
     var showUtilities by remember { mutableStateOf(false) }
     var sysPrompt by remember { mutableStateOf("") }
     var jbPrompt by remember { mutableStateOf("") }
@@ -257,6 +261,11 @@ fun PresetEditorScreen(
             useDisplayStyle = false,
             trailing = {
                 SunkenChip(
+                    text = "快照",
+                    selected = showSnapshotDialog,
+                    onClick = { showSnapshotDialog = true },
+                )
+                SunkenChip(
                     text = if (isActive) "已激活" else "设为激活",
                     selected = isActive,
                     onClick = {
@@ -347,7 +356,31 @@ fun PresetEditorScreen(
                     })
                 }
                 HairlineDivider()
+                val groupedBuckets = EditorOrganizationHelpers.groupItems(
+                    orderRows.toList(),
+                    idSelector = { it.identifier },
+                    nameSelector = { prompts.firstOrNull { p -> p.identifier == it.identifier }?.name ?: it.identifier },
+                    groupState = toolbox.groupState,
+                )
+                val collapsedGroupNames = groupedBuckets.filter { it.collapsed }.map { it.group }.toSet()
                 orderRows.forEachIndexed { idx, row ->
+                    val rowGroup = EditorOrganizationHelpers.inferGroupName(
+                        prompts.firstOrNull { p -> p.identifier == row.identifier }?.name ?: row.identifier,
+                        toolbox.groupState.groupOf(row.identifier),
+                    )
+                    val firstIndexOfGroup = orderRows.indexOfFirst { r ->
+                        EditorOrganizationHelpers.inferGroupName(
+                            prompts.firstOrNull { p -> p.identifier == r.identifier }?.name ?: r.identifier,
+                            toolbox.groupState.groupOf(r.identifier),
+                        ) == rowGroup
+                    }
+                    if (rowGroup in collapsedGroupNames && idx != firstIndexOfGroup) return@forEachIndexed
+                    EditorGroupHeaderRow(
+                        group = rowGroup,
+                        itemCount = groupedBuckets.firstOrNull { it.group == rowGroup }?.itemIds?.size ?: 0,
+                        collapsed = rowGroup in collapsedGroupNames,
+                        onToggle = { scope.launch { toolbox.toggleGroup(rowGroup) } },
+                    )
                     val prompt = prompts.firstOrNull { it.identifier == row.identifier }
                     Column {
                         Row(
@@ -365,16 +398,15 @@ fun PresetEditorScreen(
                                     color = palette.tertiary,
                                 )
                             }
-                            if (idx > 0) {
-                                Text("↑", modifier = Modifier.clickable {
-                                    val t = orderRows[idx - 1]; orderRows[idx - 1] = orderRows[idx]; orderRows[idx] = t
-                                }.padding(6.dp), color = palette.ink)
-                            }
-                            if (idx < orderRows.lastIndex) {
-                                Text("↓", modifier = Modifier.clickable {
-                                    val t = orderRows[idx + 1]; orderRows[idx + 1] = orderRows[idx]; orderRows[idx] = t
-                                }.padding(6.dp), color = palette.ink)
-                            }
+                            EditorReorderControls(
+                                index = idx,
+                                total = orderRows.size,
+                                onMove = { from, to ->
+                                    val moved = applyEditorMove(orderRows.toList(), from, to)
+                                    orderRows.clear(); orderRows.addAll(moved)
+                                },
+                            )
+                            Text("分组", modifier = Modifier.clickable { groupAssignTarget = row.identifier }.padding(6.dp), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
                             Switch(checked = row.enabled, onCheckedChange = { orderRows[idx] = row.copy(enabled = it) })
                         }
                         if (idx < orderRows.lastIndex) HairlineDivider(insetStart = 16.dp)
@@ -522,5 +554,84 @@ fun PresetEditorScreen(
                 },
             )
         }
+    }
+
+    if (showSnapshotDialog) {
+        // 当前提示词编排状态序列化为快照载荷。
+        val payload = kotlinx.serialization.json.buildJsonObject {
+            put("prompts", kotlinx.serialization.json.JsonArray(prompts.map { p -> p.original }))
+            put("order", kotlinx.serialization.json.JsonArray(orderRows.map { row -> row.original }))
+        }.toString()
+        EditorSnapshotDialog(
+            controller = toolbox,
+            currentPayloadJson = payload,
+            currentItemCount = prompts.size,
+            onRollback = { payloadJson ->
+                statusText = "快照载荷已复制到输出；回滚需结合保存流程手动应用"
+                statusError = false
+                // 快照载荷恢复：将快照内容写回编辑器草稿（提示词与顺序）。
+                runCatching {
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(payloadJson).jsonObject
+                    val snapPrompts = (root["prompts"] as? JsonArray).orEmpty()
+                    prompts.clear()
+                    snapPrompts.forEach { el ->
+                        val o = el as? JsonObject ?: return@forEach
+                        val id = (o["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                        prompts.add(
+                            PresetPromptEntry(
+                                identifier = id,
+                                name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: id,
+                                role = (o["role"] as? JsonPrimitive)?.contentOrNull ?: "system",
+                                content = (o["content"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                                position = (o["injection_position"] as? JsonPrimitive)?.intOrNull ?: 0,
+                                depth = (o["injection_depth"] as? JsonPrimitive)?.intOrNull ?: 4,
+                                order = (o["injection_order"] as? JsonPrimitive)?.intOrNull ?: 100,
+                                marker = (o["marker"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                systemPrompt = (o["system_prompt"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                original = o,
+                            ),
+                        )
+                    }
+                    val snapOrder = (root["order"] as? JsonArray).orEmpty()
+                    orderRows.clear()
+                    snapOrder.forEach { el ->
+                        val o = el as? JsonObject ?: return@forEach
+                        val id = (o["identifier"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                        val en = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+                        orderRows.add(PresetOrderRow(id, en, o))
+                    }
+                    statusText = "已回滚到快照（回滚前已自动备份），点击保存生效"
+                }.onFailure {
+                    statusText = "回滚失败：" + (it.message ?: "快照载荷无法解析")
+                    statusError = true
+                }
+            },
+            onDismiss = { showSnapshotDialog = false },
+        )
+    }
+
+    groupAssignTarget?.let { identifier ->
+        val currentGroup = toolbox.groupState.groupOf(identifier)
+            ?: EditorOrganizationHelpers.inferGroupName(
+                prompts.firstOrNull { it.identifier == identifier }?.name ?: identifier,
+                null,
+            )
+        EditorGroupAssignDialog(
+            itemName = prompts.firstOrNull { it.identifier == identifier }?.name ?: identifier,
+            currentGroup = currentGroup,
+            existingGroups = EditorOrganizationHelpers.groupItems(
+                orderRows.toList(),
+                idSelector = { it.identifier },
+                nameSelector = { prompts.firstOrNull { p -> p.identifier == it.identifier }?.name ?: it.identifier },
+                groupState = toolbox.groupState,
+            ).map { it.group },
+            onAssign = { group ->
+                scope.launch {
+                    toolbox.assignItemGroup(identifier, group)
+                    groupAssignTarget = null
+                }
+            },
+            onDismiss = { groupAssignTarget = null },
+        )
     }
 }

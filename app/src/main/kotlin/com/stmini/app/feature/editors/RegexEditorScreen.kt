@@ -35,6 +35,8 @@ fun RegexEditorScreen(
     var draft by remember { mutableStateOf(EditableRegexScript.fromJsonObject(JsonObject(emptyMap()))) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    val toolbox = rememberEditorToolbox(container, EditorSnapshotScope.REGEX, regexId.value)
+    var showSnapshotDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
@@ -130,5 +132,27 @@ fun RegexEditorScreen(
             PrimaryCtaButton("保存正则", onClick = ::save, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showSnapshotDialog) {
+        EditorSnapshotDialog(
+            controller = toolbox,
+            currentPayloadJson = draft.toJsonObject().toString(),
+            currentItemCount = 1,
+            onRollback = { payloadJson ->
+                runCatching {
+                    draft = EditableRegexScript.fromJsonObject(
+                        kotlinx.serialization.json.Json.parseToJsonElement(payloadJson).jsonObject,
+                        draft.scriptName,
+                    )
+                    statusText = "已回滚到快照（回滚前已自动备份），点击保存生效"
+                    statusError = false
+                }.onFailure {
+                    statusText = "回滚失败：" + (it.message ?: "快照载荷无法解析")
+                    statusError = true
+                }
+            },
+            onDismiss = { showSnapshotDialog = false },
+        )
     }
 }
