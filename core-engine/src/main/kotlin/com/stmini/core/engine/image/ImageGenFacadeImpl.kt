@@ -40,6 +40,7 @@ class ImageGenFacadeImpl(
     private val transcoder: ImagePlatformTranscoder? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val randomSeed: () -> Long = { Random.nextLong(1L, 1L shl 53) },
+    private val memorySummaryProvider: (suspend (ChatId) -> String)? = null,
 ) : ImageGenFacade, ChatImageHook {
     override val config: StateFlow<ImageGenConfig> = repository.config
     override val globalAppearances: StateFlow<List<CharAppearanceEntry>> = repository.globalAppearances
@@ -66,7 +67,29 @@ class ImageGenFacadeImpl(
         deleteChat(chatId)
     }
 
-    override suspend fun plan(chatId: ChatId, messageId: MessageId, reply: String, manual: Boolean, swipeIndex: Int): DomainResult<List<FloorImageRecord>> {
+    override suspend fun plan(chatId: ChatId, messageId: MessageId, reply: String, manual: Boolean, swipeIndex: Int): DomainResult<List<FloorImageRecord>> =
+        planInternal(chatId, messageId, reply, selectedExcerpt = null, extraHint = "", manual = manual, swipeIndex = swipeIndex)
+
+    override suspend fun planFocusedExcerpt(
+        chatId: ChatId,
+        messageId: MessageId,
+        fullMessageText: String,
+        selectedExcerpt: String,
+        extraHint: String,
+    ): DomainResult<List<FloorImageRecord>> {
+        if (fullMessageText.isBlank() && selectedExcerpt.isBlank()) return DomainResult.Ok(emptyList())
+        return planInternal(chatId, messageId, fullMessageText, selectedExcerpt.trim(), extraHint, manual = true, swipeIndex = 0)
+    }
+
+    private suspend fun planInternal(
+        chatId: ChatId,
+        messageId: MessageId,
+        reply: String,
+        selectedExcerpt: String?,
+        extraHint: String,
+        manual: Boolean,
+        swipeIndex: Int,
+    ): DomainResult<List<FloorImageRecord>> {
         val currentConfig = config.value
         if (!manual && !currentConfig.autoPlanOnReply) return DomainResult.Ok(emptyList())
         if (reply.isBlank()) return DomainResult.Ok(emptyList())
@@ -75,14 +98,20 @@ class ImageGenFacadeImpl(
         val chatEntries = repository.chatAppearances(chatId)
         val library = planner.buildLibraryText(global, chatEntries)
         val systemPrompt = planner.renderTemplate(currentConfig.customPlannerPrompt?.takeIf(String::isNotBlank) ?: DEFAULT_PLANNER_PROMPT, nlEnabled)
-        val userPrompt = buildString {
-            if (library.isNotBlank()) {
-                appendLine("Character appearance library:")
-                appendLine(library)
-                appendLine()
+        val memoryBlock = resolveMemoryBlock(chatId, currentConfig)
+        val userPrompt = if (selectedExcerpt != null) {
+            planner.buildFocusedExcerptUserPrompt(reply, selectedExcerpt, extraHint, library, memoryBlock)
+        } else {
+            buildString {
+                if (library.isNotBlank()) {
+                    appendLine("Character appearance library:")
+                    appendLine(library)
+                    appendLine()
+                }
+                if (memoryBlock.isNotBlank()) { appendLine(memoryBlock.trim()); appendLine() }
+                appendLine("Story excerpt:")
+                append(reply)
             }
-            appendLine("Story excerpt:")
-            append(reply)
         }
         val raw = when (val llmResult = runPlannerLlm(chatId, currentConfig, systemPrompt, userPrompt)) {
             is DomainResult.Err -> return llmResult
@@ -98,7 +127,9 @@ class ImageGenFacadeImpl(
         val comic = parsed.comic?.let(::parseComicLayout)
         val maxImages = currentConfig.maxImagesPerTurn.coerceAtLeast(1)
         val records = mutableListOf<FloorImageRecord>()
-        if (comic != null && isComicMode(currentConfig)) {
+        val focusText = selectedExcerpt?.takeIf(String::isNotBlank)
+        val anchorOffset = focusText?.let { excerpt -> reply.indexOf(excerpt).takeIf { idx -> idx >= 0 } }
+        if (comic != null && (isComicMode(currentConfig) || parsed.images.isEmpty())) {
             val recordId = ids.nextId("img")
             comicLayouts[recordId] = comic
             records += FloorImageRecord(
@@ -106,6 +137,8 @@ class ImageGenFacadeImpl(
                 prompt = comic.summary, orientation = ImageOrientation.PORTRAIT,
                 seed = randomSeed(), status = ImageRecordStatus.QUEUED,
                 createdAtEpochMs = clock.nowEpochMs(),
+                anchorExcerpt = focusText, anchorOffset = anchorOffset,
+                comicLayout = comic,
             )
         } else {
             for (item in parsed.images.take(maxImages)) {
@@ -120,6 +153,8 @@ class ImageGenFacadeImpl(
                     prompt = prompt, nl = nl, negative = item.negative, characters = characters,
                     orientation = orientation, seed = randomSeed(),
                     status = ImageRecordStatus.QUEUED, createdAtEpochMs = clock.nowEpochMs(),
+                    anchorExcerpt = focusText, anchorOffset = anchorOffset,
+                    comicLayout = item.comicLayout,
                 )
             }
         }
@@ -144,7 +179,7 @@ class ImageGenFacadeImpl(
                 config = currentConfig, prompt = record.prompt, nl = record.nl, negative = record.negative,
                 characters = record.characters, orientation = record.orientation,
                 seed = if (record.seed > 0L) record.seed else randomSeed(),
-                comicLayout = comicLayouts[recordId],
+                comicLayout = comicLayouts[recordId] ?: record.comicLayout,
             )
             when (val generated = client.generate(request)) {
                 is DomainResult.Err -> {
@@ -173,6 +208,7 @@ class ImageGenFacadeImpl(
                         mediaId = mediaId,
                         errorMessage = null,
                         meta = buildMeta(currentConfig),
+                        missingMedia = false,
                     )
                     updateRecord(chatId, ready)
                     DomainResult.Ok(ready)
@@ -283,6 +319,57 @@ class ImageGenFacadeImpl(
         }
     }
 
+    override suspend fun relocateFloorAnchors(chatId: ChatId, messageId: MessageId, updatedText: String): DomainResult<List<FloorImageRecord>> = recordMutex.withLock {
+        val list = repository.floorImages.value[chatId].orEmpty()
+        val matching = list.filter { it.messageId == messageId && !it.anchorExcerpt.isNullOrBlank() }
+        if (matching.isEmpty()) return@withLock DomainResult.Ok(emptyList())
+        val relocatedById = BaiBaiImageParityHelpers.relocateAnchors(updatedText, matching).associateBy { it.id }
+        val updatedList = list.map { rec -> relocatedById[rec.id] ?: rec }
+        val saved = repository.saveFloorImages(chatId, updatedList)
+        if (saved is DomainResult.Err) return@withLock saved
+        DomainResult.Ok(matching.map { relocatedById.getValue(it.id) })
+    }
+
+    override suspend fun scanMissingMedia(chatId: ChatId): DomainResult<MissingImageMediaReport> {
+        val list = repository.floorImages.value[chatId].orEmpty()
+        val missingIds = mutableSetOf<String>()
+        val seenMediaIds = mutableSetOf<String>()
+        for (rec in list) {
+            val mediaId = rec.mediaId
+            if (rec.status == ImageRecordStatus.READY || !mediaId.isNullOrBlank()) {
+                val exists = if (mediaId.isNullOrBlank()) false else {
+                    seenMediaIds.add(mediaId)
+                    when (val fetched = mediaStore.get(mediaId)) {
+                        is DomainResult.Err -> false
+                        is DomainResult.Ok -> fetched.value?.isNotEmpty() == true
+                    }
+                }
+                if (!exists) missingIds.add(rec.id)
+            }
+        }
+        val missingRecords = mutableListOf<FloorImageRecord>()
+        val updated = list.map { rec ->
+            val isMissing = rec.id in missingIds
+            val next = if (rec.missingMedia != isMissing) rec.copy(missingMedia = isMissing) else rec
+            if (isMissing) missingRecords += next
+            next
+        }
+        if (updated != list) {
+            val saved = repository.saveFloorImages(chatId, updated)
+            if (saved is DomainResult.Err) return saved
+        }
+        return DomainResult.Ok(MissingImageMediaReport(chatId, missingRecords, list.size))
+    }
+
+    override suspend fun saveComicLayout(recordId: String, layout: ComicLayout): DomainResult<Unit> {
+        val located = findRecord(recordId) ?: return DomainResult.Err(DomainError.NotFound("floor_image", recordId, "Image record not found"))
+        val (chatId, record) = located
+        val normalized = BaiBaiImageParityHelpers.normalizeComicLayout(layout)
+        comicLayouts[recordId] = normalized
+        updateRecord(chatId, record.copy(comicLayout = normalized, prompt = normalized.summary.ifBlank { record.prompt }))
+        return DomainResult.Ok(Unit)
+    }
+
     suspend fun saveGlobalAppearances(entries: List<CharAppearanceEntry>): DomainResult<Unit> = repository.saveGlobalAppearances(entries)
     suspend fun chatAppearances(chatId: ChatId): List<CharAppearanceEntry> = repository.chatAppearances(chatId)
     suspend fun saveChatAppearances(chatId: ChatId, entries: List<CharAppearanceEntry>): DomainResult<Unit> = repository.saveChatAppearances(chatId, entries)
@@ -377,9 +464,23 @@ class ImageGenFacadeImpl(
         }
     }
 
+    private suspend fun resolveMemoryBlock(chatId: ChatId, cfg: ImageGenConfig): String {
+        if (!cfg.includeMemorySummaryInPrompt) return ""
+        val provider = memorySummaryProvider ?: return ""
+        val summary = try {
+            provider(chatId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        return planner.buildMemoryContextBlock(summary)
+    }
+
     private fun isNaturalLanguageEnabled(cfg: ImageGenConfig): Boolean = when (cfg.backend) {
         ImageBackendKind.NAI -> cfg.naiPlans.firstOrNull()?.enableNaturalLanguage == true
         ImageBackendKind.COMFYUI -> cfg.comfyPresets.firstOrNull()?.enableNaturalLanguage == true
+        ImageBackendKind.WEBUI -> false
     }
 
     private fun isComicMode(cfg: ImageGenConfig): Boolean =
@@ -389,6 +490,7 @@ class ImageGenFacadeImpl(
         val locked = when (cfg.backend) {
             ImageBackendKind.NAI -> cfg.naiPlans.firstOrNull()?.orientationLock == true
             ImageBackendKind.COMFYUI -> cfg.comfyPresets.firstOrNull()?.orientationLock == true
+            ImageBackendKind.WEBUI -> cfg.webUi.orientationLock
         }
         if (locked) return ImageOrientation.PORTRAIT
         return if (sizeHint?.lowercase() in setOf("landscape", "wide", "horizontal")) ImageOrientation.LANDSCAPE else ImageOrientation.PORTRAIT
@@ -403,6 +505,10 @@ class ImageGenFacadeImpl(
             val preset = cfg.comfyPresets.firstOrNull()
             ImageGenMeta(ImageBackendKind.COMFYUI, preset?.name.orEmpty(), sampler = preset?.simpleConfig?.sampler.orEmpty(), steps = preset?.simpleConfig?.steps ?: 0, scale = preset?.simpleConfig?.cfg ?: 0.0)
         }
+        ImageBackendKind.WEBUI -> ImageGenMeta(
+            ImageBackendKind.WEBUI, cfg.webUi.checkpoint.ifBlank { "WebUI" },
+            sampler = cfg.webUi.samplerName, steps = cfg.webUi.steps, scale = cfg.webUi.cfgScale,
+        )
     }
 
     private fun parseComicLayout(el: kotlinx.serialization.json.JsonElement): ComicLayout? {
@@ -410,11 +516,16 @@ class ImageGenFacadeImpl(
         val summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val items = (obj["items"] as? JsonArray).orEmpty().mapNotNull { itemEl ->
             val o = itemEl as? JsonObject ?: return@mapNotNull null
-            val bbox = (o["bbox"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
-            ComicItem(o["label"]?.jsonPrimitive?.contentOrNull ?: "panel", o["caption"]?.jsonPrimitive?.contentOrNull.orEmpty(), bbox, o["text"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            val bbox = (o["bbox"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull?.toDoubleOrNull()?.toInt() }.orEmpty()
+            val caption = o["caption"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val prompt = o["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val weight = o["weight"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 1.0
+            ComicItem(o["label"]?.jsonPrimitive?.contentOrNull ?: "panel", caption, bbox, o["text"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(), weight, prompt)
         }
         if (summary.isBlank() && items.isEmpty()) return null
-        return ComicLayout(summary, items)
+        val rows = obj["rows"]?.jsonPrimitive?.intOrNull ?: 0
+        val cols = obj["cols"]?.jsonPrimitive?.intOrNull ?: 0
+        return BaiBaiImageParityHelpers.normalizeComicLayout(ComicLayout(summary, items, rows, cols))
     }
 
     private fun currentFieldMap(e: CharAppearanceEntry): Map<String, String> = linkedMapOf(

@@ -62,6 +62,9 @@ fun SettingsScreen(
                 val active = imageConfig.comfyPresets.firstOrNull()?.name ?: "未设预设"
                 "ComfyUI · $active"
             }
+            ImageBackendKind.WEBUI -> {
+                "WebUI · " + imageConfig.webUi.baseUrl.removePrefix("http://").removePrefix("https://")
+            }
         }
     }
     val thSummary = remember(extCfg) {

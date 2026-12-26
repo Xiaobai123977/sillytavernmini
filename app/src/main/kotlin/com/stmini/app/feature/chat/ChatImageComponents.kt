@@ -35,6 +35,7 @@ import com.stmini.core.model.FloorImageRecord
 import com.stmini.core.model.ImageGenConfig
 import com.stmini.core.model.ImageRecordStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -56,6 +57,7 @@ internal fun rememberDecodedMediaBitmap(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 internal fun FloorImageCard(
     container: StminiAppContainer,
     record: FloorImageRecord,
@@ -94,6 +96,15 @@ internal fun FloorImageCard(
                                 .background(palette.surfaceSunk)
                                 .clickable { onOpenLightbox(record) },
                         )
+                    } else if (record.missingMedia || !record.mediaId.isNullOrBlank()) {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(min = 140.dp).background(palette.surfaceSunk).padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("本地图片文件缺失，可一键重新绘制", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            SecondaryOutlineButton("一键重新生成", onClick = { onRetry(record.id) })
+                        }
                     } else {
                         Box(
                             Modifier.fillMaxWidth().height(160.dp).background(palette.surfaceSunk),
@@ -169,6 +180,67 @@ internal fun FloorImageCard(
                 }
             }
         }
+        if (record.comicLayout != null || !record.anchorExcerpt.isNullOrBlank()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (record.comicLayout != null) {
+                    SecondaryOutlineButton("分镜预览/编辑", onClick = { BaiBaiImageHost.openComicEditor(record.id) })
+                }
+                if (!record.anchorExcerpt.isNullOrBlank()) {
+                    val anchorLabel = record.anchorOffset?.let { "@$it" } ?: ""
+                    SecondaryOutlineButton("片段锚点 $anchorLabel", onClick = {
+                        BaiBaiImageHost.openFocusedExcerpt(record.chatId, record.messageId, record.anchorExcerpt.orEmpty(), record.anchorExcerpt.orEmpty())
+                    })
+                }
+            }
+        }
+    }
+}
+
+/** One-click scan + regenerate banner for missing floor image files in a chat. */
+@Composable
+internal fun MissingMediaIndicatorBar(
+    container: StminiAppContainer,
+    chatId: com.stmini.core.model.ChatId,
+    onMessage: (String, Boolean) -> Unit = { _, _ -> },
+) {
+    val scope = rememberCoroutineScope()
+    var report by remember(chatId) { mutableStateOf<com.stmini.core.model.MissingImageMediaReport?>(null) }
+    var scanning by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(chatId) {
+        scanning = true
+        (container.imageGenFacade.scanMissingMedia(chatId) as? DomainResult.Ok)?.value?.let { report = it }
+        scanning = false
+    }
+    val current = report ?: return
+    if (!current.hasMissing) return
+    Column(
+        Modifier.fillMaxWidth().clip(StminiShapes.Large)
+            .background(StminiThemeTokens.palette.surface).border(1.dp, StminiThemeTokens.palette.hairline, StminiShapes.Large)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("检测到 ${current.missingCount} 张配图文件已丢失", style = MaterialTheme.typography.bodySmall, color = StminiThemeTokens.palette.secondary)
+        SecondaryOutlineButton(
+            if (scanning) "处理中…" else "一键重绘全部缺失配图",
+            onClick = {
+                scanning = true
+                scope.launch {
+                    try {
+                        var okCount = 0
+                        current.missingRecords.forEach { rec ->
+                            val r = container.imageGenFacade.regenerate(rec.id)
+                            if (r is DomainResult.Ok) okCount++
+                        }
+                        (container.imageGenFacade.scanMissingMedia(chatId) as? DomainResult.Ok)?.value?.let { report = it }
+                        onMessage("已重绘 $okCount/${current.missingRecords.size} 张缺失配图", okCount == 0)
+                    } finally { scanning = false }
+                }
+            },
+        )
     }
 }
 
