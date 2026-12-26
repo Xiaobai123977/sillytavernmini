@@ -1,5 +1,7 @@
 package com.stmini.core.model
 
+import kotlinx.serialization.Serializable
+
 /** Pure Kotlin preferences for chat generation, prompt assembly, world info scanning, and UX behavior. */
 data class ChatGenPreferences(
     val streamEnabled: Boolean = true,
@@ -20,4 +22,41 @@ data class ChatGenPreferences(
     val autoScrollOnSend: Boolean = true,
     val enterToSend: Boolean = false,
     val defaultGroupStrategy: GroupActivationStrategy = GroupActivationStrategy.NATURAL,
+    val streamRegexEnabled: Boolean = true,
+    val streamRegexRules: List<StreamRegexRule> = emptyList(),
+    val reasoningTemplateName: String = "DeepSeek R1",
+    val customReasoningTemplates: List<ReasoningTemplateConfig> = emptyList(),
+    val autoParseReasoning: Boolean = true,
+    val showReasoning: Boolean = true,
+    val hideReasoning: Boolean = false,
+    val stripReasoningFromPrompt: Boolean = false,
+) {
+    /** Convenience alias for the selected reasoning template name. */
+    val reasoningTemplate: String get() = reasoningTemplateName
+}
+
+/**
+ * Serializable streaming-regex rule shared by [ChatGenPreferences] and the pure-Kotlin
+ * StreamRegex engine. Pattern follows SillyTavern `/pattern/flags` or plain regex syntax.
+ */
+@Serializable
+data class StreamRegexRule(
+    val id: String,
+    val name: String = "",
+    val pattern: String = "",
+    val replacement: String = "",
+    val enabled: Boolean = true,
+    val automationId: String? = null,
+    val triggerOncePerMessage: Boolean = true,
+    val applyDisplayReplacement: Boolean = false,
+    val minMatchLength: Int = 1,
+)
+
+/** Serializable user-defined reasoning wrapper template (prefix/suffix/separator). */
+@Serializable
+data class ReasoningTemplateConfig(
+    val name: String,
+    val prefix: String,
+    val suffix: String,
+    val separator: String = "",
 )

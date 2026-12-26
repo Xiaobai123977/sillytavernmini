@@ -4,18 +4,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.stmini.app.di.StminiAppContainer
+import com.stmini.app.theme.StminiShapes
 import com.stmini.app.theme.StminiThemeTokens
 import com.stmini.app.ui.*
+import com.stmini.core.engine.reasoning.ReasoningTemplateCatalog
 import com.stmini.core.model.ChatGenPreferences
 import com.stmini.core.model.GroupActivationStrategy
+import com.stmini.core.model.ReasoningTemplateConfig
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsChatGenScreen(
     container: StminiAppContainer,
@@ -35,6 +39,8 @@ fun SettingsChatGenScreen(
     var wiBudgetText by remember(prefs.worldInfoTokenBudget) { mutableStateOf(prefs.worldInfoTokenBudget.toString()) }
     var wiMaxStepsText by remember(prefs.worldInfoMaxRecursionSteps) { mutableStateOf(prefs.worldInfoMaxRecursionSteps.toString()) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var editingCustomTemplate by remember { mutableStateOf<ReasoningTemplateConfig?>(null) }
+    var editingCustomTemplateIndex by remember { mutableStateOf(-1) }
 
     fun saveNumeric() {
         container.updateChatGenPreferences { cur ->
@@ -167,11 +173,170 @@ fun SettingsChatGenScreen(
                 )
             }
 
+            EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                Text("多思维链（Reasoning）模板", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+                Spacer(Modifier.height(4.dp))
+                Text("支持 DeepSeek R1、Claude、Gemini / Thought、Bracketed [think] 与自定义前后缀模板。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                Spacer(Modifier.height(8.dp))
+                EditorialSwitchRow(
+                    title = "自动解析思维链",
+                    subtitle = "优先尝试所选模板，未命中时依次回退内置与自定义模板",
+                    checked = prefs.autoParseReasoning,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(autoParseReasoning = v) } },
+                )
+                EditorialSwitchRow(
+                    title = "显示思维链",
+                    subtitle = "关闭后解析出的思考过程不再展示",
+                    checked = prefs.showReasoning,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(showReasoning = v) } },
+                )
+                EditorialSwitchRow(
+                    title = "隐藏思维链",
+                    subtitle = "折叠区域完全隐藏，仅保留正文",
+                    checked = prefs.hideReasoning,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(hideReasoning = v) } },
+                )
+                EditorialSwitchRow(
+                    title = "发送提示词时剥离历史思维链",
+                    subtitle = "避免把历史推理内容重新发给模型",
+                    checked = prefs.stripReasoningFromPrompt,
+                    onCheckedChange = { v -> container.updateChatGenPreferences { it.copy(stripReasoningFromPrompt = v) } },
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("当前思维链模板", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Spacer(Modifier.height(6.dp))
+                val templateNames = ReasoningTemplateCatalog.templateNames(prefs.customReasoningTemplates)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    templateNames.forEach { templateName ->
+                        val selected = prefs.reasoningTemplateName.equals(templateName, ignoreCase = true)
+                        SunkenChip(templateName, selected = selected, onClick = {
+                            container.updateChatGenPreferences { it.copy(reasoningTemplateName = templateName) }
+                        })
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("自定义模板（${prefs.customReasoningTemplates.size}）", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                    SecondaryOutlineButton("新增模板", onClick = {
+                        editingCustomTemplate = ReasoningTemplateConfig(
+                            name = "自定义${prefs.customReasoningTemplates.size + 1}",
+                            prefix = "",
+                            suffix = "",
+                        )
+                        editingCustomTemplateIndex = -1
+                    })
+                }
+                if (prefs.customReasoningTemplates.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("尚未添加自定义模板。可新增任意前缀/后缀包装的推理标签。", style = MaterialTheme.typography.labelSmall, color = palette.tertiary)
+                }
+                prefs.customReasoningTemplates.forEachIndexed { idx, template ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(template.name, style = MaterialTheme.typography.bodySmall, color = palette.ink)
+                            Text(
+                                "前缀 ${template.prefix} · 后缀 ${template.suffix}${if (template.separator.isNotEmpty()) " · 分隔符 ${template.separator}" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.tertiary,
+                                maxLines = 2,
+                            )
+                        }
+                        TextButton(onClick = {
+                            editingCustomTemplate = template
+                            editingCustomTemplateIndex = idx
+                        }) { Text("编辑", color = palette.secondary) }
+                        TextButton(onClick = {
+                            container.updateChatGenPreferences { cur ->
+                                val next = cur.customReasoningTemplates.filterIndexed { i, _ -> i != idx }
+                                val nextSelected = if (cur.reasoningTemplateName.equals(template.name, ignoreCase = true)) {
+                                    ReasoningTemplateCatalog.DEFAULT_TEMPLATE_NAME
+                                } else {
+                                    cur.reasoningTemplateName
+                                }
+                                cur.copy(customReasoningTemplates = next, reasoningTemplateName = nextSelected)
+                            }
+                            statusText = "已删除自定义思维链模板：${template.name}"
+                        }) { Text("删除", color = palette.danger) }
+                    }
+                }
+            }
+
             SecondaryOutlineButton("恢复默认值", onClick = {
                 container.updateChatGenPreferences(ChatGenPreferences())
                 statusText = "已恢复默认对话与生成设置"
             })
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    editingCustomTemplate?.let { original ->
+        var name by remember(original) { mutableStateOf(original.name) }
+        var prefix by remember(original) { mutableStateOf(original.prefix) }
+        var suffix by remember(original) { mutableStateOf(original.suffix) }
+        var separator by remember(original) { mutableStateOf(original.separator) }
+        AlertDialog(
+            onDismissRequest = {
+                editingCustomTemplate = null
+                editingCustomTemplateIndex = -1
+            },
+            containerColor = palette.surface,
+            shape = StminiShapes.Large,
+            title = {
+                Text(
+                    if (editingCustomTemplateIndex >= 0) "编辑自定义思维链模板" else "新增自定义思维链模板",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialTextField(name, { name = it }, label = "模板名称")
+                    EditorialTextField(prefix, { prefix = it }, label = "前缀（开始标签）")
+                    EditorialTextField(suffix, { suffix = it }, label = "后缀（结束标签）")
+                    EditorialTextField(separator, { separator = it }, label = "分隔符", placeholder = "可留空")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = name.trim()
+                    if (trimmed.isEmpty() || prefix.isEmpty() || suffix.isEmpty()) {
+                        statusText = "模板名称、前缀与后缀不能为空"
+                    } else {
+                        val config = ReasoningTemplateConfig(trimmed, prefix, suffix, separator)
+                        val editingIdx = editingCustomTemplateIndex
+                        container.updateChatGenPreferences { cur ->
+                            val list = cur.customReasoningTemplates.toMutableList()
+                            if (editingIdx in list.indices) list[editingIdx] = config else list.add(config)
+                            val deduped = list.distinctBy { it.name.lowercase() }
+                            val nextSelected = when {
+                                cur.reasoningTemplateName.equals(original.name, ignoreCase = true) -> trimmed
+                                cur.reasoningTemplateName.equals(ReasoningTemplateCatalog.CUSTOM, ignoreCase = true) -> trimmed
+                                else -> cur.reasoningTemplateName
+                            }
+                            cur.copy(customReasoningTemplates = deduped, reasoningTemplateName = nextSelected)
+                        }
+                        statusText = "已保存自定义思维链模板：$trimmed"
+                        editingCustomTemplate = null
+                        editingCustomTemplateIndex = -1
+                    }
+                }) {
+                    Text("确定", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    editingCustomTemplate = null
+                    editingCustomTemplateIndex = -1
+                }) { Text("取消", color = palette.secondary) }
+            },
+        )
     }
 }

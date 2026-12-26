@@ -120,13 +120,15 @@
       "id": "core-engine-text-regex-engine",
       "name": "Regex Engine",
       "kind": "component",
-      "summary": "SillyTavern 正则引擎：解析全局与角色卡内置正则脚本，编译 JS 风格 /pattern/flags 并执行替换、宏替换与四象限过滤。",
-      "description": "RegexScriptParser.parseGlobal/parseCard/parseArray 解析 regex/regex_scripts 数组与 data.extensions.regex_scripts，读取 findRegex、replaceString、trimStrings、placement、disabled、markdownOnly、promptOnly、runOnEdit、substituteRegex、minDepth/maxDepth；RegexEngine.compile 解析 /pattern/flags 并通过 JsRegexTranslator 翻译后编译；run 支持 NONE/RAW/ESCAPED 三种宏替换模式（ESCAPED 对宏结果做正则特殊字符转义），替换串支持 {{match}}、$n 与 $<name> 命名组并应用 trimStrings 与 characterOverride；apply 按 markdownOnly/promptOnly 四象限、runOnEdit 与深度范围过滤并按 placement 顺序执行。",
+      "summary": "SillyTavern 正则引擎：解析全局、角色卡与 OpenAI Preset 内嵌正则脚本，编译 JS 风格 /pattern/flags 并按 Global → Preset → Character Scoped 三层作用域执行替换。",
+      "description": "RegexScriptParser.parseGlobal/parseCard/parsePreset/parseArray 解析 regex/regex_scripts 数组、data.extensions.regex_scripts 与预设 extensions.regex_scripts，读取 findRegex、replaceString、trimStrings、placement、disabled、markdownOnly、promptOnly、runOnEdit、substituteRegex、minDepth/maxDepth 并标注 RegexScriptScope；RegexEngine.compile 解析 /pattern/flags 并通过 JsRegexTranslator 翻译后编译；run 支持 NONE/RAW/ESCAPED 三种宏替换模式（ESCAPED 对宏结果做正则特殊字符转义），替换串支持 {{match}}、$n 与 $<name> 命名组并应用 trimStrings 与 characterOverride；apply 按 markdownOnly/promptOnly 四象限、runOnEdit 与深度范围过滤并按 placement 顺序执行；collectScopedScripts/applyScoped 按 SillyTavern 优先级合并 Global -> Preset -> Character Scoped 三层脚本，并用 ScopedRegexSwitches 独立启用/禁用各作用域，同时提供 List 与 RawJsonDocument(preset) 重载。",
       "constraints": [
         "无 g 标志时仅替换首个匹配，后续匹配保持原样",
         "isEdit=true 时仅执行 runOnEdit 脚本",
         "minDepth>= -1 且 depth<minDepth 时跳过；maxDepth>=0 且 depth>maxDepth 时跳过",
-        "非法或空正则编译失败时 run 返回原输入而不抛出"
+        "非法或空正则编译失败时 run 返回原输入而不抛出",
+        "三层合并顺序固定为 Global -> Preset -> Character Scoped，可分别开关 Preset 与 Character 作用域",
+        "parsePreset 兼容 extensions.regex_scripts、data.extensions.regex_scripts 与顶层 regex_scripts/regex 回退"
       ],
       "code_anchors": [
         {
@@ -142,7 +144,13 @@
             "RegexScript",
             "RegexApplyOptions",
             "RegexPlacement",
-            "RegexSubstitution"
+            "RegexSubstitution",
+            "RegexScriptScope",
+            "ScopedRegexSwitches",
+            "RegexScriptParser.parsePreset",
+            "RegexEngine.collectScopedScripts",
+            "RegexEngine.applyScoped",
+            "RegexEngine.parsePreset"
           ]
         }
       ]
@@ -165,6 +173,38 @@
             "JsRegexTranslator",
             "JsRegexTranslator.toAndroidIcuPattern",
             "JsRegexTranslator.quantifierEndIndex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-text-stream-regex",
+      "name": "Stream Regex Engine",
+      "kind": "component",
+      "summary": "流式正则引擎：对单条流式回复执行实时显示替换与 automationId 去重触发，并提供斜杠命令对应的规则管理 API。",
+      "description": "StreamRegexSession 面向单条流式回复维护累积原文与显示文本，增量 delta 到达时对启用且 applyDisplayReplacement=true 的规则复用 RegexEngine.run 执行实时显示替换，同时保护尾部未闭合 <... 片段避免不完整标签损坏；对配置 automationId 的规则通过 RegexEngine.compile（经 JsRegexTranslator 翻译）匹配累积文本，支持 minMatchLength、triggerOncePerMessage 每条消息同规则只触发一次及非 once 规则每个新匹配触发一次，产出 StreamRegexTriggerEvent(ruleId, ruleName, automationId, matchedText, captures)。StreamRegexSession 支持 accept/onDelta/feed/onChunk/append/acceptDelta 增量接口与 update/snapshot 累积快照接口、reset/replaceRules 及 enabled 开关。StreamRegexRuleManager 提供 add/update/delete/list/listJson/decodeRules 及 addCommand/updateCommand/deleteCommand/listCommand 别名，校验空 ID、重复 ID、正则合法性与 minMatchLength>=0，失败返回 DomainResult.Err；StreamRegexRule 为 core-model 中的 @Serializable 数据类并由引擎包 typealias 重导出。",
+      "constraints": [
+        "尾部未闭合 <... 片段不参与显示替换，下一增量闭合后恢复替换",
+        "triggerOncePerMessage=true 时同一规则每条消息最多触发一次",
+        "triggerOncePerMessage=false 时每个新出现的正则匹配触发一次而不重复发送旧匹配",
+        "非法正则、空 ID、重复 ID 与负 minMatchLength 返回 DomainResult.Err 而不抛出异常",
+        "automationId 为空的规则仅可做显示替换，不产出触发事件",
+        "所有正则编译与替换复用 RegexEngine/JsRegexTranslator，满足 Android ICU4C 安全约束"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/regex/StreamRegexEngine.kt",
+          "symbols": [
+            "StreamRegexRule",
+            "StreamRegexSession",
+            "StreamRegexUpdateResult",
+            "StreamRegexTriggerEvent",
+            "StreamRegexRuleManager",
+            "StreamRegexRuleManager.add",
+            "StreamRegexRuleManager.update",
+            "StreamRegexRuleManager.delete",
+            "StreamRegexRuleManager.list",
+            "StreamRegexRuleManager.listJson"
           ]
         }
       ]
@@ -217,6 +257,18 @@
       "from": "core-engine-text-worldinfo-engine",
       "to": "external",
       "label": "可注入随机源、TokenCounter 与宏转换钩子用于概率、预算与键/正文替换",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-stream-regex",
+      "to": "core-engine-text-regex-engine",
+      "label": "复用 RegexEngine.compile/run 执行流式匹配与显示替换",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-text-stream-regex",
+      "to": "core-model-assets",
+      "label": "读取可序列化 StreamRegexRule 与 DomainResult",
       "direction": "oneway"
     }
   ]
