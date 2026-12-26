@@ -434,6 +434,11 @@
       "name": "batch7-topology-coverage",
       "status": "passed",
       "note": "Registered core-engine-text-worldinfo-search-replace and core-engine-text-worldinfo-trace-store in .cc-topology/leaves/core-engine-text.json (2-space UTF-8); worker topology --mode coverage: 252/252 owned_files, 0 unowned_files, 0 gaps."
+    },
+    {
+      "name": "batch7a-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 7A (P2-01 + P1-07) coordinator final verification: 753/753 unit tests passed (core-model 30, core-storage 112, core-llm 67, core-engine 321, core-runtime 103, app 120), :app:assembleDebug passed (20.61 MB, 0 new deps), topology coverage 252/252 (0 gaps)."
     }
   ],
   "passes": {}
