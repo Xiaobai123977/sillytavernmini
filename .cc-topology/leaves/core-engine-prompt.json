@@ -240,6 +240,214 @@
           ]
         }
       ]
+    },
+    {
+      "id": "core-engine-prompt-ejs-engine",
+      "name": "EJS Template Engine",
+      "kind": "component",
+      "summary": "ST-Prompt-Template 纯 JVM EJS 提示词模板解析与 JS 子集求值引擎，支持社区卡条件/循环/闭包/标准库与宿主数据 Port。",
+      "description": "EjsTemplateParser 解析 <%/%=/<%-/<%#/<%_/-%> 等标准 EJS 标签与空白修剪；EjsScriptLexer/EjsScriptParser/EjsScriptEvaluator 实现纯 Kotlin JS 子集解释器（变量/解构/控制流/模板字符串/正则/可选链/空值合并/箭头函数与闭包）；EjsStdLib 提供 String/Array/Object/Math/JSON/RegExp/Date 及 lodash 高频方法；EjsTemplateEngine 通过 EjsHostDataProvider/EjsWorldInfoProvider 暴露 getwi/getchr/getchat/matchChat/getpreset/getqr 等上下文函数。",
+      "constraints": [
+        "纯 JVM 零外部依赖、零 Android/File/Path 依赖",
+        "最大执行步数（默认 100000）、最大调用深度（64）与输出上限防死循环和 OOM",
+        "所有正则字面量严格遵循 Android ICU4C 规范"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsTemplateEngine.kt",
+          "symbols": [
+            "EjsTemplateEngine",
+            "EjsEvaluationContext",
+            "EjsEvaluationResult"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsTemplateParser.kt",
+          "symbols": [
+            "EjsTemplateParser",
+            "EjsOptions",
+            "EjsCompiledTemplate"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsValue.kt",
+          "symbols": [
+            "EjsValue",
+            "EjsValues",
+            "EjsSyntaxException",
+            "EjsRuntimeException",
+            "EjsLimitExceededException"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsScriptLexer.kt"
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsScriptParser.kt",
+          "symbols": [
+            "EjsProgram",
+            "EjsStmt",
+            "EjsExpr",
+            "EjsPattern"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsScriptEvaluator.kt",
+          "symbols": [
+            "EjsScriptEvaluator",
+            "EjsEnvironment"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsStdLib.kt",
+          "symbols": [
+            "EjsStdLib"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsPorts.kt",
+          "symbols": [
+            "EjsHostDataProvider",
+            "EjsWorldInfoProvider",
+            "EjsMacroExpander",
+            "EjsRegexRunner",
+            "SimpleEjsHostDataProvider",
+            "InMemoryEjsWorldInfoProvider"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-ejs-features",
+      "name": "EJS Variables, Injection & Features",
+      "kind": "component",
+      "summary": "ST-Prompt-Template 多作用域变量、提示词注入会话、临时正则以及 @@initial_variables 与 @INJECT 世界书特性管线。",
+      "description": "EjsVariableStore 管理 local/global/message/cache/initial 五作用域变量读写与路径访问；EjsInjectionSession 维护 ordered/sticky/outlet 提示词注入会话；EjsTempRegexManager 管理会话级临时正则注册与应用；EjsFeatures 实现 @@initial_variables/[InitialVariables] 初始变量加载（兼容 JSON/轻量 YAML）与 @INJECT 世界书条目概率/正则/位置注入管线。",
+      "constraints": [
+        "多作用域写入回传不可变快照，不就地污染调用方 Map",
+        "与 WorldInfoEntry 协作复用 CCv3 装饰器解析结果"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsVariables.kt",
+          "symbols": [
+            "EjsVariableStore",
+            "EjsVariableScope",
+            "EjsVarOptions",
+            "EjsVariableSnapshot"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsInjectionSession.kt",
+          "symbols": [
+            "EjsInjectionSession",
+            "EjsInjectedPrompt",
+            "EjsPostProcess"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsTempRegexManager.kt",
+          "symbols": [
+            "EjsTempRegexManager",
+            "EjsTempRegexOptions",
+            "EjsTempRegexEntry"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsFeatures.kt",
+          "symbols": [
+            "EjsFeatures",
+            "EjsPromptMessage",
+            "EjsInitialVariablesResult",
+            "EjsInjectPromptResult"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-json-patch",
+      "name": "EJS Lenient JSON & RFC 6902 Patch",
+      "kind": "component",
+      "summary": "纯 Kotlin 容错 JSON 修复解析（parseJSON）与完整 RFC 6902 JSON Patch 补丁引擎。",
+      "description": "EjsJsonPatch 提供容错 parseJSON（剥离围栏、去注释、修尾逗号、兼容单引号与无引号键名）及完整 RFC 6902 add/remove/replace/move/copy/test 补丁与 JSON Pointer 转义（~0/~1/-），支撑模板内变量补丁更新。",
+      "constraints": [
+        "test 操作失败时原子回滚不产生半写入状态",
+        "纯 JVM 零外部 jsonrepair 依赖"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/ejs/EjsJsonPatch.kt",
+          "symbols": [
+            "EjsJsonPatch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "core-engine-prompt-tokenizer",
+      "name": "Tokenizer Engine & Itemized Breakdown",
+      "kind": "component",
+      "summary": "零体积多模型族分词引擎：覆盖 9 大模型族映射、标准 .tiktoken BPE 编码器、Unicode 状态机子词估算、有界 LRU 缓存与 13 分类 Itemized Prompt 明细。",
+      "description": "TokenizerModelMapper 将模型名（含 OpenRouter 前缀与后缀）和 ProviderKind 映射至 O200K/CL100K/CLAUDE/GEMINI/LLAMA3/QWEN/DEEPSEEK/MISTRAL/ESTIMATE；BpeRankEncoder 实现可插拔标准 .tiktoken 字节级 BPE 编解码；SubwordTokenizer 以零正则 Unicode 码点状态机校准多语种与代码/数字/Emoji 分词并提供双向 trimToTokens；TokenCountCache 提供线程安全 2048 条有界 LRU；ItemizedPromptBreakdown 汇总 13 类提示词明细与预算余量；TokenizerEngine 提供 PromptManager/WorldInfoEngine TokenCounter 适配器。",
+      "constraints": [
+        "0 新增 Gradle 依赖、0 词表大文件入包、0 Regex/Pattern 调用（100% Android ICU4C 安全）",
+        "trimToTokens 严格对齐 UTF-16 码点边界不撕裂代理对",
+        "TokenCountCache 默认上限 2048 条，长文本不持有原文引用防内存膨胀"
+      ],
+      "code_anchors": [
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/TokenizerEngine.kt",
+          "symbols": [
+            "TokenizerEngine",
+            "TextTokenCounter",
+            "ChatMessageTokenInput"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/TokenizerFamily.kt",
+          "symbols": [
+            "TokenizerFamily",
+            "ChatFramingOverhead"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/TokenizerModelMapper.kt",
+          "symbols": [
+            "TokenizerModelMapper"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/BpeRankEncoder.kt",
+          "symbols": [
+            "BpeRankEncoder"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/SubwordTokenizer.kt",
+          "symbols": [
+            "SubwordTokenizer",
+            "SegmentKind",
+            "TextSegment"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/TokenCountCache.kt",
+          "symbols": [
+            "TokenCountCache",
+            "CacheStats"
+          ]
+        },
+        {
+          "path": "core-engine/src/main/kotlin/com/stmini/core/engine/tokenizer/ItemizedPromptBreakdown.kt",
+          "symbols": [
+            "ItemizedPromptBreakdown",
+            "PromptTokenCategory",
+            "PromptSectionInput",
+            "PromptTokenItem",
+            "PromptTokenBudget"
+          ]
+        }
+      ]
     }
   ],
   "edges": [
@@ -271,6 +479,42 @@
       "from": "core-engine-prompt-preset-parser",
       "to": "core-model-assets",
       "label": "解析 RawJsonDocument 根 JSON",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-ejs-engine",
+      "to": "core-engine-prompt-ejs-features",
+      "label": "注入多作用域变量、提示词注入会话与临时正则",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-ejs-engine",
+      "to": "core-engine-prompt-json-patch",
+      "label": "暴露容错 parseJSON 与 RFC 6902 jsonPatch/patchVariables",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-ejs-features",
+      "to": "core-engine-text-worldinfo-parser",
+      "label": "读取 WorldInfoEntry 处理 @@initial_variables 与 @INJECT",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-tokenizer",
+      "to": "core-model-llm",
+      "label": "使用 ProviderKind/LlmMessage/AttachmentKind 映射模型族与消息计数",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-tokenizer",
+      "to": "core-engine-prompt-manager",
+      "label": "提供 asPromptTokenCounter 适配 PromptManager.TokenCounter",
+      "direction": "oneway"
+    },
+    {
+      "from": "core-engine-prompt-tokenizer",
+      "to": "core-engine-text-worldinfo-engine",
+      "label": "提供 asWorldInfoTokenCounter 适配世界书 TokenCounter",
       "direction": "oneway"
     }
   ]

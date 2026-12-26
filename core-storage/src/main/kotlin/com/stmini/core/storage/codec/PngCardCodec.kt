@@ -61,6 +61,127 @@ class PngCardCodec : CardCodec {
         validationError("invalid_png", e.message ?: "invalid PNG")
     }
 
+    /**
+     * Extracts CCv3 embedded asset chunks (`chara-ext-asset_*` / `chara-ext-asset_:*`) from a PNG/APNG container.
+     * Supports both `tEXt` and `iTXt` chunks (including compressed `iTXt`), enforces per-asset and total byte bounds,
+     * and skips malformed or unsafe chunks gracefully without mutating the source container.
+     */
+    fun extractEmbeddedAssets(
+        pngBytes: ByteArray,
+        maxAssetBytes: Int = MAX_EMBEDDED_ASSET_BYTES,
+        maxTotalBytes: Long = MAX_TOTAL_EMBEDDED_ASSET_BYTES,
+    ): Map<String, ByteArray> {
+        if (maxAssetBytes <= 0 || maxTotalBytes <= 0L || !isPng(pngBytes)) return emptyMap()
+        val chunks = runCatching { parse(pngBytes) }.getOrNull() ?: return emptyMap()
+        val assets = linkedMapOf<String, ByteArray>()
+        var totalBytes = 0L
+        for (chunk in chunks) {
+            if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
+            val rawKeyword = readChunkKeyword(chunk.data) ?: continue
+            val normalizedKey = normalizeEmbeddedAssetKey(rawKeyword) ?: continue
+            if (assets.containsKey(normalizedKey)) continue
+            val text = runCatching { textChunk(chunk.type, chunk.data)?.second }.getOrNull() ?: continue
+            val remaining = (maxTotalBytes - totalBytes).coerceAtMost(maxAssetBytes.toLong())
+            if (remaining <= 0L) break
+            val decoded = decodeBase64Bounded(text, remaining.toInt()) ?: continue
+            assets[normalizedKey] = decoded
+            totalBytes += decoded.size
+        }
+        return assets
+    }
+
+    /**
+     * Extracts a single CCv3 embedded asset chunk matching [assetKey] (with or without `chara-ext-asset_:` / `__asset:` prefix).
+     * Avoids Base64-decoding unrelated chunks.
+     */
+    fun extractEmbeddedAsset(
+        pngBytes: ByteArray,
+        assetKey: String,
+        maxAssetBytes: Int = MAX_EMBEDDED_ASSET_BYTES,
+    ): ByteArray? {
+        if (maxAssetBytes <= 0 || !isPng(pngBytes)) return null
+        val targetKey = normalizeRequestedAssetKey(assetKey) ?: return null
+        val chunks = runCatching { parse(pngBytes) }.getOrNull() ?: return null
+        var caseInsensitiveFallback: ByteArray? = null
+        for (chunk in chunks) {
+            if (chunk.type != "tEXt" && chunk.type != "iTXt") continue
+            val rawKeyword = readChunkKeyword(chunk.data) ?: continue
+            val normalizedKey = normalizeEmbeddedAssetKey(rawKeyword) ?: continue
+            val exactMatch = normalizedKey == targetKey
+            val ciMatch = !exactMatch && caseInsensitiveFallback == null && normalizedKey.equals(targetKey, ignoreCase = true)
+            if (!exactMatch && !ciMatch) continue
+            val text = runCatching { textChunk(chunk.type, chunk.data)?.second }.getOrNull() ?: continue
+            val decoded = decodeBase64Bounded(text, maxAssetBytes) ?: continue
+            if (exactMatch) return decoded
+            caseInsensitiveFallback = decoded
+        }
+        return caseInsensitiveFallback
+    }
+
+    private fun readChunkKeyword(data: ByteArray): String? {
+        val zero = data.indexOf(0)
+        if (zero <= 0 || zero > 79) return null
+        return data.copyOfRange(0, zero).toString(Charsets.ISO_8859_1)
+    }
+
+    private fun normalizeEmbeddedAssetKey(keyword: String): String? {
+        if (!keyword.startsWith(EXT_ASSET_PREFIX, ignoreCase = true)) return null
+        val rawSuffix = keyword.substring(EXT_ASSET_PREFIX.length).removePrefix(":")
+        return sanitizeAssetKey(rawSuffix)
+    }
+
+    private fun normalizeRequestedAssetKey(rawKey: String): String? {
+        var trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        trimmed = when {
+            lower.startsWith(EXT_ASSET_PREFIX) -> trimmed.substring(EXT_ASSET_PREFIX.length).removePrefix(":")
+            lower.startsWith("__asset:") -> trimmed.substring("__asset:".length)
+            lower.startsWith("embeded://") -> trimmed.substring("embeded://".length)
+            lower.startsWith("embedded://") -> trimmed.substring("embedded://".length)
+            else -> trimmed
+        }
+        return sanitizeAssetKey(trimmed)
+    }
+
+    private fun sanitizeAssetKey(raw: String): String? {
+        if (raw.isEmpty() || raw.indexOf('\u0000') >= 0) return null
+        val slash = raw.replace('\\', '/').trimStart('/')
+        if (slash.isEmpty() || Regex("^[A-Za-z]:/").containsMatchIn(slash)) return null
+        val segments = mutableListOf<String>()
+        for (part in slash.split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> return null
+                else -> segments += part
+            }
+        }
+        if (segments.isEmpty()) return null
+        return segments.joinToString("/")
+    }
+
+    private fun decodeBase64Bounded(rawValue: String, maxBytes: Int): ByteArray? {
+        val cleaned = buildString(rawValue.length) {
+            for (ch in rawValue) {
+                if (!ch.isWhitespace()) append(ch)
+            }
+        }
+        if (cleaned.isEmpty()) return null
+        val estimatedMaxBytes = ((cleaned.length.toLong() + 3L) / 4L) * 3L
+        if (estimatedMaxBytes > maxBytes.toLong() + 3L) return null
+        val padded = when (cleaned.length % 4) {
+            0 -> cleaned
+            2 -> "$cleaned=="
+            3 -> "$cleaned="
+            else -> return null
+        }
+        val decoded = runCatching { Base64.getDecoder().decode(padded) }
+            .recoverCatching { Base64.getUrlDecoder().decode(padded) }
+            .getOrNull() ?: return null
+        if (decoded.size > maxBytes) return null
+        return decoded
+    }
+
     private fun convertedV3(json: String): String? = runCatching {
         val root = Json.parseToJsonElement(json) as? kotlinx.serialization.json.JsonObject ?: return null
         JsonObject(root.toMutableMap().also {
@@ -191,7 +312,10 @@ class PngCardCodec : CardCodec {
     }
 
     companion object {
+        private const val EXT_ASSET_PREFIX = "chara-ext-asset_"
         private const val MAX_ITXT_OUTPUT_BYTES = 16L * 1024L * 1024L
+        const val MAX_EMBEDDED_ASSET_BYTES = 16 * 1024 * 1024
+        const val MAX_TOTAL_EMBEDDED_ASSET_BYTES = 64L * 1024L * 1024L
         private val SIGNATURE = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
         fun isPng(bytes: ByteArray): Boolean = bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(SIGNATURE)
     }

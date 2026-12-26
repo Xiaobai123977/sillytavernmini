@@ -16,9 +16,12 @@ import com.stmini.app.platform.SafAssetTransferCoordinator
 import com.stmini.core.storage.store.RecoverableBlobStore
 import com.stmini.core.storage.store.RecoverableRuntimeStatePersistence
 import com.stmini.app.webview.BlobUrlRegistry
+import com.stmini.app.webview.DefaultWebViewLocalAssetResolver
 import com.stmini.app.webview.HeightReportTracker
 import com.stmini.app.webview.NativeFrameSession
+import com.stmini.app.webview.WebViewActiveAssetContext
 import com.stmini.app.webview.WebViewHostCoordinator
+import com.stmini.app.webview.WebViewLocalAssetResolver
 import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.core.engine.facade.*
 import com.stmini.core.engine.memory.MemoryFacadeImpl
@@ -327,6 +330,34 @@ class StminiAppContainer(
     val stscriptSlashBridge: com.stmini.core.engine.stscript.StscriptSlashBridge by lazy { com.stmini.core.engine.stscript.StscriptSlashBridge(stscriptExecutor) }
     val runtimeEpochCoordinator by lazy { RuntimeEpochCoordinator(webViewBridge, scopedVariableRepository, extensionDocumentStore, xiaobaiContextBridge) }
     val webViewHostCoordinator = WebViewHostCoordinator(runtimeEpochCoordinator)
+    val webViewLocalAssetResolver: WebViewLocalAssetResolver by lazy {
+        DefaultWebViewLocalAssetResolver(
+            characterSnapshotProvider = { id -> (characterRepository as? JvmCharacterRepository)?.getContainerSnapshot(id) },
+            characterAvatarProvider = { id -> (characterRepository as? JvmCharacterRepository)?.readAvatarBytesSync(id) },
+            charactersProvider = { characterRepository.characters.value },
+            personasProvider = { personaRepository.personas.value },
+            personaDocumentProvider = { id ->
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        (personaRepository.get(id) as? DomainResult.Ok)?.value?.rawDocument
+                    }
+                }.getOrNull()
+            },
+            personaAvatarProvider = { id -> runCatching { blobStore.read("persona_avatar:${id.value}") }.getOrNull() },
+            mediaBlobProvider = { id -> runCatching { blobStore.read("media_att:$id") }.getOrNull() },
+            characterAssetBlobProvider = { charId, relPath ->
+                runCatching { blobStore.read("character_asset:${charId.value}:$relPath") }.getOrNull()
+            },
+            userAvatarBlobProvider = { name -> runCatching { blobStore.read("user_avatar:$name") }.getOrNull() },
+            fallbackContextProvider = {
+                val active = chatFacade.activeSession.value
+                WebViewActiveAssetContext(
+                    characterId = active?.summary?.characterId,
+                    personaId = active?.activePersonaId,
+                )
+            },
+        )
+    }
 
     private val webViewEpochs = AtomicLong()
 
@@ -341,6 +372,7 @@ class StminiAppContainer(
             MainScope().launch { webViewHostCoordinator.requestRebuild("renderer_gone:$callbackGeneration", callbackGeneration) }
         },
         onCardHeightDp = webViewHostCoordinator::onCardHeight,
+        localAssetResolver = webViewLocalAssetResolver,
     )
 
     internal fun createWebViewRuntime(revoke: (String) -> Unit, log: (String, Exception) -> Unit): StminiWebViewHost.HostRuntime {
@@ -387,6 +419,7 @@ class StminiAppContainer(
             _displayPreferences.value = AppPrefsCodec.decodeDisplay(displayPrefsFile.read())
             _providerModels.value = AppPrefsCodec.decodeProviderModels(providerModelsFile.read())
             runCatching { fontsCacheDir.deleteRecursively() }
+            webViewLocalAssetResolver.clearCache()
             chatFacade.activeSession.value?.summary?.id?.let { activeId -> chatFacade.openSession(activeId) }
         },
         clock = clock,
@@ -410,7 +443,7 @@ class StminiAppContainer(
         catch (failure: Exception) { DomainResult.Err(DomainError.IntegrityFailed("backup_restore_failed", failure.message ?: "Backup restore failed")) }
     }
 
-    fun close() { catalogScope.cancel(); speechOutput.release() }
+    fun close() { webViewLocalAssetResolver.clearCache(); catalogScope.cancel(); speechOutput.release() }
 
     fun saveEmbeddingSelection(providerId: String?, modelId: String?) {
         val next = EmbeddingSelection(providerId?.trim().orEmpty(), modelId?.trim().orEmpty())

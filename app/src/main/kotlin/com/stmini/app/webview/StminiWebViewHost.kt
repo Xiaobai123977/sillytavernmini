@@ -16,11 +16,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.stmini.app.di.RuntimeEpochCoordinator
 import com.stmini.core.model.BridgeResponseEnvelope
+import com.stmini.core.model.CharacterId
 import com.stmini.core.model.ChatId
 import com.stmini.core.model.MessageId
 import com.stmini.core.model.BridgeResponseStatus
 import com.stmini.core.model.ExtensionFacade
 import com.stmini.core.model.FrameKind
+import com.stmini.core.model.PersonaId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +50,7 @@ class StminiWebViewHost internal constructor(
     private val onCardHeightDp: (Long, String, Int) -> Unit = { _, _, _ -> },
     val consoleLogs: WebViewConsoleLogBuffer = WebViewConsoleLogBuffer(),
     initialThemeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default,
+    private val localAssetResolver: WebViewLocalAssetResolver? = null,
 ) : AutoCloseable {
     internal data class HostRuntime(val session: NativeFrameSession, val blobs: BlobUrlRegistry, val heights: HeightReportTracker)
     private data class Card(val id: String, val documentId: String, val capabilities: Set<String>,
@@ -65,6 +68,11 @@ class StminiWebViewHost internal constructor(
     private val session = runtime.session
     private val cards = linkedMapOf<String, Card>()
     private val resources = ConcurrentHashMap<String, WebViewRequestInterceptor.VirtualWebResource>()
+    private val requestInterceptor = WebViewRequestInterceptor(
+        origins = WebViewOriginPolicy(),
+        cardResource = resources::get,
+        localAssetResolver = localAssetResolver,
+    )
     private val floors = FloorWindowPolicy()
     private val cardHeightsDpMutable = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cardHeightsDp: StateFlow<Map<String, Int>> = cardHeightsDpMutable.asStateFlow()
@@ -108,8 +116,10 @@ class StminiWebViewHost internal constructor(
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.method != "GET") return null
                 val local = request.url.host.equals("appassets.androidplatform.net", true)
-                val resource = networkPolicy(extensionFacade.runtimeState.value.securityPolicy).intercept(request.url.toString(), request.isForMainFrame).resource
-                if (resource != null) return response(resource.mimeType, resource.body)
+                val resource = requestInterceptor.intercept(request.url.toString(), request.isForMainFrame).resource
+                if (resource != null) {
+                    return response(resource.mimeType, resource.body, resource.statusCode, resource.reasonPhrase, resource.cacheControl)
+                }
                 return if (local) forbidden() else null
             }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -158,6 +168,10 @@ class StminiWebViewHost internal constructor(
         }
     }
 
+    fun updateAssetContext(characterId: CharacterId?, personaId: PersonaId?) {
+        localAssetResolver?.updateActiveContext(characterId, personaId)
+    }
+
     fun putCard(floorId: String, html: String, summary: String = "", capabilities: Set<String> = emptySet(),
                 chatId: ChatId? = null, messageId: MessageId? = null, swipeIndex: Int? = null, extensionId: String? = null,
                 scripts: List<String> = emptyList(), initContext: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
@@ -181,7 +195,7 @@ class StminiWebViewHost internal constructor(
             cards.remove(id)?.let { old -> resources.remove(old.path); old.frame?.let { session.remove(it.id) } }
             session[id]?.let { session.installDocument(it, documentId) }
             val card = Card(id, documentId, grants, trustedChatId, messageId, swipeIndex, extensionId, scripts, initContext)
-            resources[card.path] = networkPolicy(extensionFacade.runtimeState.value.securityPolicy)
+            resources[card.path] = requestInterceptor
                 .cardDocument(WebViewBootstrapBuilder.cardHtml(id, documentId, html, scripts, initContext, themeTokens))
             cards[id] = card
             if (hostFrame != null) mount(card)
@@ -353,13 +367,12 @@ class StminiWebViewHost internal constructor(
     private fun invalid(reason: String, card: Card? = null) = respond(card, errorResponse("", BridgeResponseStatus.PROTOCOL_ERROR, reason))
     private fun send(message: JsonObject) { if (!closing) nativePort?.postMessage(WebMessage(message.toString())) }
     private fun lifecycle(block: suspend () -> Unit) { scope.launch { try { dispatch.withLock { block() } } catch (cancel: CancellationException) { throw cancel } catch (failure: Exception) { Log.e(TAG, "WebView lifecycle operation failed", failure); respond(null, errorResponse("", BridgeResponseStatus.INTERNAL_ERROR, failure.message ?: "WebView lifecycle operation failed")) } } }
-    private fun networkPolicy(policy: com.stmini.core.model.BridgeSecurityPolicy) = WebViewRequestInterceptor(WebViewOriginPolicy(), cardResource = resources::get)
     private fun revokeBlob(url: String) { if (Looper.myLooper() == Looper.getMainLooper()) { if (!destroyed && !rendererGone) view.evaluateJavascript("URL.revokeObjectURL(${JsonPrimitive(url)})", null) } else main.post { revokeBlob(url) } }
     override fun close() = beginClose(revokeEpoch = true)
     private fun beginClose(revokeEpoch: Boolean) {
         checkMain(); if (closing) return
         closing = true; onStatus(generation, session.runtimeId, session.epoch, HostLifecycleState.CLOSING)
-        scope.cancel(); nativePort?.close(); nativePort = null; resources.clear()
+        scope.cancel(); nativePort?.close(); nativePort = null; resources.clear(); localAssetResolver?.clearCache()
         CoroutineScope(dispatcher).launch {
             try { dispatch.withLock { session.close(); if (revokeEpoch) epochs.revokeEpoch(session.epoch) } }
             catch (failure: Exception) { if (failure is CancellationException) throw failure; Log.e(TAG, "WebView epoch cleanup failed", failure) }
@@ -386,6 +399,19 @@ class StminiWebViewHost internal constructor(
     private companion object {
         const val TAG = "StminiWebViewHost"
         fun forbidden() = WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
-        fun response(mime: String, body: ByteArray) = WebResourceResponse(mime, "UTF-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(body))
+        fun response(
+            mime: String,
+            body: ByteArray,
+            statusCode: Int = 200,
+            reasonPhrase: String = "OK",
+            cacheControl: String = "no-store",
+        ): WebResourceResponse {
+            val encoding = if (mime.startsWith("text/") ||
+                mime == "application/javascript" ||
+                mime == "application/json" ||
+                mime == "image/svg+xml"
+            ) "UTF-8" else null
+            return WebResourceResponse(mime, encoding, statusCode, reasonPhrase, mapOf("Cache-Control" to cacheControl), ByteArrayInputStream(body))
+        }
     }
 }

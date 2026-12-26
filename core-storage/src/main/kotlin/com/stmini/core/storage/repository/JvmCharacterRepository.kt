@@ -21,6 +21,19 @@ import kotlinx.serialization.json.*
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
+/** Read-only snapshot of a persisted character card container for local asset resolution. */
+class CharacterContainerSnapshot(
+    val id: CharacterId,
+    val name: String,
+    val revision: Long,
+    val updatedAtEpochMs: Long,
+    val containerFormat: CardContainerFormat,
+    val document: RawJsonDocument,
+    val originalContainer: ByteArray?,
+    val mainAssetPath: String?,
+    val hasCustomAvatar: Boolean,
+)
+
 /** A decoded card keeps its source container and specification metadata alongside its raw fields. */
 data class DecodedCharacterCard(
     val document: RawJsonDocument,
@@ -212,17 +225,55 @@ class JvmCharacterRepository(
             AvatarLookup(record.hasCustomAvatar, record.containerFormat, record.originalContainer, record.mainAssetPath)
         }
         return try {
-            val bytes = when {
-                hasCustom -> runCatching { blobs.read(avatarBlobKey(id)) }.getOrNull()?.takeIf { it.size <= MAX_AVATAR_BYTES }
-                format == CardContainerFormat.PNG && container != null -> container.takeIf { it.size <= MAX_AVATAR_BYTES }
-                (format == CardContainerFormat.CHARX || format == CardContainerFormat.BYAF) && container != null ->
-                    extractZipAvatar(container, mainPath)
-                else -> null
-            }
+            val bytes = resolveAvatarBytes(id, hasCustom, format, container, mainPath)
             DomainResult.Ok(bytes)
         } catch (failure: Exception) {
             DomainResult.Err(DomainError.IntegrityFailed("avatar_read_failed", failure.message ?: "Could not read character avatar"))
         }
+    }
+
+    /**
+     * Thread-safe, lock-free read-only snapshot of a character's card metadata and raw container bytes
+     * (PNG / CharX / BYAF / JSON) for synchronous consumers such as WebView local asset resolution.
+     */
+    fun getContainerSnapshot(id: CharacterId): CharacterContainerSnapshot? {
+        val record = records[id] ?: return null
+        val data = projectedData(record.document, record.specVersion)
+        return CharacterContainerSnapshot(
+            id = id,
+            name = data.string("name").ifEmpty { id.value },
+            revision = record.revision,
+            updatedAtEpochMs = record.updatedAtEpochMs,
+            containerFormat = record.containerFormat,
+            document = record.document,
+            originalContainer = record.originalContainer,
+            mainAssetPath = record.mainAssetPath,
+            hasCustomAvatar = record.hasCustomAvatar,
+        )
+    }
+
+    /**
+     * Synchronous, read-only avatar lookup safe for Chromium's IO thread (`shouldInterceptRequest`).
+     */
+    fun readAvatarBytesSync(id: CharacterId): ByteArray? {
+        val record = records[id] ?: return null
+        return runCatching {
+            resolveAvatarBytes(id, record.hasCustomAvatar, record.containerFormat, record.originalContainer, record.mainAssetPath)
+        }.getOrNull()
+    }
+
+    private fun resolveAvatarBytes(
+        id: CharacterId,
+        hasCustom: Boolean,
+        format: CardContainerFormat,
+        container: ByteArray?,
+        mainPath: String?,
+    ): ByteArray? = when {
+        hasCustom -> runCatching { blobs.read(avatarBlobKey(id)) }.getOrNull()?.takeIf { it.size <= MAX_AVATAR_BYTES }
+        format == CardContainerFormat.PNG && container != null -> container.takeIf { it.size <= MAX_AVATAR_BYTES }
+        (format == CardContainerFormat.CHARX || format == CardContainerFormat.BYAF) && container != null ->
+            extractZipAvatar(container, mainPath)
+        else -> null
     }
 
     override suspend fun setAvatarBytes(id: CharacterId, bytes: ByteArray?): DomainResult<CharacterDetail> = mutex.withLock {

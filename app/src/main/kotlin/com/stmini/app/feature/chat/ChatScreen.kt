@@ -52,6 +52,7 @@ import com.stmini.app.webview.HostLifecycleState
 import com.stmini.app.webview.SmartThemeCssTokens
 import com.stmini.app.webview.StminiWebViewHost
 import com.stmini.app.webview.WebViewHostStatus
+import com.stmini.app.webview.WebViewLocalAssetRoutes
 import com.stmini.app.webview.WebViewRenderRequest
 import com.stmini.core.model.*
 import kotlinx.coroutines.Dispatchers
@@ -258,6 +259,12 @@ fun ChatRoomScreen(
     LaunchedEffect(host, cardThemeTokens) {
         container.webViewHostCoordinator.updateThemeTokens(cardThemeTokens)
     }
+    LaunchedEffect(host, avatarOwner?.id, routeChat?.activePersonaId) {
+        container.webViewHostCoordinator.updateAssetContext(
+            characterId = avatarOwner?.id,
+            personaId = routeChat?.activePersonaId,
+        )
+    }
     DisposableEffect(container, chatId) {
         onDispose { container.speechFacade.stopChat(chatId) }
     }
@@ -393,8 +400,11 @@ fun ChatRoomScreen(
             put("currentMessageId", currentIndex)
             put("lastMessageId", (currentMessages.size - 1).coerceAtLeast(-1))
             put("chatId", chatId.value)
+            avatarOwner?.id?.let { put("characterId", it.value) }
             put("characterName", activeCharacter?.name.orEmpty())
+            put("characterAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_CHAR_AVATAR_PATH)
             put("userName", "You")
+            put("userAvatarUrl", WebViewLocalAssetRoutes.ACTIVE_USER_AVATAR_PATH)
             put("messages", JsonArray(currentMessages.mapIndexed { index, item -> buildJsonObject {
                 put("message_id", index); put("id", item.id.value); put("role", item.role); put("name", item.speakerName); put("message", displayTexts[item.id] ?: item.text)
             } }))

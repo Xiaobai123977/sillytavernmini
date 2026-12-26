@@ -152,6 +152,101 @@ class CharxCardCodec : CardCodec {
         validationError("invalid_charx", e.message ?: "invalid CharX")
     }
 
+    /**
+     * Streams and extracts a single embedded asset from a CharX/ZIP container without decompressing unrelated entries.
+     * Supports `assets/...`, `embeded://assets/...`, `embedded://assets/...`, `__asset:...`, leading slashes, and
+     * case-insensitive fallback, while strictly rejecting `..` path traversal, absolute paths, and `card.json`.
+     */
+    fun extractAsset(
+        zipBytes: ByteArray,
+        assetPath: String,
+        maxBytes: Int = MAX_ASSET_BYTES,
+    ): ByteArray? {
+        if (maxBytes <= 0 || zipBytes.size < 4 || !ZipSupport.isZip(zipBytes)) return null
+        val normalized = normalizeAssetLookupPath(assetPath) ?: return null
+        val candidates = buildList {
+            add(normalized)
+            if (!normalized.startsWith("assets/", ignoreCase = true)) {
+                add("assets/$normalized")
+            }
+        }
+        return runCatching {
+            val archive = ZipSupport.zipStart(zipBytes)
+            var fallbackMatch: ByteArray? = null
+            var entryCount = 0
+            ZipInputStream(ByteArrayInputStream(archive)).use { input ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    if (++entryCount > MAX_ZIP_ENTRIES) return@runCatching null
+                    if (entry.isDirectory) {
+                        input.closeEntry()
+                        continue
+                    }
+                    val entryPath = runCatching { ZipSupport.normalize(entry.name) }.getOrNull()
+                    if (entryPath == null || isReservedMetadataPath(entryPath)) {
+                        input.closeEntry()
+                        continue
+                    }
+                    val exactMatch = candidates.any { it == entryPath }
+                    val ciMatch = !exactMatch && fallbackMatch == null && candidates.any { it.equals(entryPath, ignoreCase = true) }
+                    if (exactMatch) {
+                        val bytes = readCapped(input, maxBytes)
+                        input.closeEntry()
+                        return@runCatching bytes
+                    } else if (ciMatch) {
+                        fallbackMatch = readCapped(input, maxBytes)
+                        input.closeEntry()
+                    } else {
+                        input.closeEntry()
+                    }
+                }
+            }
+            fallbackMatch
+        }.getOrNull()
+    }
+
+    /**
+     * Lists normalized embedded asset paths inside a CharX/ZIP container (excluding `card.json` / `manifest.json`).
+     */
+    fun listAssetPaths(zipBytes: ByteArray): List<String> {
+        if (zipBytes.size < 4 || !ZipSupport.isZip(zipBytes)) return emptyList()
+        return runCatching {
+            val archive = ZipSupport.zipStart(zipBytes)
+            val paths = mutableListOf<String>()
+            var entryCount = 0
+            ZipInputStream(ByteArrayInputStream(archive)).use { input ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    if (++entryCount > MAX_ZIP_ENTRIES) break
+                    if (!entry.isDirectory) {
+                        val normalized = runCatching { ZipSupport.normalize(entry.name) }.getOrNull()
+                        if (normalized != null && !isReservedMetadataPath(normalized)) {
+                            paths += normalized
+                        }
+                    }
+                    input.closeEntry()
+                }
+            }
+            paths
+        }.getOrDefault(emptyList())
+    }
+
+    private fun readCapped(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (out.size() + count > maxBytes) return null
+            out.write(buffer, 0, count)
+        }
+        return out.toByteArray()
+    }
+
+    private fun isReservedMetadataPath(normalizedPath: String): Boolean =
+        normalizedPath.equals("card.json", ignoreCase = true) ||
+            normalizedPath.equals("manifest.json", ignoreCase = true)
+
     private fun collectAssets(
         root: JsonObject,
         entries: Map<String, ZipItem>,
@@ -193,7 +288,39 @@ class CharxCardCodec : CardCodec {
     }
 
     companion object {
+        const val MAX_ASSET_BYTES = 16 * 1024 * 1024
+        private const val MAX_ZIP_ENTRIES = 8192
         private val EMBEDDED_PREFIXES = listOf("embeded://", "embedded://", "__asset:")
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "apng", "avif", "bmp", "jfif")
+
+        /**
+         * Normalizes a CharX asset lookup path while strictly rejecting `..` traversal, drive prefixes,
+         * null bytes, and reserved card metadata filenames.
+         */
+        fun normalizeAssetLookupPath(rawPath: String): String? {
+            val trimmed = rawPath.trim()
+            if (trimmed.isEmpty() || trimmed.indexOf('\u0000') >= 0) return null
+            val lower = trimmed.lowercase()
+            val prefix = EMBEDDED_PREFIXES.firstOrNull { lower.startsWith(it) }
+            val stripped = if (prefix != null) trimmed.substring(prefix.length) else trimmed
+            val slash = stripped.replace('\\', '/')
+            if (Regex("^[A-Za-z]:/").containsMatchIn(slash)) return null
+            val withoutLeadingSlash = slash.trimStart('/')
+            if (withoutLeadingSlash.isEmpty() || Regex("^[A-Za-z]:/").containsMatchIn(withoutLeadingSlash)) return null
+            val segments = mutableListOf<String>()
+            for (part in withoutLeadingSlash.split('/')) {
+                when (part) {
+                    "", "." -> Unit
+                    ".." -> return null
+                    else -> segments += part
+                }
+            }
+            if (segments.isEmpty()) return null
+            val joined = segments.joinToString("/")
+            if (joined.equals("card.json", ignoreCase = true) || joined.equals("manifest.json", ignoreCase = true)) {
+                return null
+            }
+            return joined
+        }
     }
 }

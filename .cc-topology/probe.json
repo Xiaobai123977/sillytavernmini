@@ -42,7 +42,35 @@
     },
     "app-webview-host": {
       "status": "probed",
-      "note": "Batch 1 (P0-11a): Dynamic theme broadcast & stmini:console host capture verified via :app:testDebugUnitTest + :app:assembleDebug."
+      "note": "Batch 1 & 2: Dynamic theme broadcast, stmini:console host capture & local asset context sync verified via :app:testDebugUnitTest + :app:assembleDebug."
+    },
+    "core-engine-prompt-ejs-engine": {
+      "status": "probed",
+      "note": "Batch 2 (P0-01a): Pure-JVM EJS template compiler & JS subset interpreter verified via EjsTemplateParserAndEvaluatorTest (12/12) + AndroidIcuRegexGuardTest."
+    },
+    "core-engine-prompt-ejs-features": {
+      "status": "probed",
+      "note": "Batch 2 (P0-01a): Multi-scope EjsVariableStore, EjsInjectionSession, EjsTempRegexManager, @@initial_variables & @INJECT verified via EjsVariablesAndJsonPatchTest (6/6) + EjsFeaturesAndCommunityCardsTest (6/6)."
+    },
+    "core-engine-prompt-json-patch": {
+      "status": "probed",
+      "note": "Batch 2 (P0-01a): Lenient parseJSON & RFC 6902 jsonPatch/patchVariables verified via EjsVariablesAndJsonPatchTest (6/6)."
+    },
+    "core-engine-prompt-tokenizer": {
+      "status": "probed",
+      "note": "Batch 2 (P0-03a): 9-family model mapper, .tiktoken BPE encoder, zero-regex Unicode state-machine tokenizer, LRU cache & 13-category ItemizedPromptBreakdown verified via 5 tokenizer test suites (22/22)."
+    },
+    "app-webview-local-asset-resolver": {
+      "status": "probed",
+      "note": "Batch 2 (P0-11b): HOST_ORIGIN virtual asset routing (/assets, /card-assets, /avatar, /characters, /User Avatars, /media), MIME/magic sniffing & traversal rejection verified via WebViewLocalAssetResolverTest (5/5)."
+    },
+    "core-storage-codec-png": {
+      "status": "probed",
+      "note": "Batch 2 (P0-11b): Read-only chara-ext-asset_ extraction (tEXt + iTXt) with lossless roundtrip preserved verified via CardEmbeddedAssetExtractionTest (4/4)."
+    },
+    "core-storage-codec-zip": {
+      "status": "probed",
+      "note": "Batch 2 (P0-11b): Streaming CharX assets/ extraction & traversal rejection verified via CardEmbeddedAssetExtractionTest (4/4)."
     }
   },
   "checks": [
@@ -60,6 +88,16 @@
       "name": "node-v24-webview-js-sandbox",
       "status": "passed",
       "note": "Verified syntax & runtime behavior of YAML, Zod, jQuery, CardHelpers, HostBootstrap, CardBootstrap in isolated Node v24 vm sandbox."
+    },
+    {
+      "name": "batch2-gradle-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 2 full verification: :core-model:test, :core-storage:test (100/100), :core-llm:test, :core-engine:test (232/232), :core-runtime:test, :app:testDebugUnitTest (60/60), :app:assembleDebug (18.03 MB, 0 new deps) all passed."
+    },
+    {
+      "name": "batch2-topology-coverage",
+      "status": "passed",
+      "note": "topology(mode=coverage): 230/230 owned_files, 0 unowned_files, 0 gaps."
     }
   ],
   "passes": {}

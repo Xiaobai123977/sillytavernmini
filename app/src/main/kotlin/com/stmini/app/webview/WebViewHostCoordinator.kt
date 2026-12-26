@@ -1,8 +1,10 @@
 package com.stmini.app.webview
 
 import com.stmini.app.di.RuntimeEpochCoordinator
+import com.stmini.core.model.CharacterId
 import com.stmini.core.model.ChatId
 import com.stmini.core.model.MessageId
+import com.stmini.core.model.PersonaId
 import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
     val consoleLogBuffer: WebViewConsoleLogBuffer = WebViewConsoleLogBuffer()
     val consoleLogs: StateFlow<List<WebViewConsoleLogEntry>> get() = consoleLogBuffer.entries
     private var currentThemeTokens: SmartThemeCssTokens = SmartThemeCssTokens.Default
+    private var currentAssetContext: WebViewActiveAssetContext = WebViewActiveAssetContext()
 
     fun attach(generation: Long, host: StminiWebViewHost) {
         if (generation != generationMutable.value) {
@@ -60,7 +63,13 @@ class WebViewHostCoordinator(private val revokeEpoch: suspend (Long) -> Unit) {
         attachedHost = host
         host.onConsoleLog = { entry -> consoleLogBuffer.appendEntry(entry) }
         host.updateThemeTokens(currentThemeTokens)
+        host.updateAssetContext(currentAssetContext.characterId, currentAssetContext.personaId)
         host.loadHostPage()
+    }
+
+    fun updateAssetContext(characterId: CharacterId?, personaId: PersonaId?) {
+        currentAssetContext = WebViewActiveAssetContext(characterId, personaId)
+        attachedHost?.updateAssetContext(characterId, personaId)
     }
 
     fun updateThemeTokens(tokens: SmartThemeCssTokens) {
