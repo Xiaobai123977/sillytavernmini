@@ -288,6 +288,11 @@
       "name": "batch5-topology-coverage",
       "status": "passed",
       "note": "Registered TavernApiSupport.kt, TavernRuntimeApiService.kt, TavernDataApiService.kt, TavernGenerateApiService.kt, WorldbookBindingCodec.kt, TavernLorebookEntryCodec.kt in .cc-topology/leaves/core-runtime-tavernhelper.json (2-space UTF-8); worker topology --mode coverage: 241/241 owned_files, 0 unowned_files, 0 gaps."
+    },
+    {
+      "name": "batch5-combined-6-modules-test-and-assembleDebug",
+      "status": "passed",
+      "note": "Batch 5 coordinator final verification after merging all 3 workers + wiring eventSink/swipeDeletionHook/schemaStore in StminiAppContainer: 657/657 unit tests passed (core-model 30, core-storage 103, core-llm 67, core-engine 287, core-runtime 69, app 101), :app:assembleDebug passed (19.23 MB, 0 new deps, 0 Android/File/Path in core-runtime), topology coverage 243/243 (0 gaps)."
     }
   ],
   "passes": {}

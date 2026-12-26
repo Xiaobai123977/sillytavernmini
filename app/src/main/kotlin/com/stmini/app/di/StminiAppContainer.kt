@@ -160,12 +160,32 @@ class StminiAppContainer(
         mediaAttachmentStore = mediaAttachmentStore,
         imageHook = imageGenFacade as com.stmini.core.engine.image.ChatImageHook,
         preferencesProvider = { _chatGenPreferences.value },
-        forceRecommendedWorldbookProvider = { extensionRuntimeConfig().thForceRecommendedWb })
+        forceRecommendedWorldbookProvider = { extensionRuntimeConfig().thForceRecommendedWb },
+        eventSink = { event -> xiaobaiContextBridge.dispatchEvent(event) },
+        swipeDeletionHook = { deletion ->
+            tavernVariableService.syncSwipeDeletion(
+                chatId = deletion.chatId,
+                messageId = deletion.messageId,
+                deletedSwipeIndex = deletion.swipeIndex,
+                previousSwipeCount = deletion.previousSwipeCount,
+            )
+            mvuService.onSwipeDeleted(
+                chatId = deletion.chatId,
+                messageId = deletion.messageId,
+                swipeIndex = deletion.swipeIndex,
+                previousSwipeCount = deletion.previousSwipeCount,
+            )
+        })
 
     val extensionApprovalStore = ExtensionApprovalStoreImpl()
     val scopedVariableRepository = ScopedVariableRepositoryImpl(runtimeStatePersistence)
     val extensionDocumentStore = ExtensionDocumentStoreImpl(runtimeStatePersistence)
-    val tavernVariableService = TavernVariableService(scopedVariableRepository, chatRepository)
+    val tavernVariableService = TavernVariableService(
+        repository = scopedVariableRepository,
+        chats = chatRepository,
+        schemaStore = extensionDocumentStore,
+        eventSink = { event -> xiaobaiContextBridge.dispatchEvent(event) },
+    )
     val tavernChatMessageService = TavernChatMessageService(chatRepository)
     val tavernWorldbookService = TavernWorldbookService(worldbookRepository, settingsRepository)
     val scriptTreeRepository = ScriptTreeRepository(extensionDocumentStore)
